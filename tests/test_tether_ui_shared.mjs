@@ -848,7 +848,9 @@ test('permissions, settings and account share the activity bar footer', () => {
   assert.match(shared, /import \{ createGlyph \} from '\.\/tether-glyph\.js'/)
   assert.match(shared, /const Glyph = createGlyph\(React\)/)
   assert.match(shared, /\}, h\(Glyph, \{ name: icon, size: 18 \}\)\)/)
-  assert.match(tetherGlyph, /gear: \{ join: 'round', parts: \[/)
+  assert.match(tetherGlyph, /gear: \[/)
+  assert.match(tetherGlyph, /viewBox: '0 0 24 24'/)
+  assert.match(tetherGlyph, /strokeLinecap: 'round'/)
 })
 
 test('the permissions drawer paints from cache and refreshes policy and audit in parallel', () => {

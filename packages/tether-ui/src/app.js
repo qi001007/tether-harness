@@ -2015,6 +2015,16 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       @keyframes tether-refresh-rotate { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
       @keyframes tether-view-enter { from { opacity: 0; transform: translate3d(0, 6px, 0); filter: blur(2px); } to { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0px); } }
       .tether-view-enter { animation: tether-view-enter 180ms var(--tether-ease) both; }
+      @keyframes tether-pane-enter { from { opacity: 0; transform: translate3d(0, 4px, 0); filter: blur(1.5px); } to { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0px); } }
+      .tether-pane-enter { animation: tether-pane-enter 170ms var(--tether-ease) both; }
+      @keyframes tether-dock-enter { from { opacity: 0; transform: translate3d(0, 14px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
+      .tether-dock-enter { animation: tether-dock-enter 200ms var(--tether-ease) both; }
+      @keyframes tether-pop-in { from { opacity: 0; transform: scale(0.97) translate3d(0, -4px, 0); } to { opacity: 1; transform: scale(1) translate3d(0, 0, 0); } }
+      .tether-pop-in { animation: tether-pop-in 150ms var(--tether-ease) both; }
+      @keyframes tether-swap-left { from { opacity: 0.45; transform: translate3d(18px, 0, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
+      @keyframes tether-swap-right { from { opacity: 0.45; transform: translate3d(-18px, 0, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
+      .tether-swap-left { animation: tether-swap-left 240ms var(--tether-ease) both; }
+      .tether-swap-right { animation: tether-swap-right 240ms var(--tether-ease) both; }
       .tether-view-stage { transition: opacity 180ms var(--tether-ease), transform 180ms var(--tether-ease), filter 180ms var(--tether-ease); }
       .tether-node-fill { position: absolute; inset: 0; z-index: 1; border-radius: 50%; corner-shape: round; transition: background-color 160ms ease; }
       .tether-file-markdown { max-width: 860px; margin: 0 auto; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 24px; }
@@ -2034,7 +2044,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       .tether-table-warn { color: var(--dsw-alias-state-warn-primary, #b54708); overflow: hidden; text-overflow: ellipsis; }
       .tether-dir-loading { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; background: color-mix(in srgb, var(--dsw-alias-bg-base, #fff) 78%, transparent); color: var(--dsw-alias-label-tertiary, #667085); }
       .tether-dir-loading > span { width: 20px; height: 20px; display: grid; place-items: center; }
-      @media (prefers-reduced-motion: reduce) { .tether-spin > svg { animation-duration: 1.6s; } .tether-view-enter { animation: none; } .tether-view-stage { transition: none; } }
+      @media (prefers-reduced-motion: reduce) { .tether-spin > svg { animation-duration: 1.6s; } .tether-view-enter, .tether-pane-enter, .tether-dock-enter, .tether-pop-in, .tether-swap-left, .tether-swap-right { animation: none; } .tether-view-stage, .tether-sidebar { transition: none; } }
       .tether-flow { display: flex; flex-direction: column; max-width: calc(var(--dsh-chat-content-width, 748px) + 32px); width: 100%; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
       .tether-turn { display: flex; flex-direction: column; min-width: 0; }
       .tether-turn + .tether-turn { margin-top: 24px; }
@@ -2898,22 +2908,32 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const { width, hidden, resizing, onResizeStart, onResetWidth, onCollapse,
         treeRoots, treeChildren, treeOpen, onToggleTree, onOpenFile, onContextMenuNode, treeSelected,
         onHoverEntry, onLeaveEntry, loadingTree } = props
+      const targetWidth = hidden ? 0 : width
+      const innerWidth = Math.max(width || 220, 180)
       return h('aside', {
-        'aria-label': '文件', className: 'tether-sidebar',
-        style: { display: hidden ? 'none' : 'flex', width, flex: '0 0 auto', minHeight: 0, background: C.panel, flexDirection: 'column', position: 'relative', overflow: 'hidden', contain: 'layout style', transition: resizing ? 'none' : 'width 180ms var(--tether-ease)', willChange: 'width' }
+        'aria-label': '文件', 'aria-hidden': hidden ? 'true' : undefined, className: 'tether-sidebar',
+        style: {
+          display: 'flex', width: targetWidth, flex: '0 0 auto', minHeight: 0, background: C.panel,
+          flexDirection: 'column', position: 'relative', overflow: 'hidden', contain: 'layout style',
+          opacity: hidden ? 0 : 1, pointerEvents: hidden ? 'none' : 'auto',
+          transition: resizing ? 'none' : 'width 200ms var(--tether-ease), opacity 160ms var(--tether-ease)',
+          willChange: 'width, opacity'
+        }
       },
-        h(SidePanelHeader, { title: '资源管理器', onCollapse, loading: loadingTree }),
-        h('div', { className: 'tether-scroll', onScroll: props.onLeaveEntry, style: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', padding: '0 ' + UI.pad + 'px ' + UI.pad + 'px' } },
-          h(FileTree, {
-            roots: treeRoots || [], children: treeChildren, open: treeOpen, selected: treeSelected,
-            onToggle: onToggleTree, onOpenFile, onContextMenuNode, onHoverEntry, onLeaveEntry
-          })
+        h('div', { style: { width: innerWidth, minWidth: innerWidth, height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } },
+          h(SidePanelHeader, { title: '资源管理器', onCollapse, loading: loadingTree }),
+          h('div', { className: 'tether-scroll', onScroll: props.onLeaveEntry, style: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', padding: '0 ' + UI.pad + 'px ' + UI.pad + 'px' } },
+            h(FileTree, {
+              roots: treeRoots || [], children: treeChildren, open: treeOpen, selected: treeSelected,
+              onToggle: onToggleTree, onOpenFile, onContextMenuNode, onHoverEntry, onLeaveEntry
+            })
+          )
         ),
-        h('div', {
+        !hidden ? h('div', {
           className: 'tether-resizer tether-side-split', 'data-active': resizing ? 'true' : undefined,
           onPointerDown: onResizeStart, onDoubleClick: onResetWidth, title: '拖动调整宽度，双击复位',
           style: { position: 'absolute', top: 0, right: -4, width: 9, height: '100%', cursor: 'col-resize', zIndex: 3 }
-        })
+        }) : null
       )
     }
 
@@ -4685,21 +4705,62 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const [transferSummary, setTransferSummary] = React.useState(null)
       React.useEffect(() => {
         if (typeof document === 'undefined' || !document.body) return undefined
-        const applyTheme = () => {
-          let pref = 'system'
-          try { pref = window.localStorage.getItem('tether.theme') || 'system' } catch (_) { /* ignore */ }
-          const dark = pref === 'dark' || (pref === 'system' && typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        const ACCENT_HEX = {
+          neutral: '#1570ef',
+          blue: '#2563eb',
+          violet: '#7c3aed',
+          green: '#16a34a',
+          orange: '#ea580c',
+          rose: '#e11d48'
+        }
+        const readSyncSnapshot = () => {
+          let theme = 'system'
+          let locale = 'zh_cn'
+          let themeColor = 'neutral'
+          let zoomLevel = 100
+          let chatAnimations = true
+          let chatContentWidth = 768
+          try { theme = window.localStorage.getItem('tether.theme') || 'system' } catch (_) { /* ignore */ }
+          try { locale = window.localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) { /* ignore */ }
+          try { themeColor = window.localStorage.getItem('tether.accent') || 'neutral' } catch (_) { /* ignore */ }
+          try { const z = Number(window.localStorage.getItem('tether.zoom')); if (Number.isFinite(z) && z >= 80) zoomLevel = z } catch (_) { /* ignore */ }
+          try { chatAnimations = window.localStorage.getItem('tether.chatAnimations') !== '0' } catch (_) { /* ignore */ }
+          try { const w = Number(window.localStorage.getItem('tether.chatWidth')); if (Number.isFinite(w) && w >= 480) chatContentWidth = w } catch (_) { /* ignore */ }
+          return { theme, locale, themeColor, zoomLevel, chatAnimations, chatContentWidth }
+        }
+        const pushSettingsToFrames = (detail) => {
+          const payload = { type: 'tether:sync-settings', ...(detail || readSyncSnapshot()) }
+          try {
+            Array.from(document.querySelectorAll('iframe')).forEach((frame) => {
+              if (frame && frame.contentWindow && /token\.html|\/workspace/.test(frame.src || '')) {
+                frame.contentWindow.postMessage(payload, '*')
+              }
+            })
+          } catch (_) { /* ignore frame postMessage error */ }
+        }
+        const applyThemeAndPreferences = (detail) => {
+          const snap = { ...readSyncSnapshot(), ...(detail || {}) }
+          const dark = snap.theme === 'dark' || (snap.theme === 'system' && typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
           if (dark) document.body.setAttribute('data-ds-dark-theme', '')
           else document.body.removeAttribute('data-ds-dark-theme')
+          const accent = ACCENT_HEX[snap.themeColor] || ACCENT_HEX.neutral
+          document.documentElement.style.setProperty('--dsw-alias-state-business-primary', accent)
+          document.documentElement.style.setProperty('--dsh-chat-content-width', snap.chatContentWidth + 'px')
+          document.documentElement.lang = snap.locale === 'en' ? 'en' : 'zh-CN'
+          pushSettingsToFrames(snap)
         }
         const onLocalThemePref = () => {
-          applyTheme()
+          applyThemeAndPreferences()
           try { if (syncChannelRef.current) syncChannelRef.current.postMessage({ type: 'theme' }) } catch (_) { /* ignore */ }
         }
-        applyTheme()
+        const onSettingsSyncEvent = (event) => {
+          applyThemeAndPreferences(event && event.detail ? event.detail : null)
+        }
+        applyThemeAndPreferences()
         const media = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null
         window.addEventListener('tether-theme-pref', onLocalThemePref)
-        if (media && media.addEventListener) media.addEventListener('change', applyTheme)
+        window.addEventListener('tether-settings-sync', onSettingsSyncEvent)
+        if (media && media.addEventListener) media.addEventListener('change', applyThemeAndPreferences)
         let channel = null
         if (typeof BroadcastChannel === 'function') {
           try {
@@ -4708,13 +4769,15 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             channel.onmessage = (event) => {
               const msg = event && event.data
               if (!msg) return
-              if (msg.type === 'theme') applyTheme()
+              if (msg.type === 'theme') applyThemeAndPreferences()
+              if (msg.type === 'settings-sync') applyThemeAndPreferences(msg.detail || null)
             }
           } catch (_) { channel = null }
         }
         return () => {
           window.removeEventListener('tether-theme-pref', onLocalThemePref)
-          if (media && media.removeEventListener) media.removeEventListener('change', applyTheme)
+          window.removeEventListener('tether-settings-sync', onSettingsSyncEvent)
+          if (media && media.removeEventListener) media.removeEventListener('change', applyThemeAndPreferences)
           if (channel) {
             try { channel.close() } catch (_) { /* ignore */ }
             if (syncChannelRef.current === channel) syncChannelRef.current = null
@@ -8174,13 +8237,16 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         },
           toolbar,
           h('div', { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } },
-            file ? h('div', { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }, fileTabBar, previewBody()) : directoryBody(),
-            terminalOpen && terminalAllowed ? h(createTerminalDock, {
-              key: 'terminal-' + deviceId + '-' + terminalKey,
-              React, Glyph, post, C, device: deviceId, cwd: terminalCwd || path,
-              height: terminalHeight, onHeight: setTerminalHeight,
-              onClose: () => setTerminalOpen(false)
-            }) : null
+            file
+              ? h('div', { key: 'preview:' + file.path, className: 'tether-pane-enter', style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }, fileTabBar, previewBody())
+              : h('div', { key: 'dir:' + (path || 'root'), className: 'tether-pane-enter', style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }, directoryBody()),
+            terminalOpen && terminalAllowed ? h('div', { className: 'tether-dock-enter', style: { flex: '0 0 auto', display: 'flex', flexDirection: 'column' } },
+              h(createTerminalDock, {
+                key: 'terminal-' + deviceId + '-' + terminalKey,
+                React, Glyph, post, C, device: deviceId, cwd: terminalCwd || path,
+                height: terminalHeight, onHeight: setTerminalHeight,
+                onClose: () => setTerminalOpen(false)
+              })) : null
           ),
           context,
           band ? h('div', {
@@ -8801,19 +8867,20 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         stateRefreshError && (initialCheckDone || !stateLoading) ? h('div', { role: 'status', 'aria-live': 'polite', style: { flex: '0 0 auto', padding: '6px 12px', background: C.soft,
           color: C.amber, fontSize: 11 } }, stateRefreshError) : null,
         notice || projectsError || updateToast ? renderToasts() : null,
-        h('div', { style: { display: 'flex', flex: '1 1 auto', minHeight: 0 } },
+        h('div', { style: { display: 'flex', flex: '1 1 auto', minHeight: 0, background: 'var(--tether-activity-bg, ' + C.soft + ')' } },
           h(ActivityBar, {
             active: view === 'files' ? 'files' : (view === 'network' ? 'network' : (view === 'transfer' ? 'transfer' : (view === 'agents' ? 'agents' : 'workspaces'))),
             collapsed: sidebarCollapsed,
             onSelect: selectPanel,
             onPermissions: () => openIndependentPanel('permissions', { deviceId }),
             permissionsOpen: showSettings,
-            onAppSettings: () => { setSettingsSection('connection'); openIndependentPanel('settings', { section: 'connection' }) },
+            onAppSettings: () => { setSettingsSection('general'); openIndependentPanel('settings', { section: 'general' }) },
             appSettingsOpen: showAppSettings,
             onAccount: () => { setSettingsSection('account'); openIndependentPanel('settings', { section: 'account' }) },
             accountEmail: accountName || hubEmail,
             accountAvatar
           }),
+          h('div', { style: { display: 'flex', flex: '1 1 auto', minWidth: 0, minHeight: 0, overflow: 'hidden', borderTopLeftRadius: 12, background: 'var(--tether-workbench-bg, ' + C.bg + ')' } },
           h(SidePanel, {
             width: safeSidebarWidth,
             hidden: sidebarCollapsed || view !== 'files',
@@ -8944,6 +9011,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 style: { flex: '1 1 auto', width: '100%', minHeight: 0, border: 0, background: '#000' }
               })
             ) : null
+        )
         ),
         ),
         relayDialog && canManageRelay ? h(SftpRelayDialog, {

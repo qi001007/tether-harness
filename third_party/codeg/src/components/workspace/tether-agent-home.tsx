@@ -927,11 +927,11 @@ export function TetherAgentHome({
 
   return (
     <div className="relative flex h-full min-h-0 w-full bg-background text-foreground">
-      <div className="flex min-w-0 flex-1">
+      <div className="flex min-w-0 flex-1 overflow-hidden">
         {/* Monotonic mid-tonal agent rail (lighter than outer sidebar, darker than canvas) */}
         <aside
           style={{ width: sidebarWidth }}
-          className="flex shrink-0 flex-col bg-muted"
+          className="flex shrink-0 flex-col rounded-tr-[10px] bg-muted"
         >
           <div className="flex h-11 shrink-0 items-center gap-2 px-3 text-xs font-medium text-muted-foreground">
             <Bot aria-hidden className="size-4" />
@@ -1024,9 +1024,15 @@ export function TetherAgentHome({
           <span className="h-10 w-0.5 rounded-full bg-primary/35 opacity-0 transition-opacity group-hover:opacity-100" />
         </div>
 
-        <section className="min-w-0 flex-1 overflow-y-auto bg-background [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <section className="min-w-0 flex-1 overflow-y-auto rounded-tl-[12px] bg-background [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {selected ? (
-            <div className="mx-auto w-full max-w-3xl space-y-6 px-8 py-6">
+            <div
+              className={
+                panelTab === "extensions"
+                  ? "mx-auto w-full max-w-6xl space-y-5 px-6 py-5"
+                  : "mx-auto w-full max-w-3xl space-y-6 px-8 py-6"
+              }
+            >
               {/* Two-rail aligned header */}
               <div className="flex items-start gap-4">
                 <span className="grid size-12 shrink-0 place-items-center rounded-[16px] bg-muted">
@@ -1159,6 +1165,25 @@ export function TetherAgentHome({
               {/* TAB 1: LAUNCH */}
               {panelTab === "launch" && (
                 <div className="space-y-4">
+                  {selected.agent_type === "deepseek" &&
+                  !connSource?.configured ? (
+                    <div className="flex flex-wrap items-center gap-3 rounded-[10px] bg-amber-500/12 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+                      <span className="min-w-0 flex-1 leading-5">
+                        {
+                          "DeepSeek Harness 需先配置 DEEPSEEK_API_KEY（或接入 Magpie 本地网关）后方可发送消息与切换模型"
+                        }
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        className="shrink-0 rounded-[6px] bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
+                        onClick={() => setPanelTab("auth")}
+                      >
+                        前往认证与模型
+                      </Button>
+                    </div>
+                  ) : null}
                   <div className="space-y-4 rounded-[10px] bg-muted/65 p-4">
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
@@ -1659,6 +1684,11 @@ export function TetherAgentHome({
               {/* TAB 3: MCP & SKILLS */}
               {panelTab === "extensions" && (
                 <div className="space-y-3">
+                  <div className="truncate rounded-[8px] bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">
+                    {
+                      "管理本机原生配置 · 若已安装 Magpie，建议优先通过 Magpie Library 统一跨代理同步"
+                    }
+                  </div>
                   <div className="inline-flex items-center gap-1 rounded-[10px] bg-muted p-1">
                     <button
                       type="button"

@@ -1212,10 +1212,23 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
           const frame = runtimeFrame.current
           if (frame && frame.contentWindow) {
             frame.contentWindow.postMessage({ type: 'tether:host-capabilities', herdrAvailable: !!herdrAvailable }, '*')
+            let theme = 'system'
+            let locale = 'zh_cn'
+            let themeColor = 'neutral'
+            let zoomLevel = 100
+            let chatAnimations = true
+            let chatContentWidth = 768
+            try { theme = window.localStorage.getItem('tether.theme') || 'system' } catch (_) {}
+            try { locale = window.localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) {}
+            try { themeColor = window.localStorage.getItem('tether.accent') || 'neutral' } catch (_) {}
+            try { const z = Number(window.localStorage.getItem('tether.zoom')); if (Number.isFinite(z) && z >= 80) zoomLevel = z } catch (_) {}
+            try { chatAnimations = window.localStorage.getItem('tether.chatAnimations') !== '0' } catch (_) {}
+            try { const w = Number(window.localStorage.getItem('tether.chatWidth')); if (Number.isFinite(w) && w >= 480) chatContentWidth = w } catch (_) {}
+            frame.contentWindow.postMessage({ type: 'tether:sync-settings', theme, locale, themeColor, zoomLevel, chatAnimations, chatContentWidth }, '*')
           }
         } catch (_) {}
       } : undefined,
-      style: { flex: '1 1 auto', width: '100%', minHeight: 0, border: 0, background: '#fff' },
+      style: { flex: '1 1 auto', width: '100%', minHeight: 0, border: 0, background: C.bg || 'transparent' },
       sandbox: 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads'
     }) : h('div', { style: { flex: '1 1 auto', display: 'grid', placeItems: 'center', color: C.mute, fontSize: 12, background: C.bg } },
       '正在启动 ' + pane.title + '…'))

@@ -183,10 +183,29 @@ export function AppI18nProvider({
   useEffect(() => {
     let cancelled = false
 
+    const readSyncedLocale = (): SystemLanguageSettings | null => {
+      if (typeof window === "undefined") return null
+      try {
+        const synced = window.localStorage.getItem("tether.locale")
+        if (synced === "en" || synced === "zh_cn") {
+          return { mode: "manual", language: synced }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return null
+    }
+
+    const syncedInitial = readSyncedLocale()
+    if (syncedInitial) {
+      setLanguageSettings(syncedInitial)
+    }
+
     getSystemLanguageSettings()
       .then((settings) => {
         if (cancelled) return
-        setLanguageSettings(settings)
+        const override = readSyncedLocale()
+        setLanguageSettings(override ?? settings)
       })
       .catch((err) => {
         console.error("[i18n] load language settings failed:", err)

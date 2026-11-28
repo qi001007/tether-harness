@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
+  Check,
   Globe,
   Loader2,
   Plus,
@@ -407,6 +408,87 @@ function parseJsonObject(
   }
 
   return parsed
+}
+
+function McpAppCheckPill({
+  label,
+  checked,
+  onCheckedChange,
+  fullWidth = false,
+}: {
+  label: string
+  checked: boolean
+  onCheckedChange: (checked: boolean) => void
+  fullWidth?: boolean
+}) {
+  return (
+    <label
+      className={cn(
+        "inline-flex cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-xs select-none transition-colors",
+        checked
+          ? "bg-primary/10 text-foreground font-medium"
+          : "bg-muted/65 text-muted-foreground hover:bg-muted hover:text-foreground",
+        fullWidth ? "w-full py-1.5 text-sm" : ""
+      )}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onCheckedChange(event.target.checked)}
+        className="sr-only"
+      />
+      <span
+        aria-hidden
+        className={cn(
+          "grid size-3.5 shrink-0 place-items-center rounded-[4px] transition-colors",
+          checked
+            ? "bg-primary text-primary-foreground"
+            : "bg-background/90 ring-1 ring-border/70"
+        )}
+      >
+        {checked ? <Check className="size-2.5 stroke-[2.5]" /> : null}
+      </span>
+      <span className="truncate">{label}</span>
+    </label>
+  )
+}
+
+function McpServerIcon({
+  iconUrl,
+  name,
+  monogramClassName,
+}: {
+  iconUrl: string | null | undefined
+  name: string
+  monogramClassName: string
+}) {
+  // Track which URL failed instead of a boolean so a changed iconUrl
+  // automatically clears the failed state without an effect reset.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  const failed = Boolean(iconUrl) && failedUrl === iconUrl
+
+  if (!iconUrl || failed) {
+    return (
+      <div
+        className={cn(
+          "h-full w-full flex items-center justify-center text-muted-foreground",
+          monogramClassName
+        )}
+      >
+        MCP
+      </div>
+    )
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={iconUrl}
+      alt={name}
+      className="h-full w-full object-cover"
+      onError={() => setFailedUrl(iconUrl)}
+    />
+  )
 }
 
 export function McpSettings() {
@@ -1120,22 +1202,18 @@ export function McpSettings() {
                 {t("installDialog.targetApps")}
               </div>
               {APP_OPTIONS.map((app) => (
-                <label
+                <McpAppCheckPill
                   key={app.value}
-                  className="inline-flex w-full items-center gap-2 rounded-md border px-2 py-1.5"
-                >
-                  <input
-                    type="checkbox"
-                    checked={installAppsDraft[app.value]}
-                    onChange={(event) => {
-                      setInstallAppsDraft((prev) => ({
-                        ...prev,
-                        [app.value]: event.target.checked,
-                      }))
-                    }}
-                  />
-                  <span>{app.label}</span>
-                </label>
+                  label={app.label}
+                  checked={installAppsDraft[app.value]}
+                  fullWidth
+                  onCheckedChange={(checked) => {
+                    setInstallAppsDraft((prev) => ({
+                      ...prev,
+                      [app.value]: checked,
+                    }))
+                  }}
+                />
               ))}
               {installOpencodeSse ? (
                 <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
@@ -1175,7 +1253,7 @@ export function McpSettings() {
       </Dialog>
 
       <div className="h-full min-h-0 grid grid-cols-1 gap-4 p-3 md:p-4 lg:grid-cols-[22.5rem_1fr]">
-        <section className="min-h-0 rounded-xl border bg-card p-3">
+        <section className="min-h-0 rounded-[10px] bg-muted/40 border-0 p-3">
           <Tabs
             value={leftTab}
             onValueChange={(value) => setLeftTab(value as LeftTab)}
@@ -1238,10 +1316,10 @@ export function McpSettings() {
                         <ContextMenuTrigger asChild>
                           <button
                             className={cn(
-                              "w-full rounded-md border p-2 text-left transition-colors",
+                              "w-full rounded-[10px] border-0 p-2 text-left transition-colors",
                               active
-                                ? "border-primary bg-primary/5"
-                                : "hover:bg-muted/60"
+                                ? "bg-background shadow-sm ring-1 ring-primary/25"
+                                : "hover:bg-background/65"
                             )}
                             onClick={() => {
                               setSelection({ kind: "local", id: server.id })
@@ -1397,10 +1475,10 @@ export function McpSettings() {
                         <ContextMenuTrigger asChild>
                           <button
                             className={cn(
-                              "w-full rounded-md border p-2 text-left transition-colors",
+                              "w-full rounded-[10px] border-0 p-2 text-left transition-colors",
                               active
-                                ? "border-primary bg-primary/5"
-                                : "hover:bg-muted/60"
+                                ? "bg-background shadow-sm ring-1 ring-primary/25"
+                                : "hover:bg-background/65"
                             )}
                             onClick={() => {
                               setSelection({
@@ -1410,22 +1488,15 @@ export function McpSettings() {
                             }}
                           >
                             <div className="flex items-start gap-2">
-                              <div className="mt-0.5 h-7 w-7 overflow-hidden rounded-md border bg-muted/40 shrink-0">
-                                {item.icon_url ? (
-                                  // eslint-disable-next-line @next/next/no-img-element
-                                  <img
-                                    src={item.icon_url}
-                                    alt={item.name}
-                                    className="h-full w-full object-cover"
-                                  />
-                                ) : (
-                                  <div className="h-full w-full flex items-center justify-center text-3xs text-muted-foreground">
-                                    MCP
-                                  </div>
-                                )}
+                              <div className="mt-0.5 h-7 w-7 overflow-hidden rounded-md border-0 bg-muted/40 shrink-0">
+                                <McpServerIcon
+                                  iconUrl={item.icon_url}
+                                  name={item.name}
+                                  monogramClassName="text-3xs"
+                                />
                               </div>
                               <div className="min-w-0 flex-1">
-                                <div className="text-sm font-medium break-all">
+                                <div className="text-sm font-medium break-words">
                                   {item.name}
                                 </div>
                                 <div className="text-xs text-muted-foreground break-all">
@@ -1439,23 +1510,23 @@ export function McpSettings() {
                                 <Badge
                                   key={`${item.server_id}-${protocol}`}
                                   variant="secondary"
-                                  className="text-3xs"
+                                  className="rounded-[6px] text-3xs"
                                 >
                                   {protocolBadgeLabel(protocol, mcpT)}
                                 </Badge>
                               ))}
                               {item.latest_version ? (
-                                <Badge variant="outline" className="text-3xs">
+                                <Badge variant="outline" className="rounded-[6px] text-3xs">
                                   v{item.latest_version}
                                 </Badge>
                               ) : null}
                               {item.verified ? (
-                                <Badge className="text-3xs">
+                                <Badge className="rounded-[6px] text-3xs">
                                   {t("badges.verified")}
                                 </Badge>
                               ) : null}
                               {typeof item.downloads === "number" ? (
-                                <Badge variant="outline" className="text-3xs">
+                                <Badge variant="outline" className="rounded-[6px] text-3xs">
                                   {t("badges.uses", { count: item.downloads })}
                                 </Badge>
                               ) : null}
@@ -1483,7 +1554,7 @@ export function McpSettings() {
           </Tabs>
         </section>
 
-        <section className="min-h-0 rounded-xl border bg-card p-4 overflow-auto">
+        <section className="min-h-0 rounded-[10px] bg-muted/40 border-0 p-4 overflow-auto">
           {selection?.kind === "draft" ? (
             <div className="space-y-4">
               <div>
@@ -1544,22 +1615,17 @@ export function McpSettings() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {APP_OPTIONS.map((app) => (
-                    <label
+                    <McpAppCheckPill
                       key={app.value}
-                      className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={draftAppsDraft[app.value]}
-                        onChange={(event) => {
-                          setDraftAppsDraft((prev) => ({
-                            ...prev,
-                            [app.value]: event.target.checked,
-                          }))
-                        }}
-                      />
-                      {app.label}
-                    </label>
+                      label={app.label}
+                      checked={draftAppsDraft[app.value]}
+                      onCheckedChange={(checked) => {
+                        setDraftAppsDraft((prev) => ({
+                          ...prev,
+                          [app.value]: checked,
+                        }))
+                      }}
+                    />
                   ))}
                 </div>
               </div>
@@ -1668,22 +1734,17 @@ export function McpSettings() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {APP_OPTIONS.map((app) => (
-                    <label
+                    <McpAppCheckPill
                       key={app.value}
-                      className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={localAppsDraft[app.value]}
-                        onChange={(event) => {
-                          setLocalAppsDraft((prev) => ({
-                            ...prev,
-                            [app.value]: event.target.checked,
-                          }))
-                        }}
-                      />
-                      {app.label}
-                    </label>
+                      label={app.label}
+                      checked={localAppsDraft[app.value]}
+                      onCheckedChange={(checked) => {
+                        setLocalAppsDraft((prev) => ({
+                          ...prev,
+                          [app.value]: checked,
+                        }))
+                      }}
+                    />
                   ))}
                 </div>
               </div>
@@ -1765,22 +1826,15 @@ export function McpSettings() {
                 <>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0">
-                      <div className="h-12 w-12 overflow-hidden rounded-lg border bg-muted/40 shrink-0">
-                        {marketDetail.icon_url ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={marketDetail.icon_url}
-                            alt={marketDetail.name}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <div className="h-full w-full flex items-center justify-center text-xs text-muted-foreground">
-                            MCP
-                          </div>
-                        )}
+                      <div className="h-12 w-12 overflow-hidden rounded-lg border-0 bg-muted/40 shrink-0">
+                        <McpServerIcon
+                          iconUrl={marketDetail.icon_url}
+                          name={marketDetail.name}
+                          monogramClassName="text-xs"
+                        />
                       </div>
                       <div className="min-w-0">
-                        <h2 className="text-base font-semibold break-all">
+                        <h2 className="text-base font-semibold break-words">
                           {marketDetail.name}
                         </h2>
                         <p className="text-xs text-muted-foreground break-all mt-1">

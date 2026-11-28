@@ -167,15 +167,16 @@ export function TargetFileExplorer({
       display: 'flex', alignItems: 'center', gap: 3,
       justifyContent: align === 'right' ? 'flex-end' : 'flex-start',
       minWidth: 0, height: 22, padding: '0 4px', margin: '0 -4px', border: 0,
-      borderRadius: 4, background: 'transparent',
+      borderRadius: 6, background: 'transparent',
       color: sort.key === key ? C.ink : C.mute, fontSize: 11, cursor: 'pointer'
     }
   }, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, label),
     sort.key === key ? h('span', { 'aria-hidden': true, style: { fontSize: 9 } }, sort.dir === 'asc' ? '▲' : '▼') : null)
   const chevron = (open) => h('svg', {
-    width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
-    strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true
-  }, h('path', { d: open ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4' }))
+    width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+    className: 'tether-tree-chevron', style: { transform: open ? 'rotate(90deg)' : 'rotate(0deg)' }
+  }, h('path', { d: 'm9 18 6-6-6-6' }))
   const treeRow = (item, group, depth = 0) => {
     const key = group + ':' + item.path
     const children = treeChildren && treeChildren[item.path]
@@ -196,7 +197,7 @@ export function TargetFileExplorer({
           className: 'tether-hover',
           style: {
             display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: '1 1 auto',
-            height: 26, padding: '0 6px', border: 0, borderRadius: 5,
+            height: 26, padding: '0 6px', border: 0, borderRadius: 6,
             background: path === item.path ? (C.hover || C.soft) : 'transparent', color: C.ink,
             font: 'inherit', fontSize: 13, textAlign: 'left', cursor: disabled ? 'default' : 'pointer'
           }
@@ -206,7 +207,7 @@ export function TargetFileExplorer({
             style: { width: 18, height: 18, flex: '0 0 auto', display: 'grid', placeItems: 'center', color: C.mute }
           }, item.dir ? chevron(isOpen) : null),
           fileIcon ? fileIcon(item) : null,
-          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } },
             item.name))),
       isOpen && children ? children.map((child) => treeRow(child, group, depth + 1)) : null)
   }
@@ -389,7 +390,7 @@ export function TargetFileExplorer({
     }, '重试') : null,
     onDismissError ? h('button', {
       type: 'button', title: '关闭', 'aria-label': '关闭', onClick: onDismissError, className: 'tether-hover',
-      style: { width: 22, height: 22, flex: '0 0 auto', border: 0, borderRadius: 5, background: 'transparent', color: C.mute, fontSize: 15, lineHeight: '22px', padding: 0, cursor: 'pointer' }
+      style: { width: 22, height: 22, flex: '0 0 auto', border: 0, borderRadius: 6, background: 'transparent', color: C.mute, fontSize: 15, lineHeight: '22px', padding: 0, cursor: 'pointer' }
     }, '×') : null
   ) : null
   const defaultTreeWidth = compact ? 148 : 224
@@ -449,28 +450,36 @@ export function TargetFileExplorer({
     setTimeout(() => { if (pane) pane.style.transition = '' }, 180)
   }
   return h(ReactRuntime.Fragment, null,
+    h('style', null, `
+      .tether-tree-chevron { transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1); }
+      .tether-tree-split.tether-side-split::after { content: none; }
+      .tether-tree-split > span { opacity: .24; transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1); }
+      .tether-tree-split:hover > span, .tether-tree-split[data-active="true"] > span { opacity: .72; }
+      @media (prefers-reduced-motion: reduce) {
+        .tether-tree-chevron, .tether-tree-split > span { transition: none; }
+      }
+    `),
     h('div', { style: { display: 'flex', flex: '1 1 auto', minHeight: 0, minWidth: 0, overflow: 'hidden' } },
     h('div', {
       style: {
         position: 'relative', width: treeWidth, flex: '0 0 ' + treeWidth + 'px', alignSelf: 'stretch',
         minWidth: TREE_PANE_MIN, maxWidth: 'calc(100% - ' + TREE_PANE_LIST_RESERVE + 'px)',
-        overflow: 'hidden', contain: 'layout style'
+        overflow: 'hidden', contain: 'layout style', borderRadius: 10, background: C.soft
       }
     },
       h('div', {
         className: 'tether-scroll',
         style: {
-          position: 'absolute', inset: 0, overflow: 'auto', padding: '6px 8px',
-          background: C.soft
+          position: 'absolute', inset: 0, overflowX: 'hidden', overflowY: 'auto', padding: '6px 8px'
         }
       }, rootGroup('工作区', workspaces, '未发现工作区'), rootGroup('此电脑', drives, '未发现磁盘')),
       h('div', {
-        className: 'tether-resizer tether-side-split', role: 'separator', 'aria-orientation': 'vertical',
+        className: 'tether-resizer tether-side-split tether-tree-split', role: 'separator', 'aria-orientation': 'vertical',
         title: '拖动调整目录树宽度，双击复位', 'aria-label': '调整目录树宽度',
         onPointerDown: resizeTreePane, onDoubleClick: resetTreePane,
-        style: { position: 'absolute', top: 0, right: -4, width: 9, height: '100%', cursor: 'col-resize', zIndex: 3, touchAction: 'none' }
-      })),
-    h('div', { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 160, minHeight: 0, background: C.bg, overflow: 'hidden', contain: 'layout style' } },
+        style: { position: 'absolute', top: 0, right: 0, width: 9, height: '100%', display: 'grid', placeItems: 'center', cursor: 'col-resize', zIndex: 3, touchAction: 'none', color: C.mute }
+      }, h('span', { 'aria-hidden': true, style: { width: 2, height: 32, borderRadius: 999, background: 'currentColor', pointerEvents: 'none' } }))),
+    h('div', { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 160, minHeight: 0, background: C.bg, borderRadius: 10, overflow: 'hidden', contain: 'layout style' } },
       h('div', {
         style: {
           display: 'flex', alignItems: 'center', gap: 8, height: 46, padding: '0 14px',
@@ -489,7 +498,7 @@ export function TargetFileExplorer({
               onClick: () => { if (!disabled && onPath) onPath(segment.path) },
               className: 'tether-hover',
               style: {
-                border: 0, background: 'transparent', borderRadius: 5, padding: '3px 5px',
+                border: 0, background: 'transparent', borderRadius: 6, padding: '3px 5px',
                 fontSize: 12, lineHeight: '18px', color: index === crumbs.length - 1 ? C.ink : C.sub,
                 cursor: disabled ? 'default' : 'pointer', whiteSpace: 'nowrap',
                 overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 190
@@ -513,7 +522,7 @@ export function TargetFileExplorer({
           style: {
             display: 'flex', alignItems: 'center', gap: 5, flex: '0 1 200px',
             minWidth: 120, height: 28, boxSizing: 'border-box',
-            padding: '0 4px 0 8px', borderRadius: 7, background: C.soft, color: C.mute
+            padding: '0 4px 0 8px', borderRadius: 6, background: C.soft, color: C.mute
           }
         },
           h('span', { 'aria-hidden': true, style: { fontSize: 12 } }, '⌕'),
@@ -531,7 +540,7 @@ export function TargetFileExplorer({
             onClick: () => onSearch(''), className: 'tether-hover',
             style: {
               width: 18, height: 18, flex: '0 0 auto', display: 'grid', placeItems: 'center',
-              border: 0, borderRadius: 4, background: 'transparent', color: C.mute,
+              border: 0, borderRadius: 6, background: 'transparent', color: C.mute,
               fontSize: 13, lineHeight: '14px', padding: 0, cursor: 'pointer'
             }
           }, '×') : null) : null,
@@ -567,7 +576,7 @@ export function TargetFileExplorer({
       onClick: () => { setInnerMenu(null); action() },
       className: 'tether-hover',
       style: {
-        display: 'block', width: '100%', padding: '6px 10px', border: 0, borderRadius: 5,
+        display: 'block', width: '100%', padding: '6px 10px', border: 0, borderRadius: 6,
         background: 'transparent', color: C.ink, fontSize: 12, textAlign: 'left', cursor: 'pointer'
       }
     }, label))) : null)

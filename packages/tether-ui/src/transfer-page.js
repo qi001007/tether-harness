@@ -137,10 +137,167 @@ async function directErrorResponse(response, operation, signal) {
   return directError(payload, response.status, operation)
 }
 
+function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, iconButton, devices,
+  side, deviceId, deviceName = '', otherDeviceId, onDevice, path, onPath, selection, onSelection, onEntries,
+  onPointerRow, onDropItems, onContextItem, onBlankContextItem, active, onActivate, refreshKey = 0,
+  onNewFolder, onNewFile, onRename, onDelete, onRefresh }) {
+  const h = React.createElement
+  const [roots, setRoots] = React.useState([])
+  const [entries, setEntries] = React.useState(null)
+  const [treeChildren, setTreeChildren] = React.useState({})
+  const [expanded, setExpanded] = React.useState({})
+  const [loading, setLoading] = React.useState(false)
+  const [error, setError] = React.useState('')
+  const [sort, setSort] = React.useState({ key: 'name', dir: 'asc' })
+  const [search, setSearch] = React.useState('')
+  const [localRefresh, setLocalRefresh] = React.useState(0)
+  const run = React.useRef(0)
+  const pathRef = React.useRef(path)
+  const lastRefreshRef = React.useRef({ refreshKey, localRefresh })
+  pathRef.current = path
+  React.useEffect(() => {
+    let cancelled = false
+    setTreeChildren({}); setExpanded({}); setRoots([]); setEntries(null)
+    if (!deviceId) { setRoots([]); setEntries(null); return undefined }
+    setLoading(true); setError('')
+    Promise.all([
+      api('/api/devices/' + encodeURIComponent(deviceId) + '/workspaces').catch(() => ({ workspaces: [] })),
+      api('/api/devices/' + encodeURIComponent(deviceId) + '/drives').catch(() => ({ drives: [] }))
+    ]).then(([workspaceData, driveData]) => {
+      if (cancelled) return
+      const list = [
+        ...((workspaceData && workspaceData.workspaces) || []).map((item) => ({ name: item.name || item.path, path: item.path, kind: 'workspace', dir: true })),
+        ...((driveData && driveData.drives) || []).map((item) => ({ name: item.name || item.path, path: item.path, kind: 'drive', dir: true }))
+      ].filter((item) => item.path)
+      setRoots(list)
+      if (!pathRef.current && list.length) onPath(list[0].path)
+    }).catch((cause) => { if (!cancelled) setError(cause.message || '读取根目录失败') })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [deviceId])
+  React.useEffect(() => {
+    if (!deviceId || !path) { setEntries(null); onEntries([]); return undefined }
+    const token = ++run.current
+    let cancelled = false
+    const fresh = lastRefreshRef.current.refreshKey !== refreshKey || lastRefreshRef.current.localRefresh !== localRefresh
+    lastRefreshRef.current = { refreshKey, localRefresh }
+    setLoading(true); setError('')
+    loadDirectory({
+      deviceId, path, fresh,
+      load: () => postFs(deviceId, 'list', { path })
+        .then((data) => ((data && data.entries) || []).filter((item) => item && item.path && item.name))
+    })
+      .then((list) => {
+        if (cancelled || token !== run.current) return
+        list.sort((left, right) => (left.dir === right.dir ? String(left.name).localeCompare(String(right.name)) : left.dir ? -1 : 1))
+        setEntries(list)
+        onEntries(list)
+      })
+      .catch((cause) => {
+        if (!cancelled && token === run.current) { setEntries([]); onEntries([]); setError(cause.message || '读取目录失败') }
+      })
+      .finally(() => { if (!cancelled && token === run.current) setLoading(false) })
+    return () => { cancelled = true }
+  }, [deviceId, path, refreshKey, localRefresh])
+  const toggleTree = async (item) => {
+    if (!item || !item.dir || !deviceId) return
+    const key = item.path
+    if (expanded[key]) {
+      setExpanded((current) => { const next = { ...current }; delete next[key]; return next })
+      return
+    }
+    setExpanded((current) => ({ ...current, [key]: true }))
+    if (treeChildren[key]) return
+    try {
+      const list = await loadDirectory({
+        deviceId, path: key,
+        load: () => postFs(deviceId, 'list', { path: key })
+          .then((data) => ((data && data.entries) || []).filter((entry) => entry && entry.path && entry.name))
+      })
+      setTreeChildren((current) => ({ ...current, [key]: list }))
+    } catch (_) { /* the right pane shows the directory error */ }
+  }
+  const fileIcon = (item) => h('span', {
+    'aria-hidden': true,
+    style: { width: 15, height: 15, display: 'grid', placeItems: 'center', color: item.dir ? '#d99a2b' : C.mute, flex: '0 0 auto' }
+  }, h(Glyph, { name: item.dir ? 'folderClose' : 'file', size: 14 }))
+  const refresh = () => {
+    if (deviceId && path) invalidateDirectory(deviceId, path)
+    setLocalRefresh((value) => value + 1)
+    if (onRefresh) onRefresh()
+  }
+  return h('div', {
+    'data-pane': side,
+    onMouseDown: onActivate,
+    onDragOver: (event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' },
+    onDrop: (event) => { event.preventDefault(); if (onDropItems) onDropItems() },
+    style: {
+      flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', background: C.bg,
+      borderRadius: 10, overflow: 'hidden', outline: active ? '1px solid ' + C.blue : undefined, outlineOffset: -1
+    }
+  },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, padding: '6px 8px', background: C.panel, flex: '0 0 auto' } },
+      h(StyledSelect, {
+        value: deviceId || '',
+        ariaLabel: '设备',
+        title: '选择这台电脑',
+        placeholder: '选择设备…',
+        style: { height: 26, border: 0, borderRadius: 6, background: C.bg, color: C.ink, flex: '1 1 auto' },
+        options: devices.map((item) => ({
+          value: item.device_id,
+          disabled: (!item.online && item.device_id !== deviceId) || item.device_id === otherDeviceId,
+          label: (item.name || item.device_id) + (item.online ? '' : ' · 离线') + (item.device_id === otherDeviceId ? ' · 已在另一侧' : '')
+        })),
+        onChange: (next) => { onDevice(next); onPath(''); onSelection([]); onActivate() }
+      }),
+      iconButton('folderPlus', '新建文件夹', onNewFolder, !deviceId || !path),
+      iconButton('filePlus', '新建文件', onNewFile, !deviceId || !path),
+      iconButton('pencil', '重命名', onRename, !selection.length),
+      iconButton('trash', '删除', onDelete, !selection.length),
+      iconButton('refresh', '刷新', refresh, !deviceId || !path)),
+    TargetFileExplorer({
+      React,
+      colors: { bg: C.bg, soft: C.soft, ink: C.ink, sub: C.sub, mute: C.mute, line: C.line, hover: C.soft, red: C.red },
+      compact: true,
+      roots,
+      deviceName,
+      rootPath: '',
+      path,
+      entries,
+      loading,
+      error,
+      selectedPaths: selection,
+      selectionMode: 'multiple',
+      onSelectionChange: onSelection,
+      onRoot: (next) => onPath(next),
+      onPath: (next) => onPath(next),
+      onSelect: () => {},
+      onOpen: (item) => { if (item.dir) onPath(item.path) },
+      onRefresh: refresh,
+      onRowPointerDown: onPointerRow,
+      onContextMenu: (item, event) => { if (onContextItem) onContextItem(item, event) },
+      onBlankContextMenu: (event) => { if (onBlankContextItem) onBlankContextItem(null, event) },
+      fileIcon,
+      formatTime: (value) => value ? new Date(value * 1000).toLocaleString('zh-CN', { hour12: false }) : '',
+      formatSize: (value) => formatBytes(Number(value)),
+      limit: Number.MAX_SAFE_INTEGER,
+      emptyText: '空文件夹',
+      placeholder: '选择左侧的电脑或磁盘',
+      sort,
+      onSort: setSort,
+      search,
+      onSearch: setSearch,
+      treeChildren,
+      expanded,
+      onToggleTree: (item) => { void toggleTree(item) },
+      layoutKey: side
+    }))
+}
+
 export function createTransferPage({ React, Glyph, api, post, C, devices = [], localDevice = '', userId,
   onNotice, onError, onLocalRelay, onJobSummary, hubOnly = false }) {
   const h = React.createElement
-  const { StyledSelect } = createUiControls(React)
+  const { StyledSelect } = React.useMemo(() => createUiControls(React), [React])
   const field = {
     height: 26, boxSizing: 'border-box', border: 0, borderRadius: 6,
     background: C.soft, color: C.ink, fontSize: 12, padding: '0 8px', outline: 'none'
@@ -298,161 +455,6 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     }
   }, h(Glyph, { name, size: 15 }))
 
-  function FilePane({ side, deviceId, deviceName = '', otherDeviceId, onDevice, path, onPath, selection, onSelection, onEntries,
-    onPointerRow, onDropItems, onContextItem, onBlankContextItem, active, onActivate, refreshKey = 0,
-    onNewFolder, onNewFile, onRename, onDelete, onRefresh }) {
-    const [roots, setRoots] = React.useState([])
-    const [entries, setEntries] = React.useState(null)
-    const [treeChildren, setTreeChildren] = React.useState({})
-    const [expanded, setExpanded] = React.useState({})
-    const [loading, setLoading] = React.useState(false)
-    const [error, setError] = React.useState('')
-    const [sort, setSort] = React.useState({ key: 'name', dir: 'asc' })
-    const [search, setSearch] = React.useState('')
-    const [localRefresh, setLocalRefresh] = React.useState(0)
-    const run = React.useRef(0)
-    const pathRef = React.useRef(path)
-    const lastRefreshRef = React.useRef({ refreshKey, localRefresh })
-    pathRef.current = path
-    React.useEffect(() => {
-      let cancelled = false
-      setTreeChildren({}); setExpanded({}); setRoots([]); setEntries(null)
-      if (!deviceId) { setRoots([]); setEntries(null); return undefined }
-      setLoading(true); setError('')
-      Promise.all([
-        api('/api/devices/' + encodeURIComponent(deviceId) + '/workspaces').catch(() => ({ workspaces: [] })),
-        api('/api/devices/' + encodeURIComponent(deviceId) + '/drives').catch(() => ({ drives: [] }))
-      ]).then(([workspaceData, driveData]) => {
-        if (cancelled) return
-        const list = [
-          ...((workspaceData && workspaceData.workspaces) || []).map((item) => ({ name: item.name || item.path, path: item.path, kind: 'workspace', dir: true })),
-          ...((driveData && driveData.drives) || []).map((item) => ({ name: item.name || item.path, path: item.path, kind: 'drive', dir: true }))
-        ].filter((item) => item.path)
-        setRoots(list)
-        if (!pathRef.current && list.length) onPath(list[0].path)
-      }).catch((cause) => { if (!cancelled) setError(cause.message || '读取根目录失败') })
-        .finally(() => { if (!cancelled) setLoading(false) })
-      return () => { cancelled = true }
-    }, [deviceId])
-    React.useEffect(() => {
-      if (!deviceId || !path) { setEntries(null); onEntries([]); return undefined }
-      const token = ++run.current
-      let cancelled = false
-      const fresh = lastRefreshRef.current.refreshKey !== refreshKey || lastRefreshRef.current.localRefresh !== localRefresh
-      lastRefreshRef.current = { refreshKey, localRefresh }
-      setLoading(true); setError('')
-      loadDirectory({
-        deviceId, path, fresh,
-        load: () => postFs(deviceId, 'list', { path })
-          .then((data) => ((data && data.entries) || []).filter((item) => item && item.path && item.name))
-      })
-        .then((list) => {
-          if (cancelled || token !== run.current) return
-          list.sort((left, right) => (left.dir === right.dir ? String(left.name).localeCompare(String(right.name)) : left.dir ? -1 : 1))
-          setEntries(list)
-          onEntries(list)
-        })
-        .catch((cause) => {
-          if (!cancelled && token === run.current) { setEntries([]); onEntries([]); setError(cause.message || '读取目录失败') }
-        })
-        .finally(() => { if (!cancelled && token === run.current) setLoading(false) })
-      return () => { cancelled = true }
-    }, [deviceId, path, refreshKey, localRefresh])
-    const toggleTree = async (item) => {
-      if (!item || !item.dir || !deviceId) return
-      const key = item.path
-      if (expanded[key]) {
-        setExpanded((current) => { const next = { ...current }; delete next[key]; return next })
-        return
-      }
-      setExpanded((current) => ({ ...current, [key]: true }))
-      if (treeChildren[key]) return
-      try {
-        const list = await loadDirectory({
-          deviceId, path: key,
-          load: () => postFs(deviceId, 'list', { path: key })
-            .then((data) => ((data && data.entries) || []).filter((entry) => entry && entry.path && entry.name))
-        })
-        setTreeChildren((current) => ({ ...current, [key]: list }))
-      } catch (_) { /* the right pane shows the directory error */ }
-    }
-    const fileIcon = (item) => h('span', {
-      'aria-hidden': true,
-      style: { width: 15, height: 15, display: 'grid', placeItems: 'center', color: item.dir ? '#d99a2b' : C.mute, flex: '0 0 auto' }
-    }, h(Glyph, { name: item.dir ? 'folderClose' : 'file', size: 14 }))
-    const refresh = () => {
-      if (deviceId && path) invalidateDirectory(deviceId, path)
-      setLocalRefresh((value) => value + 1)
-      if (onRefresh) onRefresh()
-    }
-    return h('div', {
-      'data-pane': side,
-      onMouseDown: onActivate,
-      onDragOver: (event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' },
-      onDrop: (event) => { event.preventDefault(); if (onDropItems) onDropItems() },
-      style: {
-        flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', background: C.bg,
-        borderRadius: 8, overflow: 'hidden', outline: active ? '1px solid ' + C.blue : '1px solid transparent'
-      }
-    },
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, padding: '6px 8px', background: C.soft, flex: '0 0 auto' } },
-        h(StyledSelect, {
-          value: deviceId || '',
-          ariaLabel: '设备',
-          title: '选择这台电脑',
-          placeholder: '选择设备…',
-          style: { height: 26, border: 0, borderRadius: 6, background: C.bg, color: C.ink, flex: '1 1 auto' },
-          options: devices.map((item) => ({
-            value: item.device_id,
-            disabled: (!item.online && item.device_id !== deviceId) || item.device_id === otherDeviceId,
-            label: (item.name || item.device_id) + (item.online ? '' : ' · 离线') + (item.device_id === otherDeviceId ? ' · 已在另一侧' : '')
-          })),
-          onChange: (next) => { onDevice(next); onPath(''); onSelection([]); onActivate() }
-        }),
-        iconButton('folderPlus', '新建文件夹', onNewFolder, !deviceId || !path),
-        iconButton('filePlus', '新建文件', onNewFile, !deviceId || !path),
-        iconButton('pencil', '重命名', onRename, !selection.length),
-        iconButton('trash', '删除', onDelete, !selection.length),
-        iconButton('refresh', '刷新', refresh, !deviceId || !path)),
-      TargetFileExplorer({
-        React,
-        colors: { bg: C.bg, soft: C.soft, ink: C.ink, sub: C.sub, mute: C.mute, line: C.line, hover: C.soft, red: C.red },
-        compact: true,
-        roots,
-        deviceName,
-        rootPath: '',
-        path,
-        entries,
-        loading,
-        error,
-        selectedPaths: selection,
-        selectionMode: 'multiple',
-        onSelectionChange: onSelection,
-        onRoot: (next) => onPath(next),
-        onPath: (next) => onPath(next),
-        onSelect: () => {},
-        onOpen: (item) => { if (item.dir) onPath(item.path) },
-        onRefresh: refresh,
-        onRowPointerDown: onPointerRow,
-        onContextMenu: (item, event) => { if (onContextItem) onContextItem(item, event) },
-        onBlankContextMenu: (event) => { if (onBlankContextItem) onBlankContextItem(null, event) },
-        fileIcon,
-        formatTime: (value) => value ? new Date(value * 1000).toLocaleString('zh-CN', { hour12: false }) : '',
-        formatSize: (value) => formatBytes(Number(value)),
-        limit: Number.MAX_SAFE_INTEGER,
-        emptyText: '空文件夹',
-        placeholder: '选择左侧的电脑或磁盘',
-        sort,
-        onSort: setSort,
-        search,
-        onSearch: setSearch,
-        treeChildren,
-        expanded,
-        onToggleTree: (item) => { void toggleTree(item) },
-        layoutKey: side
-      }))
-  }
-
   const [leftDevice, setLeftDevice] = React.useState(initialLeft)
   const [rightDevice, setRightDevice] = React.useState(initialRight)
   const [leftPath, setLeftPath] = React.useState('')
@@ -473,6 +475,23 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     if (nextRight !== rightDevice) { setRightDevice(nextRight); setRightPath(''); setRightSelection([]) }
   }, [deviceIds.join('\0'), onlineDeviceIds.join('\0'), localDevice, leftDevice, rightDevice])
   const [activeSide, setActiveSide] = React.useState('left')
+  const [swapAnim, setSwapAnim] = React.useState(0)
+  const firstPane = React.useRef(null)
+  const secondPane = React.useRef(null)
+  const swapPositions = React.useRef(null)
+  const panesSwapped = swapAnim % 2 === 1
+  React.useLayoutEffect(() => {
+    const positions = swapPositions.current
+    if (!positions) return undefined
+    swapPositions.current = null
+    const animations = [firstPane.current, secondPane.current].map((pane, index) => {
+      const offset = positions[index] - pane.getBoundingClientRect().left
+      return pane.animate([{ translate: offset + 'px 0' }, { translate: '0px 0' }], {
+        duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+      })
+    })
+    return () => animations.forEach((animation) => animation.cancel())
+  }, [swapAnim])
   const [refreshKey, setRefreshKey] = React.useState(0)
   const [job, setJob] = React.useState(null)
   React.useEffect(() => {
@@ -846,9 +865,17 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
   }
   const cancel = () => { if (abortRef.current) abortRef.current.abort() }
   const swap = () => {
+    if (!leftDevice || !rightDevice || leftDevice === rightDevice) return
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      // Measure the visible positions so a second click can reverse an in-flight swap.
+      swapPositions.current = [firstPane.current, secondPane.current].map((pane) => pane.getBoundingClientRect().left)
+    }
+    setSwapAnim((value) => value + 1)
     setLeftDevice(rightDevice); setRightDevice(leftDevice)
     setLeftPath(rightPath); setRightPath(leftPath)
+    setLeftEntries(rightEntries); setRightEntries(leftEntries)
     setLeftSelection([]); setRightSelection([])
+    if (clipboardRef.current) clipboardRef.current.side = other(clipboardRef.current.side)
   }
   const selectAll = (name) => {
     const files = side(name).entries.filter((item) => !item.dir).map((item) => item.path)
@@ -1040,12 +1067,36 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     }
   }
 
-  return h('div', { style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 14px', gap: 10, background: C.bg } },
+  const renderPane = (name, ref) => {
+    const dropColor = name === 'left' ? C.blue : C.green
+    return h('div', {
+      key: ref === firstPane ? 'first' : 'second', ref, 'data-swap': name,
+      style: { flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative',
+        borderRadius: 10, background: C.panel }
+    },
+      h(TetherTransferFilePane, { React, Glyph, api, postFs, C, StyledSelect, iconButton, ...sideProps(name) }),
+      dropSide === name ? h('div', {
+        style: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', outline: '2px dashed ' + dropColor,
+          outlineOffset: -2, background: 'color-mix(in srgb, ' + dropColor + ' 10%, transparent)',
+          color: dropColor, fontSize: 12, pointerEvents: 'none', borderRadius: 10 }
+      }, '松开，转移到这里') : null)
+  }
+
+  return h('div', { className: 'tether-transfer-page', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 14px', gap: 10, background: C.bg } },
+    h('style', null, `
+      @media (prefers-reduced-motion: no-preference) {
+        .tether-swap-icon { transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+        .tether-transfer-page .tether-pop-in { animation: tether-transfer-pop-in 160ms cubic-bezier(0.22, 1, 0.36, 1); }
+      }
+      @keyframes tether-transfer-pop-in {
+        from { opacity: 0; transform: translateY(4px) scale(.98); }
+      }
+    `),
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flex: '0 0 auto' } },
       h('div', { style: { fontSize: 17, fontWeight: 600, color: C.ink } }, '文件转移'),
       canOfferRelay ? h('button', { type: 'button', className: 'tether-hover',
         onClick: () => void onLocalRelay(relaySource, target.device),
-        style: { height: 26, padding: '0 8px', border: '1px solid ' + C.line, borderRadius: 6, background: C.panel, color: C.sub } },
+        style: { height: 26, padding: '0 8px', border: 0, borderRadius: 6, background: C.panel, color: C.sub } },
       '自动中转') : null,
       h('div', { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, color: C.mute, fontSize: 11.5 } },
         h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
@@ -1056,19 +1107,18 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
           h('span', { style: { width: 6, height: 6, borderRadius: 3, background: C.green } }),
           (devices.find((item) => item.device_id === rightDevice) || {}).name || '右侧'))),
     h('div', { style: { display: 'flex', gap: 8, flex: '1 1 auto', minHeight: 0 } },
-      h('div', { style: { flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative', outline: dropSide === 'left' ? '2px dashed ' + C.blue : 'none', outlineOffset: -2, borderRadius: 8 } },
-        FilePane(sideProps('left')),
-        dropSide === 'left' ? h('div', { style: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: 'color-mix(in srgb, ' + C.blue + ' 10%, transparent)', color: C.blue, fontSize: 12, pointerEvents: 'none', borderRadius: 8 } }, '松开，转移到这里') : null),
+      renderPane('left', panesSwapped ? secondPane : firstPane),
       h('button', {
-        type: 'button', onClick: swap, title: '交换两侧电脑', 'aria-label': '交换两侧电脑',
-        className: 'tether-hover',
+        key: 'swap', type: 'button', onClick: swap, title: '交换两侧电脑', 'aria-label': '交换两侧电脑',
+        className: 'tether-hover', disabled: !leftDevice || !rightDevice,
         style: { alignSelf: 'center', width: 28, height: 28, flex: '0 0 auto', display: 'grid', placeItems: 'center',
-          border: 0, borderRadius: 999, background: C.soft, color: C.sub, cursor: 'pointer' }
-      }, h(Glyph, { name: 'transfer', size: 14 })),
-      h('div', { style: { flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative', outline: dropSide === 'right' ? '2px dashed ' + C.green : 'none', outlineOffset: -2, borderRadius: 8 } },
-        FilePane(sideProps('right')),
-        dropSide === 'right' ? h('div', { style: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: 'color-mix(in srgb, ' + C.green + ' 10%, transparent)', color: C.green, fontSize: 12, pointerEvents: 'none', borderRadius: 8 } }, '松开，转移到这里') : null)),
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 8, background: C.panel, flex: '0 0 auto', minWidth: 0 } },
+          position: 'relative', zIndex: 1, border: 0, borderRadius: 6, background: C.soft, color: C.sub,
+          cursor: leftDevice && rightDevice ? 'pointer' : 'default', opacity: leftDevice && rightDevice ? 1 : 0.4 }
+      }, h('span', {
+        className: 'tether-swap-icon', style: { display: 'grid', placeItems: 'center', transform: 'rotate(' + swapAnim * 180 + 'deg)' }
+      }, h(Glyph, { name: 'swap', size: 16 }))),
+      renderPane('right', panesSwapped ? firstPane : secondPane)),
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 10, background: C.panel, flex: '0 0 auto', minWidth: 0 } },
       h('div', { style: { flex: '1 1 auto', minWidth: 0, display: 'grid', gap: 2 } },
         h('div', { title: job && job.state === 'unconfirmed' ? footerText : undefined,
           style: { fontSize: 12, color: C.sub, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, footerText),
@@ -1084,14 +1134,14 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
             ? h('button', {
               type: 'button', onClick: start, title: '转移到另一侧', 'aria-label': '转移到另一侧',
               className: 'tether-press',
-              style: { width: 32, height: 32, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: 999,
+              style: { width: 32, height: 32, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: 6,
                 background: C.blue, color: '#fff', cursor: 'pointer' }
             }, h(Glyph, { name: 'transfer', size: 16 }))
             : null),
     menu ? h('div', {
-      role: 'menu', onMouseDown: (event) => event.stopPropagation(),
+      role: 'menu', className: 'tether-pop-in', onMouseDown: (event) => event.stopPropagation(),
       style: { position: 'fixed', left: menu.x, top: menu.y, zIndex: 2147483000, minWidth: 160, padding: 4,
-        background: C.bg, borderRadius: 8, boxShadow: '0 8px 24px rgba(16,24,40,.18)', border: '1px solid ' + C.line }
+        background: C.bg, borderRadius: 10, boxShadow: '0 8px 24px rgba(16,24,40,.18)', border: '1px solid ' + C.line }
     },
       (menu.item ? [
         ['复制', () => copySelection(menu.side, false)],
@@ -1110,12 +1160,12 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
         key: label, type: 'button',
         onClick: () => { setMenu(null); action() },
         className: 'tether-hover',
-        style: { display: 'block', width: '100%', padding: '6px 10px', border: 0, borderRadius: 5, background: 'transparent',
+        style: { display: 'block', width: '100%', padding: '6px 10px', border: 0, borderRadius: 6, background: 'transparent',
           color: C.ink, fontSize: 12, textAlign: 'left', cursor: 'pointer' }
       }, label))) : null,
     drag ? h('div', {
       style: { position: 'fixed', left: drag.x + 12, top: drag.y + 12, zIndex: 2147483000, padding: '6px 10px',
-        borderRadius: 8, background: C.primary, color: C.onPrimary, fontSize: 12, pointerEvents: 'none',
+        borderRadius: 6, background: C.primary, color: C.onPrimary, fontSize: 12, pointerEvents: 'none',
         boxShadow: '0 8px 24px rgba(16,24,40,.24)' }
     }, drag.items.length + ' 个文件') : null,
     dialog ? h('div', {
@@ -1123,7 +1173,7 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
       onClick: (event) => { if (event.target === event.currentTarget) closeDialog() }
     },
       h('div', {
-        role: 'dialog', 'aria-modal': 'true',
+        role: 'dialog', 'aria-modal': 'true', className: 'tether-pop-in',
         onClick: (event) => event.stopPropagation(),
         style: { width: 'min(380px, calc(100vw - 48px))', display: 'grid', gap: 12, padding: 16, borderRadius: 10, background: C.bg, color: C.ink,
           boxShadow: '0 24px 64px rgba(16,24,40,.28)' }

@@ -84,6 +84,38 @@ export function createSettingsPanel(React) {
     const [themeMode, setThemeMode] = React.useState(() => {
       try { return localStorage.getItem('tether.theme') || 'system' } catch (_) { return 'system' }
     })
+    const [localePref, setLocalePref] = React.useState(() => {
+      try { return localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) { return 'zh_cn' }
+    })
+    const [accentPref, setAccentPref] = React.useState(() => {
+      try { return localStorage.getItem('tether.accent') || 'neutral' } catch (_) { return 'neutral' }
+    })
+    const [zoomPref, setZoomPref] = React.useState(() => {
+      try { const v = Number(localStorage.getItem('tether.zoom')); return Number.isFinite(v) && v >= 80 ? v : 100 } catch (_) { return 100 }
+    })
+    const [chatAnimationsPref, setChatAnimationsPref] = React.useState(() => {
+      try { return localStorage.getItem('tether.chatAnimations') !== '0' } catch (_) { return true }
+    })
+    const [chatWidthPref, setChatWidthPref] = React.useState(() => {
+      try { const v = Number(localStorage.getItem('tether.chatWidth')); return Number.isFinite(v) && v >= 480 ? v : 768 } catch (_) { return 768 }
+    })
+    const emitSettingsSync = React.useCallback((patch) => {
+      if (typeof window === 'undefined') return
+      try {
+        window.dispatchEvent(new CustomEvent('tether-settings-sync', { detail: patch }))
+        if (patch && Object.prototype.hasOwnProperty.call(patch, 'theme')) {
+          window.dispatchEvent(new Event('tether-theme-pref'))
+        }
+        if (patch && Object.prototype.hasOwnProperty.call(patch, 'keepSurfaces')) {
+          window.dispatchEvent(new Event('tether-surfaces-pref'))
+        }
+        if (typeof BroadcastChannel === 'function') {
+          const ch = new BroadcastChannel('tether-ui-sync')
+          ch.postMessage({ type: 'settings-sync', detail: patch })
+          ch.close()
+        }
+      } catch (_) { /* ignore sync errors */ }
+    }, [])
     const layoutRef = React.useRef(null)
     const [narrowLayout, setNarrowLayout] = React.useState(false)
     React.useEffect(() => {
@@ -539,24 +571,89 @@ export function createSettingsPanel(React) {
       scope ? h('span', {
         style: { fontSize: 11, lineHeight: '20px', padding: '0 8px', borderRadius: 6, background: panel, border: '1px solid ' + line, color: mute, flex: '0 0 auto' }
       }, scope) : null)
-    const generalSection = h('div', { style: { display: 'grid', gap: 16, maxWidth: 540 } },
-      scopeHeader('常规与外观', '本机'),
-      h('div', { style: { ...cardStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 } },
-        h('span', { style: { fontSize: 13, color: ink } }, '外观主题'),
-        h(SegmentedControl, {
-          value: themeMode,
-          ariaLabel: '外观主题',
-          options: [
-            { value: 'system', label: '跟随系统' },
-            { value: 'light', label: '浅色' },
-            { value: 'dark', label: '暗色' }
-          ],
-          onChange: (next) => {
-            setThemeMode(next)
-            try { localStorage.setItem('tether.theme', next) } catch (_) { /* storage unavailable */ }
-            if (typeof window !== 'undefined') window.dispatchEvent(new Event('tether-theme-pref'))
-          }
-        })))
+    const ACCENT_CHOICES = [
+      { id: 'neutral', label: '中性灰', swatch: '#334155' },
+      { id: 'blue', label: '钴蓝', swatch: '#2563eb' },
+      { id: 'violet', label: '紫罗兰', swatch: '#7c3aed' },
+      { id: 'green', label: '翠绿', swatch: '#16a34a' },
+      { id: 'orange', label: '琥珀橙', swatch: '#ea580c' },
+      { id: 'rose', label: '玫红', swatch: '#e11d48' }
+    ]
+    const settingGroupStyle = { borderRadius: 10, padding: '12px 14px', background: panel, display: 'grid', gap: 12 }
+    const settingRowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, minHeight: 32 }
+    const generalSection = h('div', { style: { display: 'grid', gap: 16, maxWidth: 560 } },
+      scopeHeader('常规与外观', '本机 · 双端同步'),
+      h('div', { style: settingGroupStyle },
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '界面语言'),
+          h(SegmentedControl, {
+            value: localePref,
+            ariaLabel: '界面语言',
+            options: [
+              { value: 'zh_cn', label: '简体中文' },
+              { value: 'en', label: 'English' }
+            ],
+            onChange: (next) => {
+              setLocalePref(next)
+              try { localStorage.setItem('tether.locale', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ locale: next })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '外观主题'),
+          h(SegmentedControl, {
+            value: themeMode,
+            ariaLabel: '外观主题',
+            options: [
+              { value: 'system', label: '跟随系统' },
+              { value: 'light', label: '浅色' },
+              { value: 'dark', label: '暗色' }
+            ],
+            onChange: (next) => {
+              setThemeMode(next)
+              try { localStorage.setItem('tether.theme', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ theme: next })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '强调色'),
+          h('div', { role: 'radiogroup', 'aria-label': '强调色', style: { display: 'flex', alignItems: 'center', gap: 8 } },
+            ACCENT_CHOICES.map((choice) => {
+              const selected = accentPref === choice.id
+              return h('button', {
+                key: choice.id, type: 'button', title: choice.label, 'aria-label': choice.label,
+                role: 'radio', 'aria-checked': selected,
+                onClick: () => {
+                  setAccentPref(choice.id)
+                  try { localStorage.setItem('tether.accent', choice.id) } catch (_) { /* storage unavailable */ }
+                  emitSettingsSync({ themeColor: choice.id })
+                },
+                style: {
+                  width: 20, height: 20, padding: 0, borderRadius: 999, cursor: 'pointer',
+                  background: choice.swatch, border: '2px solid ' + (selected ? ink : 'transparent'),
+                  boxShadow: selected ? '0 0 0 2px ' + bg + ' inset' : 'none',
+                  transition: 'transform 120ms cubic-bezier(0.22, 1, 0.36, 1)'
+                }
+              })
+            }))),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '界面缩放'),
+          h(SegmentedControl, {
+            value: String(zoomPref),
+            ariaLabel: '界面缩放',
+            options: [
+              { value: '90', label: '90%' },
+              { value: '100', label: '100%' },
+              { value: '110', label: '110%' },
+              { value: '125', label: '125%' }
+            ],
+            onChange: (next) => {
+              const num = Number(next) || 100
+              setZoomPref(num)
+              try { localStorage.setItem('tether.zoom', String(num)) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ zoomLevel: num })
+            }
+          }))))
     const connectionSection = h('div', { style: { display: 'grid', gap: 12, maxWidth: 560 } },
       scopeHeader('连接与网络', '私网'),
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 24 } },
@@ -583,20 +680,47 @@ export function createSettingsPanel(React) {
         typeof onOpenRelay === 'function' ? h('button', {
           type: 'button', onClick: onOpenRelay, style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
         }, Glyph ? h(Glyph, { name: 'transfer', size: 13 }) : null, '自动中转') : null))
-    const workspaceSection = h('div', { style: { display: 'grid', gap: 14, maxWidth: 560 } },
-      scopeHeader('工作区与智能体', '本机'),
-      h('div', {
-        title: '切换设备时保留最近三个原生工作区；关闭后释放后台页面',
-        style: { ...cardStyle, display: 'flex', alignItems: 'center', gap: 16, minHeight: 44 }
-      },
-        h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
-          h('div', { style: { fontSize: 13, color: ink } }, '保留最近设备工作区'),
-          h('div', { style: { marginTop: 2, fontSize: 11.5, color: mute } }, '最多 3 台')),
-        toggle(keepSurfaces, (next) => {
-          setKeepSurfaces(next)
-          try { localStorage.setItem('tether.keepSurfaces', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
-          if (typeof window !== 'undefined') window.dispatchEvent(new Event('tether-surfaces-pref'))
-        }, '保留最近设备工作区')))
+    const workspaceSection = h('div', { style: { display: 'grid', gap: 16, maxWidth: 560 } },
+      scopeHeader('工作区与智能体', '本机 · 双端同步'),
+      h('div', { style: settingGroupStyle },
+        h('div', {
+          title: '切换设备时保留最近三个原生工作区；关闭后释放后台页面',
+          style: settingRowStyle
+        },
+          h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+            h('div', { style: { fontSize: 13, color: ink } }, '保留最近设备工作区'),
+            h('div', { style: { marginTop: 2, fontSize: 11.5, color: mute } }, '最多 3 台')),
+          toggle(keepSurfaces, (next) => {
+            setKeepSurfaces(next)
+            try { localStorage.setItem('tether.keepSurfaces', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ keepSurfaces: next })
+          }, '保留最近设备工作区')),
+        h('div', { style: settingRowStyle },
+          h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+            h('div', { style: { fontSize: 13, color: ink } }, '对话流与切换微动效'),
+            h('div', { style: { marginTop: 2, fontSize: 11.5, color: mute } }, '物理过渡与流式滚动动画')),
+          toggle(chatAnimationsPref, (next) => {
+            setChatAnimationsPref(next)
+            try { localStorage.setItem('tether.chatAnimations', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ chatAnimations: next })
+          }, '对话流与切换微动效')),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '对话阅读宽度'),
+          h(SegmentedControl, {
+            value: String(chatWidthPref),
+            ariaLabel: '对话阅读宽度',
+            options: [
+              { value: '768', label: '标准' },
+              { value: '960', label: '宽屏' },
+              { value: '1280', label: '铺满' }
+            ],
+            onChange: (next) => {
+              const num = Number(next) || 768
+              setChatWidthPref(num)
+              try { localStorage.setItem('tether.chatWidth', String(num)) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ chatContentWidth: num })
+            }
+          }))))
     const dshKnown = !!(dsh && typeof dsh.installed === 'boolean')
     const dshStatus = dshKnown
       ? (dsh.installing ? '安装中 ' + (Number(dsh.progress) || 0) + '%' : dsh.running ? '运行中' : dsh.installed ? '未启动' : '未安装')
@@ -789,9 +913,9 @@ export function createSettingsPanel(React) {
         height: 'min(580px, calc(100% - 32px))',
         ariaLabel: '设置'
       },
-        h('div', { ref: layoutRef, style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: narrowLayout ? 'column' : 'row' } },
+        h('div', { ref: layoutRef, style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: narrowLayout ? 'column' : 'row', background: panel } },
           nav,
-          h('div', { className: 'tether-scroll', style: { flex: '1 1 auto', minWidth: 0, overflowY: 'auto', padding: narrowLayout ? '16px' : '20px 24px' } }, current.render()))),
+          h('div', { className: 'tether-scroll tether-pane-enter', style: { flex: '1 1 auto', minWidth: 0, overflowY: 'auto', padding: narrowLayout ? '16px' : '20px 24px', background: bg, borderTopLeftRadius: narrowLayout ? 0 : 12 } }, current.render()))),
       cropModal,
       nameModal,
       passwordModal)

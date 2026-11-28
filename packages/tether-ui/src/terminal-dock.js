@@ -387,17 +387,22 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
   }
 
   const beginResize = (event) => {
-    if (!onHeight) return
+    if (!onHeight || event.button !== 0) return
     event.preventDefault()
+    const handle = event.currentTarget
+    handle.setAttribute('data-active', 'true')
     const startY = event.clientY
     const startHeight = height
     const move = (ev) => onHeight(Math.max(160, Math.min(window.innerHeight * 0.7, startHeight + (startY - ev.clientY))))
     const done = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', done)
+      window.removeEventListener('pointercancel', done)
+      handle.removeAttribute('data-active')
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', done)
+    window.addEventListener('pointercancel', done)
   }
 
   const shellLabel = label || (shells.find((item) => item.id === shell) || {}).name || shell || '终端'
@@ -418,29 +423,45 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
     ? { term: '#1e1e1e', chrome: '#252526', ink: '#d4d4d4', mute: '#9da0a6', line: 'rgba(255,255,255,.07)', hover: 'rgba(255,255,255,.08)' }
     : { term: '#ffffff', chrome: '#f4f4f5', ink: '#2f3033', mute: '#77787c', line: 'rgba(0,0,0,.07)', hover: 'rgba(0,0,0,.06)' }
   const menuBg = useDark ? '#2b2b2e' : '#ffffff'
+  const headerBg = useDark && !dark ? palette.chrome : (C.panel || palette.chrome)
   const menuShadow = useDark ? '0 10px 28px rgba(0, 0, 0, 0.5)' : (C.shadow || '0 8px 24px rgba(16, 24, 40, 0.12)')
   const dot = status === 'ready' ? (C.green || '#16a34a')
     : status === 'starting' ? (C.amber || '#b54708')
       : (status === 'ended' ? (C.mute || '#667085') : (C.red || '#b42318'))
   const statusLabel = status === 'ready' ? '已连接' : status === 'starting' ? '正在启动' : status === 'ended' ? '已退出' : '连接失败'
   const iconButton = {
-    width: 22, height: 22, display: 'grid', placeItems: 'center', border: 0, borderRadius: 5,
+    width: 22, height: 22, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6,
     background: 'transparent', color: palette.mute, cursor: 'pointer', padding: 0, flex: '0 0 auto'
   }
 
   return h('div', {
+    className: 'tether-dock-enter', 'data-terminal-dock': '',
     style: {
       flex: fill ? '1 1 auto' : '0 0 auto', height: fill ? '100%' : height, minHeight: 0, display: 'flex', flexDirection: 'column',
-      position: 'relative', overflow: 'hidden', borderRadius: '8px 8px 0 0',
-      background: palette.term, boxShadow: 'inset 0 1px 0 ' + palette.line
+      position: 'relative', overflow: 'hidden', borderTopLeftRadius: 10, borderTopRightRadius: 10,
+      background: palette.term
     }
   },
+    h('style', null, `
+      .tether-dock-grip > span { opacity: .36; }
+      .tether-dock-grip:hover > span, .tether-dock-grip[data-active="true"] > span { opacity: .9; }
+      @media (prefers-reduced-motion: no-preference) {
+        .tether-dock-enter[data-terminal-dock] { animation: tether-terminal-enter 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+        .tether-dock-enter .tether-dock-enter[data-terminal-dock] { animation: none; }
+        .tether-dock-enter:has(> [data-terminal-dock]) { animation-fill-mode: none; }
+        .tether-dock-grip > span { transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1); }
+      }
+      @keyframes tether-terminal-enter {
+        from { opacity: 0; transform: translateY(8px); }
+      }
+    `),
+    onHeight ? h('div', {
+      className: 'tether-dock-grip', role: 'separator', 'aria-orientation': 'horizontal',
+      onPointerDown: beginResize, title: '拖动调整高度', 'aria-label': '调整终端高度',
+      style: { height: 8, flex: '0 0 auto', cursor: 'row-resize', display: 'grid', placeItems: 'center', touchAction: 'none', background: headerBg, color: palette.mute }
+    }, h('span', { 'aria-hidden': true, style: { width: 32, height: 2, borderRadius: 999, background: 'currentColor', pointerEvents: 'none' } })) : null,
     h('div', {
-      onPointerDown: beginResize, title: '拖动调整高度',
-      style: { height: 6, flex: '0 0 auto', cursor: 'row-resize', display: 'flex', alignItems: 'center', justifyContent: 'center', background: palette.chrome }
-    }, h('div', { style: { width: 36, height: 2, borderRadius: 2, background: palette.line } })),
-    h('div', {
-      style: { display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 6px 0 8px', flex: '0 0 auto', background: palette.chrome, color: palette.ink }
+      style: { display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 6px 0 8px', flex: '0 0 auto', background: headerBg, color: palette.ink }
     },
       h('span', { style: { display: 'grid', placeItems: 'center', color: palette.mute, flex: '0 0 auto' } },
         h(Glyph, { name: 'terminal', size: 13 })),
@@ -451,7 +472,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
         title: '目标机可用的终端类型', disabled: !shells.length,
         onClick: openShellMenu, className: 'tether-hover',
         style: {
-          height: 20, maxWidth: 160, border: 0, borderRadius: 4, padding: '0 3px',
+          height: 20, maxWidth: 160, border: 0, borderRadius: 6, padding: '0 3px',
           background: 'transparent', color: palette.ink, fontSize: 11.5,
           cursor: shells.length ? 'pointer' : 'default', display: 'flex', alignItems: 'center', gap: 2, flex: '0 0 auto'
         }
@@ -475,11 +496,13 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
       h('button', {
         type: 'button', title: '在此目录重启终端', 'aria-label': '在此目录重启终端',
         onClick: () => actionsRef.current.restart(),
+        className: 'tether-hover',
         style: iconButton
       }, h(Glyph, { name: 'refresh', size: 13 })),
       h('button', {
         type: 'button', title: '关闭终端', 'aria-label': '关闭终端',
         onClick: () => { actionsRef.current.stop(); if (onClose) onClose() },
+        className: 'tether-hover',
         style: { ...iconButton, color: palette.ink, fontSize: 16, lineHeight: 1 }
       }, '×')
     ),
@@ -501,7 +524,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
       onClick: () => { setShellMenu(null); if (item.id !== shell) actionsRef.current.changeShell(item.id) },
       style: {
         display: 'flex', alignItems: 'center', gap: 6, width: '100%', height: 30,
-        padding: '0 8px', border: 0, borderRadius: 5, fontSize: 12.5, textAlign: 'left', cursor: 'pointer',
+        padding: '0 8px', border: 0, borderRadius: 6, fontSize: 12.5, textAlign: 'left', cursor: 'pointer',
         background: item.id === shell ? (useDark ? 'rgba(255,255,255,.06)' : 'rgba(21,112,239,.08)') : 'transparent',
         color: item.id === shell ? (C.blue || '#1570ef') : palette.ink
       }

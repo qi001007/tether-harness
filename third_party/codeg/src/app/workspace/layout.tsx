@@ -600,7 +600,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
         // exactly: opaque background normally, fully transparent (image shows
         // through, no frost) with a workspace background image on — the
         // conversation beneath is `invisible` so nothing else paints through.
-        <div className="absolute inset-0 z-40 flex flex-col bg-background ws-transparent-bg">
+        <div className="absolute inset-0 z-40 flex flex-col overflow-hidden rounded-tl-[12px] bg-background ws-transparent-bg">
           {/* Window-chrome strip: reserves the fixed corner overlays' h-10
               band, hosts the active route's title on the left, and keeps the
               empty middle as a window-drag region. With a title present it
@@ -1249,7 +1249,7 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
   return (
     <div
       ref={shellContainerRef}
-      className="flex flex-1 min-h-0 overflow-hidden"
+      className="flex flex-1 min-h-0 overflow-hidden bg-sidebar"
     >
       <ResizablePanelGroup
         id={FOLDER_SHELL_GROUP_ID}
@@ -1280,7 +1280,9 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
           withHandle
           disabled={!sidebarOpen}
           className={
-            sidebarOpen ? "" : "pointer-events-none w-0 opacity-0 after:w-0"
+            sidebarOpen
+              ? "bg-sidebar hover:bg-primary/20 transition-colors"
+              : "pointer-events-none w-0 opacity-0 after:w-0"
           }
         />
 
@@ -1292,7 +1294,10 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
         >
           <main
             ref={mainContainerRef}
-            className="flex h-full min-h-0 flex-col overflow-hidden"
+            className={cn(
+              "flex h-full min-h-0 flex-col overflow-hidden bg-background",
+              sidebarOpen && "rounded-tl-[12px]"
+            )}
           >
             <ResizablePanelGroup
               id={FOLDER_MAIN_GROUP_ID}

@@ -944,7 +944,9 @@ export function MessageInput({
   const hasModelSetting = useMemo(
     () =>
       availableConfigOptions.some(
-        (opt) => opt.id === "model" || opt.category === "model"
+        (opt) =>
+          opt.id === "model" ||
+          (opt.category === "model" && opt.id !== "reasoning")
       ),
     [availableConfigOptions]
   )
