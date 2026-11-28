@@ -380,6 +380,13 @@ function ensureAppShortcuts() {
 }
 
 let mainWindow = null
+const panelWindows = new Map()
+const PANEL_WINDOW_CONFIGS = {
+  settings: { title: '设置', width: 880, height: 640, minWidth: 540, minHeight: 420 },
+  permissions: { title: '文件权限', width: 780, height: 640, minWidth: 480, minHeight: 400 },
+  'network-links': { title: '连接管理', width: 780, height: 560, minWidth: 460, minHeight: 360 },
+  'sftp-relay': { title: '自动中转', width: 460, height: 320, minWidth: 360, minHeight: 260 }
+}
 let webServer = null
 let tray = null
 let isQuitting = false
@@ -400,14 +407,112 @@ function showMainWindow() {
   mainWindow.focus()
 }
 
-function sendWindowState() {
-  if (!mainWindow || mainWindow.isDestroyed()) return
+function sendWindowStateFor(targetWindow) {
+  if (!targetWindow || targetWindow.isDestroyed()) return
   try {
-    mainWindow.webContents.send('tether:window-state', {
-      maximized: mainWindow.isMaximized(),
-      visible: mainWindow.isVisible()
+    targetWindow.webContents.send('tether:window-state', {
+      maximized: targetWindow.isMaximized(),
+      visible: targetWindow.isVisible()
     })
   } catch (_) { /* renderer is between documents */ }
+}
+
+function sendWindowState() {
+  sendWindowStateFor(mainWindow)
+}
+
+function broadcastRendererEvent(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.webContents.send(channel, payload) } catch (_) { /* renderer unavailable */ }
+  }
+  for (const win of panelWindows.values()) {
+    if (!win || win.isDestroyed()) continue
+    try { win.webContents.send(channel, payload) } catch (_) { /* renderer unavailable */ }
+  }
+}
+
+async function openPanelWindow(rawOptions = {}) {
+  if (!uiOrigin) return { ok: false, error: 'UI server is not ready' }
+  const kind = String(rawOptions.kind || '').trim()
+  const preset = PANEL_WINDOW_CONFIGS[kind]
+  if (!preset) return { ok: false, error: 'Unsupported panel window kind' }
+  const section = rawOptions.section ? String(rawOptions.section).slice(0, 48) : ''
+  const deviceId = rawOptions.deviceId ? String(rawOptions.deviceId).slice(0, 128) : ''
+  const title = rawOptions.title ? String(rawOptions.title).slice(0, 80) : preset.title
+
+  const existing = panelWindows.get(kind)
+  if (existing && !existing.isDestroyed()) {
+    if (title) existing.setTitle('Tether · ' + title)
+    if (existing.isMinimized()) existing.restore()
+    existing.show()
+    existing.focus()
+    try {
+      existing.webContents.send('tether:panel-window-update', { kind, section, deviceId })
+    } catch (_) { /* ignore between loads */ }
+    return { ok: true, reused: true }
+  }
+
+  const targetUrl = new URL(uiOrigin)
+  targetUrl.searchParams.set('tether_window', kind)
+  if (section) targetUrl.searchParams.set('section', section)
+  if (deviceId) targetUrl.searchParams.set('deviceId', deviceId)
+
+  const win = new BrowserWindow({
+    width: Math.max(preset.minWidth, Number(rawOptions.width) || preset.width),
+    height: Math.max(preset.minHeight, Number(rawOptions.height) || preset.height),
+    minWidth: preset.minWidth,
+    minHeight: preset.minHeight,
+    title: 'Tether · ' + title,
+    icon: path.join(packaged ? runtimeRoot : repoRoot, 'assets', 'tether-app-s.ico'),
+    backgroundColor: '#ffffff',
+    frame: false,
+    thickFrame: true,
+    resizable: true,
+    minimizable: true,
+    maximizable: true,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+  panelWindows.set(kind, win)
+  win.on('closed', () => {
+    if (panelWindows.get(kind) === win) panelWindows.delete(kind)
+  })
+  win.on('page-title-updated', (event) => { event.preventDefault() })
+  win.on('maximize', () => sendWindowStateFor(win))
+  win.on('unmaximize', () => sendWindowStateFor(win))
+  win.on('show', () => sendWindowStateFor(win))
+  win.webContents.on('did-finish-load', () => sendWindowStateFor(win))
+  win.webContents.on('will-navigate', (event, navigationUrl) => {
+    let allowed = false
+    try {
+      const parsed = new URL(String(navigationUrl))
+      allowed = parsed.origin === uiOrigin || parsed.href === 'about:blank'
+    } catch (_) { allowed = false }
+    if (!allowed) event.preventDefault()
+  })
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(String(url))
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        void shell.openExternal(parsed.toString()).catch(() => {})
+      }
+    } catch (_) { /* deny malformed and non-http(s) URLs */ }
+    return { action: 'deny' }
+  })
+  await win.loadURL(targetUrl.toString())
+  return { ok: true, reused: false }
+}
+
+function closePanelWindow(kind) {
+  const win = panelWindows.get(String(kind || '').trim())
+  if (!win || win.isDestroyed()) return { ok: true }
+  win.close()
+  return { ok: true }
 }
 
 function createTray() {
@@ -1085,8 +1190,9 @@ function startHubEvents() {
           void refreshAppUpdateBridgeRegistration(true)
         }
       }
-      if (data && (data.kind === 'device' || data.kind === 'session')
-          && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('tether:hub-event', data)
+      if (data && (data.kind === 'device' || data.kind === 'session')) {
+        broadcastRendererEvent('tether:hub-event', data)
+      }
     } catch (_) { /* ignore keepalive and malformed messages */ }
   }
 }
@@ -1478,25 +1584,30 @@ handleTrusted('tether:updates-apply', async (_event, preparedId) => {
   return result
 })
 handleTrusted('tether:window-control', (_event, action) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false }
+  const targetWindow = (typeof BrowserWindow.fromWebContents === 'function'
+    ? BrowserWindow.fromWebContents(_event.sender)
+    : null) || mainWindow
+  if (!targetWindow || targetWindow.isDestroyed()) return { ok: false }
   if (action === 'minimize') {
-    mainWindow.minimize()
-    return { ok: true, maximized: mainWindow.isMaximized(), visible: mainWindow.isVisible() }
+    targetWindow.minimize()
+    return { ok: true, maximized: targetWindow.isMaximized(), visible: targetWindow.isVisible() }
   }
   if (action === 'toggle-maximize') {
-    if (mainWindow.isMaximized()) mainWindow.unmaximize()
-    else mainWindow.maximize()
-    return { ok: true, maximized: mainWindow.isMaximized(), visible: mainWindow.isVisible() }
+    if (targetWindow.isMaximized()) targetWindow.unmaximize()
+    else targetWindow.maximize()
+    return { ok: true, maximized: targetWindow.isMaximized(), visible: targetWindow.isVisible() }
   }
   if (action === 'close') {
-    mainWindow.close()
-    return { ok: true, visible: mainWindow.isVisible() }
+    targetWindow.close()
+    return { ok: true, visible: targetWindow.isDestroyed() ? false : targetWindow.isVisible() }
   }
   if (action === 'state') {
-    return { ok: true, maximized: mainWindow.isMaximized(), visible: mainWindow.isVisible() }
+    return { ok: true, maximized: targetWindow.isMaximized(), visible: targetWindow.isVisible() }
   }
   return { ok: false }
 }, () => ({ ok: false }))
+handleTrusted('tether:panel-window-open', (_event, options) => openPanelWindow(options || {}), () => ({ ok: false }))
+handleTrusted('tether:panel-window-close', (_event, kind) => closePanelWindow(kind), () => ({ ok: false }))
 handleTrusted('tether:services', () => supervisor.snapshot())
 handleTrusted('tether:probe-services', () => supervisor.probe())
 handleTrusted('tether:start-services', () => supervisor.start())
@@ -1667,6 +1778,10 @@ app.on('window-all-closed', () => {
 })
 app.on('before-quit', () => {
   isQuitting = true
+  for (const win of panelWindows.values()) {
+    try { if (win && !win.isDestroyed()) win.destroy() } catch (_) { /* ignore closing panel window */ }
+  }
+  panelWindows.clear()
   if (appBindingWatcher) { appBindingWatcher.close(); appBindingWatcher = null }
   updates.closeAppUpdateBridge()
   void oidcAuth.close()

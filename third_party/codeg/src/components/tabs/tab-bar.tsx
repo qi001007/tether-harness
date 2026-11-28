@@ -415,7 +415,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         // add-tab button in the same place but stays divider-free, so its "+"
         // reads as belonging to the empty run of strip rather than to the tabs.
         data-adjacent-active={lastTabActive ? "after" : undefined}
-        className="tab-strip-tail relative flex h-full flex-1 items-stretch ws-strip-line"
+        className="tab-strip-tail relative z-20 flex h-full flex-1 shrink-0 items-stretch bg-inherit ws-strip-line"
       >
         <button
           type="button"
@@ -426,7 +426,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           // touches the last tab: seated against the group's `pt-1.5` top it
           // has 6px above and below, and `ml-1.5` adds a matching 6px LEFT gap
           // from the last tab's edge.
-          className={cn(STRIP_ICON_BTN, "ml-1.5 mr-0.5")}
+          className={cn(STRIP_ICON_BTN, "ml-1.5 mr-0.5 shrink-0")}
           aria-label={t("newConversation")}
           title={t("newConversation")}
         >

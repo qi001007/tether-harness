@@ -405,21 +405,31 @@ export function TargetFileExplorer({
     const startX = event.clientX
     const startWidth = pane.getBoundingClientRect().width
     handle.setAttribute('data-active', 'true')
+    pane.style.transition = 'none'
     const previousCursor = document.body.style.cursor
     const previousSelect = document.body.style.userSelect
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
-    const move = (ev) => {
-      const next = clampTreePaneWidth(startWidth + ev.clientX - startX, row.getBoundingClientRect().width, defaultTreeWidth)
+    let rafId = 0
+    let pendingX = startX
+    const apply = () => {
+      rafId = 0
+      const next = clampTreePaneWidth(startWidth + pendingX - startX, row.getBoundingClientRect().width, defaultTreeWidth)
       pane.style.width = next + 'px'
       pane.style.flexBasis = next + 'px'
       treePaneWidths.set(layoutKey, next)
     }
+    const move = (ev) => {
+      pendingX = ev.clientX
+      if (!rafId) rafId = requestAnimationFrame(apply)
+    }
     const stop = () => {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; apply() }
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', stop)
       window.removeEventListener('pointercancel', stop)
       handle.removeAttribute('data-active')
+      pane.style.transition = ''
       document.body.style.cursor = previousCursor
       document.body.style.userSelect = previousSelect
     }
@@ -433,21 +443,25 @@ export function TargetFileExplorer({
     treePaneWidths.delete(layoutKey)
     const pane = event.currentTarget.parentElement
     if (!pane) return
+    pane.style.transition = 'width 160ms cubic-bezier(0.22, 1, 0.36, 1), flex-basis 160ms cubic-bezier(0.22, 1, 0.36, 1)'
     pane.style.width = defaultTreeWidth + 'px'
     pane.style.flexBasis = defaultTreeWidth + 'px'
+    setTimeout(() => { if (pane) pane.style.transition = '' }, 180)
   }
   return h(ReactRuntime.Fragment, null,
-    h('div', { style: { display: 'flex', flex: '1 1 auto', minHeight: 0, minWidth: 0 } },
+    h('div', { style: { display: 'flex', flex: '1 1 auto', minHeight: 0, minWidth: 0, overflow: 'hidden' } },
     h('div', {
       style: {
-        position: 'relative', width: treeWidth, flex: '0 1 ' + treeWidth + 'px', alignSelf: 'stretch',
-        minWidth: TREE_PANE_MIN, maxWidth: 'calc(100% - ' + TREE_PANE_LIST_RESERVE + 'px)'
+        position: 'relative', width: treeWidth, flex: '0 0 ' + treeWidth + 'px', alignSelf: 'stretch',
+        minWidth: TREE_PANE_MIN, maxWidth: 'calc(100% - ' + TREE_PANE_LIST_RESERVE + 'px)',
+        overflow: 'hidden', contain: 'layout style'
       }
     },
       h('div', {
+        className: 'tether-scroll',
         style: {
           position: 'absolute', inset: 0, overflow: 'auto', padding: '6px 8px',
-          background: C.soft, borderRight: C.line ? '1px solid ' + C.line : 0
+          background: C.soft
         }
       }, rootGroup('工作区', workspaces, '未发现工作区'), rootGroup('此电脑', drives, '未发现磁盘')),
       h('div', {
@@ -456,11 +470,11 @@ export function TargetFileExplorer({
         onPointerDown: resizeTreePane, onDoubleClick: resetTreePane,
         style: { position: 'absolute', top: 0, right: -4, width: 9, height: '100%', cursor: 'col-resize', zIndex: 3, touchAction: 'none' }
       })),
-    h('div', { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 160, minHeight: 0, background: C.bg } },
+    h('div', { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 160, minHeight: 0, background: C.bg, overflow: 'hidden', contain: 'layout style' } },
       h('div', {
         style: {
           display: 'flex', alignItems: 'center', gap: 8, height: 46, padding: '0 14px',
-          borderBottom: C.line ? '1px solid ' + C.line : 0, flex: '0 0 auto', minWidth: 0
+          flex: '0 0 auto', minWidth: 0
         }
       },
         iconButton('up', '上一级', () => { if (up && onPath) onPath(up) }, disabled || !up),

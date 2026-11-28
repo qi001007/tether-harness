@@ -50,7 +50,8 @@ export function createSettingsPanel(React) {
     onDshStart, onDshInstall, extraSections = [],
     onRefreshConnection, onConfigureConnection, onOpenNetworkLinks, onOpenRelay,
     onRestartNode, onLogout, onPasswordChanged, passwordChangeAvailable = true,
-    accountSignedIn = true, uninstallAvailable = false, onOpenInstalledApps, onOpenPermissions }) {
+    accountSignedIn = true, uninstallAvailable = false, onOpenInstalledApps, onOpenPermissions,
+    renderDevicePermissions = null, standalone = false, windowControls = null, windowMaximized = false }) {
     const normalizeSection = (id) => (id === 'teams' ? 'permissions' : (id || 'general'))
     const [section, setSection] = React.useState(() => normalizeSection(initialSection))
     const [currentPassword, setCurrentPassword] = React.useState('')
@@ -83,6 +84,18 @@ export function createSettingsPanel(React) {
     const [themeMode, setThemeMode] = React.useState(() => {
       try { return localStorage.getItem('tether.theme') || 'system' } catch (_) { return 'system' }
     })
+    const layoutRef = React.useRef(null)
+    const [narrowLayout, setNarrowLayout] = React.useState(false)
+    React.useEffect(() => {
+      const el = layoutRef.current
+      if (!open || !el || typeof ResizeObserver !== 'function') return undefined
+      const ro = new ResizeObserver((entries) => {
+        const w = entries[0] && entries[0].contentRect ? entries[0].contentRect.width : 800
+        setNarrowLayout(w < 580)
+      })
+      ro.observe(el)
+      return () => ro.disconnect()
+    }, [open])
     React.useEffect(() => {
       if (!open) return
       setSection(normalizeSection(initialSection))
@@ -705,27 +718,22 @@ export function createSettingsPanel(React) {
           style: { marginLeft: 'auto', width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: sub, cursor: update && update.refreshing ? 'default' : 'pointer' }
         }, Glyph ? h('span', { className: update && update.refreshing ? 'tether-spin' : '', style: { display: 'grid', placeItems: 'center' } }, h(Glyph, { name: 'refresh', size: 16 })) : '↻')),
       updateGroups.length ? updateGroups : h('div', { style: { fontSize: 12, color: mute } }, '没有已连接的设备'))
-    const uninstallSection = h('div', { style: { display: 'grid', gap: 12, maxWidth: 520 } },
-      h('div', { style: { fontSize: 15, fontWeight: 600, color: ink } }, '卸载 Tether'),
-      h('div', { style: { fontSize: 12.5, color: sub, lineHeight: 1.6 } },
-        '前往 Windows「已安装的应用」，选择 Tether 并按系统提示卸载。'),
+    const uninstallSection = h('div', { style: { display: 'grid', gap: 10, maxWidth: 520 } },
+      h('div', { style: { fontSize: 14, fontWeight: 600, color: ink } }, '卸载 Tether'),
       h('button', {
         type: 'button', onClick: () => { void openInstalledApps() },
         disabled: uninstallBusy || typeof onOpenInstalledApps !== 'function',
         style: { ...secondary, justifySelf: 'start', opacity: uninstallBusy ? 0.5 : 1, cursor: uninstallBusy ? 'default' : 'pointer' }
-      }, uninstallBusy ? '正在打开…' : '打开 Windows 已安装的应用'),
-      uninstallNotice ? h('div', {
-        role: uninstallNotice.tone === 'error' ? 'alert' : 'status',
-        style: { color: uninstallNotice.tone === 'error' ? danger : success, fontSize: 12, lineHeight: 1.5 }
-      }, uninstallNotice.text) : null)
+      }, uninstallBusy ? '正在打开…' : '系统已安装应用'))
     const teamSectionEntry = (Array.isArray(extraSections) ? extraSections : []).find((item) => item && item.id === 'teams' && typeof item.render === 'function')
     const permissionsSection = h('div', { style: { display: 'grid', gap: 16, maxWidth: 620 } },
-      scopeHeader('权限与共享', '本机 · 账号'),
-      typeof onOpenPermissions === 'function' ? h('div', { style: { ...cardStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 } },
-        h('span', { style: { fontSize: 13, color: ink } }, '设备路径读写策略与审计'),
-        h('button', {
-          type: 'button', onClick: onOpenPermissions, style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
-        }, Glyph ? h(Glyph, { name: 'shield', size: 13 }) : null, '打开权限面板')) : null,
+      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 } },
+        h('strong', { style: { fontSize: 15, color: ink, fontWeight: 'var(--tether-strong, 600)' } }, '权限与共享'),
+        typeof onOpenPermissions === 'function' ? h('button', {
+          type: 'button', onClick: onOpenPermissions, title: '在独立窗口打开',
+          style: { ...secondary, height: 28, padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 6 }
+        }, Glyph ? h(Glyph, { name: 'shield', size: 13 }) : null, '独立窗口') : null),
+      typeof renderDevicePermissions === 'function' ? renderDevicePermissions() : null,
       teamSectionEntry ? teamSectionEntry.render() : null)
     const sectionScopes = {
       general: '本机',
@@ -755,13 +763,16 @@ export function createSettingsPanel(React) {
       .filter((item) => item && item.id && item.id !== 'teams' && item.label && typeof item.render === 'function'))
     const current = sections.find((item) => item.id === section) || sections[0]
     const nav = h('div', {
-      style: { width: 164, flex: '0 0 auto', padding: '12px 8px', background: panel, borderRight: '1px solid ' + line, display: 'flex', flexDirection: 'column', gap: 4 }
+      className: 'tether-scroll',
+      style: narrowLayout
+        ? { flex: '0 0 auto', padding: '8px 12px', background: panel, display: 'flex', flexDirection: 'row', gap: 4, overflowX: 'auto' }
+        : { width: 164, flex: '0 0 auto', padding: '12px 8px', background: panel, display: 'flex', flexDirection: 'column', gap: 4 }
     },
       sections.map((item) => h('button', {
         key: item.id, type: 'button', onClick: () => { setMessage(''); setSection(item.id) },
         className: 'tether-hover', 'aria-current': current.id === item.id ? 'page' : undefined,
         style: {
-          height: 32, padding: '0 10px', border: 0, borderRadius: 6, textAlign: 'left',
+          height: 32, padding: '0 10px', border: 0, borderRadius: 6, textAlign: 'left', flex: narrowLayout ? '0 0 auto' : undefined, whiteSpace: 'nowrap',
           background: current.id === item.id ? 'var(--dsw-alias-interactive-bg-active, rgba(38,49,72,.10))' : 'transparent',
           color: current.id === item.id ? ink : sub, fontSize: 12.5, fontWeight: current.id === item.id ? 500 : 400, cursor: 'pointer', font: 'inherit'
         }
@@ -771,13 +782,16 @@ export function createSettingsPanel(React) {
         title: '设置',
         subtitle: sectionScopes[current.id] || '',
         onClose,
+        standalone,
+        windowControls,
+        windowMaximized,
         width: 'min(820px, calc(100% - 32px))',
         height: 'min(580px, calc(100% - 32px))',
         ariaLabel: '设置'
       },
-        h('div', { style: { flex: '1 1 auto', minHeight: 0, display: 'flex' } },
+        h('div', { ref: layoutRef, style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: narrowLayout ? 'column' : 'row' } },
           nav,
-          h('div', { className: 'tether-scroll', style: { flex: '1 1 auto', minWidth: 0, overflowY: 'auto', padding: '20px 24px' } }, current.render()))),
+          h('div', { className: 'tether-scroll', style: { flex: '1 1 auto', minWidth: 0, overflowY: 'auto', padding: narrowLayout ? '16px' : '20px 24px' } }, current.render()))),
       cropModal,
       nameModal,
       passwordModal)

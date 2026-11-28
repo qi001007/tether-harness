@@ -162878,6 +162878,7 @@ var init_scss = __esm({
 
 // web/main.js
 var import_react = __toESM(require_react(), 1);
+var import_react_dom = __toESM(require_react_dom(), 1);
 var import_client = __toESM(require_client(), 1);
 
 // node_modules/@xterm/xterm/lib/xterm.mjs
@@ -172723,11 +172724,21 @@ function createConnectionPanel(React2) {
     );
   }
   function ConnectionTrigger({ onClick, status: status2 = "unknown" }) {
-    const color = status2 === "online" ? "var(--dsw-alias-state-success-primary, #16a34a)" : status2 === "offline" ? "var(--dsw-alias-state-error-primary, #b42318)" : status2 === "checking" ? "var(--dsw-alias-state-warn-primary, #b54708)" : mute;
+    const color = status2 === "online" ? "var(--dsw-alias-state-success-primary, #16a34a)" : status2 === "offline" ? "var(--dsw-alias-state-error-primary, #b42318)" : status2 === "checking" ? sub : mute;
+    const icon = status2 === "checking" ? h3(
+      "span",
+      { className: "tether-spin", style: { display: "inline-flex", width: 12, height: 12, color: sub } },
+      h3(
+        "svg",
+        { width: 12, height: 12, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
+        h3("path", { d: "M13.2 7.4A5.2 5.2 0 1 0 11.7 12" }),
+        h3("path", { d: "M13.4 3.4v3.9H9.5" })
+      )
+    ) : h3("span", { style: { width: 7, height: 7, borderRadius: 4, background: color, flex: "0 0 auto" } });
     return h3(
       "button",
       { onClick, title: "\u8FDE\u63A5", className: "tether-press tether-hover", style: { height: 26, padding: "0 10px", borderRadius: 999, border: 0, background: bg, color: sub, display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer", flex: "0 0 auto", boxShadow: "0 1px 2px rgba(16,24,40,0.06)" } },
-      h3("span", { style: { width: 7, height: 7, borderRadius: 4, background: color, flex: "0 0 auto" } }),
+      icon,
       "\u8FDE\u63A5"
     );
   }
@@ -172738,6 +172749,25 @@ function createConnectionPanel(React2) {
 var floatingWindowZSeed = 50;
 function createFloatingWindow(React2) {
   const h3 = React2.createElement;
+  function windowControlIcon(kind) {
+    return h3(
+      "svg",
+      {
+        width: 12,
+        height: 12,
+        viewBox: "0 0 16 16",
+        fill: "none",
+        stroke: "currentColor",
+        strokeWidth: 1.2,
+        strokeLinecap: "round",
+        "aria-hidden": true
+      },
+      kind === "minimize" ? h3("path", { d: "M3 8h10" }) : null,
+      kind === "maximize" ? h3("rect", { x: 3, y: 3, width: 10, height: 10, rx: 0.5 }) : null,
+      kind === "restore" ? [h3("rect", { key: "a", x: 3, y: 5, width: 8, height: 8, rx: 0.5 }), h3("path", { key: "b", d: "M5.5 5V3.5h8v8H12" })] : null,
+      kind === "close" ? [h3("path", { key: "a", d: "M4 4l8 8" }), h3("path", { key: "b", d: "M12 4l-8 8" })] : null
+    );
+  }
   function FloatingWindow({
     title,
     subtitle,
@@ -172745,8 +172775,14 @@ function createFloatingWindow(React2) {
     width: width2 = "min(760px, calc(100% - 32px))",
     height,
     maxHeight = "min(600px, calc(100% - 32px))",
+    minWidth = 360,
+    minHeight = 260,
     topOffset = 40,
     disabledClose = false,
+    standalone: standalone2 = false,
+    windowControls = null,
+    windowMaximized = false,
+    resizable = true,
     ariaLabel,
     headerExtra,
     footer,
@@ -172758,8 +172794,11 @@ function createFloatingWindow(React2) {
       return floatingWindowZSeed;
     });
     const [offset, setOffset] = React2.useState({ x: 0, y: 0 });
+    const [size, setSize] = React2.useState(null);
     const [dragging, setDragging] = React2.useState(false);
+    const [resizing, setResizing] = React2.useState(false);
     const dragRef = React2.useRef(null);
+    const resizeRef = React2.useRef(null);
     const frameRef = React2.useRef(null);
     const offsetRef = React2.useRef(offset);
     offsetRef.current = offset;
@@ -172768,6 +172807,7 @@ function createFloatingWindow(React2) {
       setZIndex(floatingWindowZSeed);
     }, []);
     React2.useEffect(() => {
+      if (standalone2) return void 0;
       const onKeyDown = (event) => {
         if (event.key !== "Escape" || disabledClose) return;
         if (floatingWindowZSeed === zIndex && onClose) {
@@ -172777,9 +172817,9 @@ function createFloatingWindow(React2) {
       };
       window.addEventListener("keydown", onKeyDown);
       return () => window.removeEventListener("keydown", onKeyDown);
-    }, [zIndex, disabledClose, onClose]);
+    }, [standalone2, zIndex, disabledClose, onClose]);
     const startDrag = (event) => {
-      if (event.button !== 0) return;
+      if (standalone2 || event.button !== 0) return;
       if (event.target && typeof event.target.closest === "function" && event.target.closest('button, input, a, [role="button"], [role="combobox"]')) return;
       event.preventDefault();
       bringToFront();
@@ -172817,11 +172857,190 @@ function createFloatingWindow(React2) {
       } catch (_2) {
       }
     };
+    const startResize = (dir) => (event) => {
+      if (standalone2 || !resizable || event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      bringToFront();
+      const box = frameRef.current && frameRef.current.getBoundingClientRect();
+      if (!box) return;
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch (_2) {
+      }
+      resizeRef.current = {
+        dir,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        startWidth: box.width,
+        startHeight: box.height,
+        originX: offsetRef.current.x,
+        originY: offsetRef.current.y
+      };
+      setResizing(true);
+    };
+    const moveResize = (event) => {
+      const r = resizeRef.current;
+      if (!r || r.pointerId !== event.pointerId) return;
+      const vw = typeof window !== "undefined" ? window.innerWidth - 24 : 1160;
+      const vh = typeof window !== "undefined" ? window.innerHeight - topOffset - 24 : 740;
+      const dx = event.clientX - r.startX;
+      const dy = event.clientY - r.startY;
+      let nextW = r.startWidth;
+      let nextH = r.startHeight;
+      let nextX = r.originX;
+      let nextY = r.originY;
+      if (r.dir.includes("e")) {
+        nextW = Math.max(minWidth, Math.min(vw, r.startWidth + dx));
+        nextX = r.originX + (nextW - r.startWidth) / 2;
+      } else if (r.dir.includes("w")) {
+        nextW = Math.max(minWidth, Math.min(vw, r.startWidth - dx));
+        nextX = r.originX - (nextW - r.startWidth) / 2;
+      }
+      if (r.dir.includes("s")) {
+        nextH = Math.max(minHeight, Math.min(vh, r.startHeight + dy));
+        nextY = r.originY + (nextH - r.startHeight) / 2;
+      } else if (r.dir.includes("n")) {
+        nextH = Math.max(minHeight, Math.min(vh, r.startHeight - dy));
+        nextY = r.originY - (nextH - r.startHeight) / 2;
+      }
+      setSize({ width: Math.round(nextW), height: Math.round(nextH) });
+      setOffset({ x: Math.round(nextX), y: Math.round(nextY) });
+    };
+    const endResize = (event) => {
+      if (!resizeRef.current || resizeRef.current.pointerId !== event.pointerId) return;
+      resizeRef.current = null;
+      setResizing(false);
+      try {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      } catch (_2) {
+      }
+    };
     const bg = "var(--dsw-alias-bg-base, #ffffff)";
     const panel = "var(--dsw-specific-sidebar-fill, #f9fafb)";
     const line = "var(--dsw-alias-border-l1, rgba(9, 30, 66, 0.10))";
     const ink = "var(--dsw-alias-label-primary, #101828)";
     const mute = "var(--dsw-alias-label-tertiary, #667085)";
+    const captionButton = (action, label, kind) => h3("button", {
+      type: "button",
+      title: label,
+      "aria-label": label,
+      className: "tether-window-control" + (action === "close" ? " tether-window-close" : ""),
+      onClick: () => {
+        if (action === "close" && onClose) {
+          onClose();
+          return;
+        }
+        if (windowControls && typeof windowControls.action === "function") {
+          windowControls.action(action).catch(() => {
+          });
+        }
+      },
+      style: {
+        width: 42,
+        height: "100%",
+        border: 0,
+        background: "transparent",
+        color: mute,
+        display: "grid",
+        placeItems: "center",
+        cursor: "default",
+        padding: 0,
+        WebkitAppRegion: "no-drag"
+      }
+    }, windowControlIcon(kind));
+    const headerEl = h3(
+      "header",
+      {
+        onPointerDown: startDrag,
+        onPointerMove: moveDrag,
+        onPointerUp: endDrag,
+        onPointerCancel: endDrag,
+        style: {
+          height: standalone2 ? 40 : 44,
+          padding: standalone2 && windowControls ? "0 0 0 14px" : "0 14px",
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          background: panel,
+          flex: "0 0 auto",
+          cursor: standalone2 ? "default" : dragging ? "grabbing" : "grab",
+          userSelect: "none",
+          ...standalone2 ? { WebkitAppRegion: "drag" } : {}
+        }
+      },
+      h3("strong", { style: { fontSize: 13.5, fontWeight: "var(--tether-strong, 600)", color: ink } }, title),
+      subtitle ? h3("span", { className: "tether-num", style: { fontSize: 11.5, color: mute } }, subtitle) : null,
+      headerExtra ? h3("div", { style: { display: "flex", alignItems: "center", gap: 6, ...standalone2 ? { WebkitAppRegion: "no-drag" } : {} } }, headerExtra) : null,
+      standalone2 && windowControls ? h3(
+        "div",
+        {
+          style: { marginLeft: "auto", display: "flex", alignSelf: "stretch", WebkitAppRegion: "no-drag" }
+        },
+        captionButton("minimize", "\u6700\u5C0F\u5316", "minimize"),
+        captionButton("toggle-maximize", windowMaximized ? "\u8FD8\u539F" : "\u6700\u5927\u5316", windowMaximized ? "restore" : "maximize"),
+        captionButton("close", "\u5173\u95ED", "close")
+      ) : onClose ? h3("button", {
+        type: "button",
+        disabled: disabledClose,
+        onClick: onClose,
+        title: "\u5173\u95ED",
+        "aria-label": "\u5173\u95ED",
+        className: "tether-hover",
+        style: {
+          marginLeft: headerExtra ? 4 : "auto",
+          width: 28,
+          height: 28,
+          border: 0,
+          borderRadius: "var(--tether-radius-sm, 6px)",
+          background: "transparent",
+          fontSize: 18,
+          lineHeight: "28px",
+          display: "grid",
+          placeItems: "center",
+          cursor: disabledClose ? "default" : "pointer",
+          color: mute,
+          opacity: disabledClose ? 0.4 : 1,
+          ...standalone2 ? { WebkitAppRegion: "no-drag" } : {}
+        }
+      }, "\xD7") : null
+    );
+    const bodyEl = h3("div", {
+      style: {
+        flex: "1 1 auto",
+        minHeight: 0,
+        display: "flex",
+        flexDirection: "column",
+        ...bodyStyle
+      }
+    }, children);
+    if (standalone2) {
+      return h3("section", {
+        ref: frameRef,
+        role: "dialog",
+        "aria-label": ariaLabel || title || "\u7A97\u53E3",
+        style: {
+          position: "fixed",
+          inset: 0,
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          background: bg,
+          color: ink
+        }
+      }, headerEl, bodyEl, footer || null);
+    }
+    const resizeHandles = resizable ? [
+      { dir: "e", cursor: "ew-resize", style: { top: 8, right: -3, bottom: 8, width: 6 } },
+      { dir: "w", cursor: "ew-resize", style: { top: 8, left: -3, bottom: 8, width: 6 } },
+      { dir: "s", cursor: "ns-resize", style: { left: 8, right: 8, bottom: -3, height: 6 } },
+      { dir: "n", cursor: "ns-resize", style: { left: 8, right: 8, top: -3, height: 6 } },
+      { dir: "se", cursor: "nwse-resize", style: { right: -3, bottom: -3, width: 12, height: 12 } },
+      { dir: "sw", cursor: "nesw-resize", style: { left: -3, bottom: -3, width: 12, height: 12 } },
+      { dir: "ne", cursor: "nesw-resize", style: { right: -3, top: -3, width: 12, height: 12 } },
+      { dir: "nw", cursor: "nwse-resize", style: { left: -3, top: -3, width: 12, height: 12 } }
+    ] : [];
     return h3(
       "div",
       {
@@ -172844,10 +173063,12 @@ function createFloatingWindow(React2) {
           "aria-label": ariaLabel || title || "\u6D6E\u7A97",
           onPointerDown: bringToFront,
           style: {
+            position: "relative",
             pointerEvents: "auto",
-            width: width2,
-            ...height ? { height } : {},
-            maxHeight,
+            width: size ? size.width : width2,
+            ...size ? { height: size.height } : height ? { height } : {},
+            maxWidth: "calc(100% - 16px)",
+            maxHeight: size ? "calc(100% - 16px)" : maxHeight,
             display: "flex",
             flexDirection: "column",
             overflow: "hidden",
@@ -172856,67 +173077,28 @@ function createFloatingWindow(React2) {
             color: ink,
             border: "1px solid var(--tether-glass-border, " + line + ")",
             boxShadow: "var(--tether-glass-shadow, 0 20px 56px rgba(16, 24, 40, 0.22), 0 4px 12px rgba(16, 24, 40, 0.10))",
-            transform: "translate3d(" + Math.round(offset.x) + "px, " + Math.round(offset.y) + "px, 0)",
-            transition: dragging ? "none" : "box-shadow 150ms var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1))"
+            ...offset.x !== 0 || offset.y !== 0 ? { transform: "translate3d(" + Math.round(offset.x) + "px, " + Math.round(offset.y) + "px, 0)" } : {},
+            transition: dragging || resizing ? "none" : "box-shadow 150ms var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1))"
           }
         },
-        h3(
-          "header",
-          {
-            onPointerDown: startDrag,
-            onPointerMove: moveDrag,
-            onPointerUp: endDrag,
-            onPointerCancel: endDrag,
-            style: {
-              height: 44,
-              padding: "0 14px",
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              background: panel,
-              borderBottom: "1px solid " + line,
-              flex: "0 0 auto",
-              cursor: dragging ? "grabbing" : "grab",
-              userSelect: "none"
-            }
-          },
-          h3("strong", { style: { fontSize: 13.5, fontWeight: "var(--tether-strong, 600)", color: ink } }, title),
-          subtitle ? h3("span", { className: "tether-num", style: { fontSize: 11.5, color: mute } }, subtitle) : null,
-          headerExtra || null,
-          onClose ? h3("button", {
-            type: "button",
-            disabled: disabledClose,
-            onClick: onClose,
-            title: "\u5173\u95ED",
-            "aria-label": "\u5173\u95ED",
-            className: "tether-hover",
-            style: {
-              marginLeft: headerExtra ? 4 : "auto",
-              width: 28,
-              height: 28,
-              border: 0,
-              borderRadius: "var(--tether-radius-sm, 6px)",
-              background: "transparent",
-              fontSize: 18,
-              lineHeight: "28px",
-              display: "grid",
-              placeItems: "center",
-              cursor: disabledClose ? "default" : "pointer",
-              color: mute,
-              opacity: disabledClose ? 0.4 : 1
-            }
-          }, "\xD7") : null
-        ),
-        h3("div", {
+        headerEl,
+        bodyEl,
+        footer || null,
+        resizeHandles.map((item) => h3("div", {
+          key: item.dir,
+          "aria-hidden": true,
+          onPointerDown: startResize(item.dir),
+          onPointerMove: moveResize,
+          onPointerUp: endResize,
+          onPointerCancel: endResize,
           style: {
-            flex: "1 1 auto",
-            minHeight: 0,
-            display: "flex",
-            flexDirection: "column",
-            ...bodyStyle
+            position: "absolute",
+            zIndex: 6,
+            cursor: item.cursor,
+            touchAction: "none",
+            ...item.style
           }
-        }, children),
-        footer || null
+        }))
       )
     );
   }
@@ -172972,6 +173154,7 @@ function createUiControls(React2) {
     const [open, setOpen] = React2.useState(false);
     const [query, setQuery] = React2.useState("");
     const [activeIndex, setActiveIndex] = React2.useState(-1);
+    const [placement, setPlacement] = React2.useState(null);
     const rootRef = React2.useRef(null);
     const listRef = React2.useRef(null);
     const normalized = React2.useMemo(() => (options || []).map((item) => typeof item === "object" && item !== null ? { value: String(item.value ?? ""), label: String(item.label ?? item.value ?? ""), disabled: !!item.disabled } : { value: String(item), label: String(item), disabled: false }), [options]);
@@ -172982,15 +173165,38 @@ function createUiControls(React2) {
       if (!useSearch || !term) return normalized;
       return normalized.filter((item) => item.label.toLowerCase().includes(term) || item.value.toLowerCase().includes(term));
     }, [normalized, query, useSearch]);
+    const updatePlacement = React2.useCallback(() => {
+      if (!rootRef.current || typeof window === "undefined") return;
+      const rect = rootRef.current.getBoundingClientRect();
+      const vw = window.innerWidth || 1200;
+      const vh = window.innerHeight || 800;
+      const spaceBelow = Math.max(0, vh - rect.bottom - 10);
+      const spaceAbove = Math.max(0, rect.top - 10);
+      const estHeight = Math.min(260, Math.max(60, filtered.length * 32 + (useSearch ? 38 : 8)));
+      const flipUp = spaceBelow < Math.min(180, estHeight) && spaceAbove > spaceBelow;
+      const maxHeight = Math.max(110, Math.min(260, flipUp ? spaceAbove : spaceBelow));
+      const width2 = Math.min(360, Math.max(rect.width, menuMinWidth));
+      const left = Math.max(8, Math.min(rect.left, vw - width2 - 8));
+      setPlacement({
+        left,
+        width: width2,
+        maxHeight,
+        ...flipUp ? { bottom: Math.max(8, vh - rect.top + 4) } : { top: Math.max(8, rect.bottom + 4) }
+      });
+    }, [filtered.length, useSearch, menuMinWidth]);
     React2.useEffect(() => {
       if (!open) {
         setQuery("");
+        setPlacement(null);
         return void 0;
       }
       const selectedIdx = filtered.findIndex((item) => item.value === String(value ?? "") && !item.disabled);
       setActiveIndex(selectedIdx >= 0 ? selectedIdx : filtered.findIndex((item) => !item.disabled));
+      updatePlacement();
       const onPointerDown = (event) => {
-        if (rootRef.current && !rootRef.current.contains(event.target)) setOpen(false);
+        if (rootRef.current && rootRef.current.contains(event.target)) return;
+        if (listRef.current && listRef.current.contains(event.target)) return;
+        setOpen(false);
       };
       const onKeyDown = (event) => {
         if (event.key === "Escape") {
@@ -172998,13 +173204,21 @@ function createUiControls(React2) {
           event.stopPropagation();
         }
       };
+      const onBlur = () => setOpen(false);
+      const onReposition = () => updatePlacement();
       document.addEventListener("pointerdown", onPointerDown);
       document.addEventListener("keydown", onKeyDown, true);
+      window.addEventListener("blur", onBlur);
+      window.addEventListener("resize", onReposition);
+      window.addEventListener("scroll", onReposition, true);
       return () => {
         document.removeEventListener("pointerdown", onPointerDown);
         document.removeEventListener("keydown", onKeyDown, true);
+        window.removeEventListener("blur", onBlur);
+        window.removeEventListener("resize", onReposition);
+        window.removeEventListener("scroll", onReposition, true);
       };
-    }, [open]);
+    }, [open, updatePlacement]);
     const selectValue = (nextValue) => {
       setOpen(false);
       if (onChange && nextValue !== value) onChange(nextValue);
@@ -173098,88 +173312,110 @@ function createUiControls(React2) {
         ),
         chevronSvg(open)
       ),
-      open ? h3(
-        "div",
-        {
-          ref: listRef,
-          role: "listbox",
-          className: "tether-glass tether-scroll",
-          style: {
-            position: "absolute",
-            top: "calc(100% + 4px)",
-            left: 0,
-            minWidth: "max(100%, " + menuMinWidth + "px)",
-            maxWidth: 340,
-            maxHeight: 240,
-            overflowY: "auto",
-            zIndex: 120,
-            padding: 4,
-            borderRadius: "var(--tether-radius-md, 10px)",
-            boxShadow: "var(--tether-glass-shadow, 0 12px 32px rgba(16, 24, 40, 0.18), 0 2px 6px rgba(16, 24, 40, 0.08))",
-            display: "grid",
-            gap: 2
-          }
-        },
-        useSearch ? h3("input", {
-          type: "text",
-          value: query,
-          autoFocus: true,
-          placeholder: "\u7B5B\u9009\u2026",
-          onChange: (event) => {
-            setQuery(event.target.value);
-            setActiveIndex(0);
+      open ? (() => {
+        const portalFn = typeof globalThis !== "undefined" && typeof globalThis.__tetherCreatePortal === "function" && typeof document !== "undefined" && document.body ? globalThis.__tetherCreatePortal : null;
+        const backdropEl = h3("div", {
+          onPointerDown: (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
           },
-          style: {
-            height: 28,
-            marginBottom: 2,
-            padding: "0 8px",
-            boxSizing: "border-box",
-            border: "1px solid " + border,
-            borderRadius: "var(--tether-radius-sm, 6px)",
-            background: "var(--dsw-alias-bg-base, #ffffff)",
-            color: ink,
-            fontSize: 12,
-            outline: "none"
-          }
-        }) : null,
-        filtered.length ? filtered.map((item, idx) => {
-          const isSelected = item.value === String(value ?? "");
-          const isActive = idx === activeIndex;
-          return h3(
-            "button",
-            {
-              key: item.value,
-              type: "button",
-              role: "option",
-              "aria-selected": isSelected,
-              disabled: item.disabled,
-              onMouseEnter: () => setActiveIndex(idx),
-              onClick: () => {
-                if (!item.disabled) selectValue(item.value);
+          style: { position: "fixed", inset: 0, zIndex: 9998, background: "transparent" }
+        });
+        const menuEl = h3(
+          "div",
+          {
+            ref: listRef,
+            role: "listbox",
+            className: "tether-glass tether-scroll",
+            style: {
+              position: placement ? "fixed" : "absolute",
+              ...placement ? {
+                left: placement.left,
+                minWidth: placement.width,
+                maxWidth: 360,
+                maxHeight: placement.maxHeight,
+                ...placement.top !== void 0 ? { top: placement.top } : {},
+                ...placement.bottom !== void 0 ? { bottom: placement.bottom } : {}
+              } : {
+                top: "calc(100% + 4px)",
+                left: 0,
+                minWidth: "max(100%, " + menuMinWidth + "px)",
+                maxWidth: 360,
+                maxHeight: 240
               },
-              style: {
-                width: "100%",
-                minHeight: 30,
-                padding: "4px 8px",
-                border: 0,
-                borderRadius: "var(--tether-radius-sm, 6px)",
-                background: isSelected ? "var(--dsw-alias-interactive-bg-active, rgba(38, 49, 72, 0.10))" : isActive ? "var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06))" : "transparent",
-                color: item.disabled ? mute : ink,
-                fontSize: 12,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                textAlign: "left",
-                cursor: item.disabled ? "default" : "pointer",
-                opacity: item.disabled ? 0.5 : 1
-              }
+              overflowY: "auto",
+              zIndex: 9999,
+              padding: 4,
+              borderRadius: "var(--tether-radius-md, 10px)",
+              boxShadow: "var(--tether-glass-shadow, 0 12px 32px rgba(16, 24, 40, 0.18), 0 2px 6px rgba(16, 24, 40, 0.08))",
+              display: "grid",
+              gap: 2
+            }
+          },
+          useSearch ? h3("input", {
+            type: "text",
+            value: query,
+            autoFocus: true,
+            placeholder: "\u7B5B\u9009\u2026",
+            onChange: (event) => {
+              setQuery(event.target.value);
+              setActiveIndex(0);
             },
-            h3("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, item.label),
-            isSelected ? h3("span", { style: { color: "var(--dsw-alias-state-business-primary, #1570ef)", display: "inline-flex", flex: "0 0 auto" } }, checkSvg()) : null
-          );
-        }) : h3("div", { style: { padding: "8px 10px", color: mute, fontSize: 12, textAlign: "center" } }, "\u65E0\u5339\u914D\u9879")
-      ) : null
+            style: {
+              height: 28,
+              marginBottom: 2,
+              padding: "0 8px",
+              boxSizing: "border-box",
+              border: "1px solid " + border,
+              borderRadius: "var(--tether-radius-sm, 6px)",
+              background: "var(--dsw-alias-bg-base, #ffffff)",
+              color: ink,
+              fontSize: 12,
+              outline: "none"
+            }
+          }) : null,
+          filtered.length ? filtered.map((item, idx) => {
+            const isSelected = item.value === String(value ?? "");
+            const isActive = idx === activeIndex;
+            return h3(
+              "button",
+              {
+                key: item.value,
+                type: "button",
+                role: "option",
+                "aria-selected": isSelected,
+                disabled: item.disabled,
+                onMouseEnter: () => setActiveIndex(idx),
+                onClick: () => {
+                  if (!item.disabled) selectValue(item.value);
+                },
+                style: {
+                  width: "100%",
+                  minHeight: 30,
+                  padding: "4px 8px",
+                  border: 0,
+                  borderRadius: "var(--tether-radius-sm, 6px)",
+                  background: isSelected ? "var(--dsw-alias-interactive-bg-active, rgba(38, 49, 72, 0.10))" : isActive ? "var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06))" : "transparent",
+                  color: item.disabled ? mute : ink,
+                  fontSize: 12,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  textAlign: "left",
+                  cursor: item.disabled ? "default" : "pointer",
+                  opacity: item.disabled ? 0.5 : 1
+                }
+              },
+              h3("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, item.label),
+              isSelected ? h3("span", { style: { color: "var(--dsw-alias-state-business-primary, #1570ef)", display: "inline-flex", flex: "0 0 auto" } }, checkSvg()) : null
+            );
+          }) : h3("div", { style: { padding: "8px 10px", color: mute, fontSize: 12, textAlign: "center" } }, "\u65E0\u5339\u914D\u9879")
+        );
+        const layer = h3(React2.Fragment, null, backdropEl, menuEl);
+        return portalFn ? portalFn(layer, document.body) : layer;
+      })() : null
     );
   }
   function ToggleSwitch({ checked = false, onChange, disabled = false, label, ariaLabel }) {
@@ -173435,7 +173671,11 @@ function createSettingsPanel(React2) {
     accountSignedIn = true,
     uninstallAvailable = false,
     onOpenInstalledApps,
-    onOpenPermissions
+    onOpenPermissions,
+    renderDevicePermissions = null,
+    standalone: standalone2 = false,
+    windowControls = null,
+    windowMaximized = false
   }) {
     const normalizeSection = (id) => id === "teams" ? "permissions" : id || "general";
     const [section, setSection] = React2.useState(() => normalizeSection(initialSection));
@@ -173477,6 +173717,18 @@ function createSettingsPanel(React2) {
         return "system";
       }
     });
+    const layoutRef = React2.useRef(null);
+    const [narrowLayout, setNarrowLayout] = React2.useState(false);
+    React2.useEffect(() => {
+      const el2 = layoutRef.current;
+      if (!open || !el2 || typeof ResizeObserver !== "function") return void 0;
+      const ro2 = new ResizeObserver((entries2) => {
+        const w = entries2[0] && entries2[0].contentRect ? entries2[0].contentRect.width : 800;
+        setNarrowLayout(w < 580);
+      });
+      ro2.observe(el2);
+      return () => ro2.disconnect();
+    }, [open]);
     React2.useEffect(() => {
       if (!open) return;
       setSection(normalizeSection(initialSection));
@@ -174456,13 +174708,8 @@ function createSettingsPanel(React2) {
     );
     const uninstallSection = h3(
       "div",
-      { style: { display: "grid", gap: 12, maxWidth: 520 } },
-      h3("div", { style: { fontSize: 15, fontWeight: 600, color: ink } }, "\u5378\u8F7D Tether"),
-      h3(
-        "div",
-        { style: { fontSize: 12.5, color: sub, lineHeight: 1.6 } },
-        "\u524D\u5F80 Windows\u300C\u5DF2\u5B89\u88C5\u7684\u5E94\u7528\u300D\uFF0C\u9009\u62E9 Tether \u5E76\u6309\u7CFB\u7EDF\u63D0\u793A\u5378\u8F7D\u3002"
-      ),
+      { style: { display: "grid", gap: 10, maxWidth: 520 } },
+      h3("div", { style: { fontSize: 14, fontWeight: 600, color: ink } }, "\u5378\u8F7D Tether"),
       h3("button", {
         type: "button",
         onClick: () => {
@@ -174470,27 +174717,24 @@ function createSettingsPanel(React2) {
         },
         disabled: uninstallBusy || typeof onOpenInstalledApps !== "function",
         style: { ...secondary, justifySelf: "start", opacity: uninstallBusy ? 0.5 : 1, cursor: uninstallBusy ? "default" : "pointer" }
-      }, uninstallBusy ? "\u6B63\u5728\u6253\u5F00\u2026" : "\u6253\u5F00 Windows \u5DF2\u5B89\u88C5\u7684\u5E94\u7528"),
-      uninstallNotice ? h3("div", {
-        role: uninstallNotice.tone === "error" ? "alert" : "status",
-        style: { color: uninstallNotice.tone === "error" ? danger : success, fontSize: 12, lineHeight: 1.5 }
-      }, uninstallNotice.text) : null
+      }, uninstallBusy ? "\u6B63\u5728\u6253\u5F00\u2026" : "\u7CFB\u7EDF\u5DF2\u5B89\u88C5\u5E94\u7528")
     );
     const teamSectionEntry = (Array.isArray(extraSections) ? extraSections : []).find((item) => item && item.id === "teams" && typeof item.render === "function");
     const permissionsSection = h3(
       "div",
       { style: { display: "grid", gap: 16, maxWidth: 620 } },
-      scopeHeader("\u6743\u9650\u4E0E\u5171\u4EAB", "\u672C\u673A \xB7 \u8D26\u53F7"),
-      typeof onOpenPermissions === "function" ? h3(
+      h3(
         "div",
-        { style: { ...cardStyle, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 } },
-        h3("span", { style: { fontSize: 13, color: ink } }, "\u8BBE\u5907\u8DEF\u5F84\u8BFB\u5199\u7B56\u7565\u4E0E\u5BA1\u8BA1"),
-        h3("button", {
+        { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 } },
+        h3("strong", { style: { fontSize: 15, color: ink, fontWeight: "var(--tether-strong, 600)" } }, "\u6743\u9650\u4E0E\u5171\u4EAB"),
+        typeof onOpenPermissions === "function" ? h3("button", {
           type: "button",
           onClick: onOpenPermissions,
-          style: { ...secondary, display: "inline-flex", alignItems: "center", gap: 6 }
-        }, Glyph ? h3(Glyph, { name: "shield", size: 13 }) : null, "\u6253\u5F00\u6743\u9650\u9762\u677F")
-      ) : null,
+          title: "\u5728\u72EC\u7ACB\u7A97\u53E3\u6253\u5F00",
+          style: { ...secondary, height: 28, padding: "0 10px", display: "inline-flex", alignItems: "center", gap: 6 }
+        }, Glyph ? h3(Glyph, { name: "shield", size: 13 }) : null, "\u72EC\u7ACB\u7A97\u53E3") : null
+      ),
+      typeof renderDevicePermissions === "function" ? renderDevicePermissions() : null,
       teamSectionEntry ? teamSectionEntry.render() : null
     );
     const sectionScopes = {
@@ -174528,7 +174772,8 @@ function createSettingsPanel(React2) {
     const nav = h3(
       "div",
       {
-        style: { width: 164, flex: "0 0 auto", padding: "12px 8px", background: panel, borderRight: "1px solid " + line, display: "flex", flexDirection: "column", gap: 4 }
+        className: "tether-scroll",
+        style: narrowLayout ? { flex: "0 0 auto", padding: "8px 12px", background: panel, display: "flex", flexDirection: "row", gap: 4, overflowX: "auto" } : { width: 164, flex: "0 0 auto", padding: "12px 8px", background: panel, display: "flex", flexDirection: "column", gap: 4 }
       },
       sections.map((item) => h3("button", {
         key: item.id,
@@ -174545,6 +174790,8 @@ function createSettingsPanel(React2) {
           border: 0,
           borderRadius: 6,
           textAlign: "left",
+          flex: narrowLayout ? "0 0 auto" : void 0,
+          whiteSpace: "nowrap",
           background: current.id === item.id ? "var(--dsw-alias-interactive-bg-active, rgba(38,49,72,.10))" : "transparent",
           color: current.id === item.id ? ink : sub,
           fontSize: 12.5,
@@ -174563,15 +174810,18 @@ function createSettingsPanel(React2) {
           title: "\u8BBE\u7F6E",
           subtitle: sectionScopes[current.id] || "",
           onClose,
+          standalone: standalone2,
+          windowControls,
+          windowMaximized,
           width: "min(820px, calc(100% - 32px))",
           height: "min(580px, calc(100% - 32px))",
           ariaLabel: "\u8BBE\u7F6E"
         },
         h3(
           "div",
-          { style: { flex: "1 1 auto", minHeight: 0, display: "flex" } },
+          { ref: layoutRef, style: { flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: narrowLayout ? "column" : "row" } },
           nav,
-          h3("div", { className: "tether-scroll", style: { flex: "1 1 auto", minWidth: 0, overflowY: "auto", padding: "20px 24px" } }, current.render())
+          h3("div", { className: "tether-scroll", style: { flex: "1 1 auto", minWidth: 0, overflowY: "auto", padding: narrowLayout ? "16px" : "20px 24px" } }, current.render())
         )
       ),
       cropModal,
@@ -174834,9 +175084,26 @@ function createTeamManagementPage(React2) {
             void refresh(next);
           }
         }),
-        h3("button", { type: "button", disabled: busy, onClick: () => {
-          void refresh(teamId);
-        }, style: style.button }, busy ? "\u8BFB\u53D6\u4E2D\u2026" : "\u5237\u65B0")
+        h3("button", {
+          type: "button",
+          disabled: busy,
+          onClick: () => {
+            void refresh(teamId);
+          },
+          title: "\u5237\u65B0",
+          "aria-label": "\u5237\u65B0",
+          className: "tether-hover",
+          style: { width: 30, height: 30, flex: "0 0 auto", display: "grid", placeItems: "center", border: 0, borderRadius: 6, background: "var(--dsw-alias-interactive-bg-hover, #f2f4f7)", color: "var(--dsw-alias-label-secondary, #344054)", cursor: busy ? "default" : "pointer", opacity: busy ? 0.6 : 1 }
+        }, h3(
+          "span",
+          { className: busy ? "tether-spin" : "", style: { display: "grid", placeItems: "center" } },
+          h3(
+            "svg",
+            { width: 14, height: 14, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
+            h3("path", { d: "M13.2 7.4A5.2 5.2 0 1 0 11.7 12" }),
+            h3("path", { d: "M13.4 3.4v3.9H9.5" })
+          )
+        ))
       ),
       error ? h3("div", { role: "alert", style: { padding: "8px 10px", borderRadius: 6, background: "rgba(180,35,24,.10)", color: "var(--dsw-alias-state-error-primary, #b42318)", fontSize: 11.5, overflowWrap: "anywhere" } }, error) : null,
       h3(
@@ -174853,12 +175120,12 @@ function createTeamManagementPage(React2) {
       h3(
         "div",
         { style: style.card },
-        sectionTitle("\u63A5\u53D7\u9080\u8BF7", "\u7C98\u8D34\u56E2\u961F\u6240\u6709\u8005\u6216\u7BA1\u7406\u5458\u63D0\u4F9B\u7684\u4E00\u6B21\u6027\u9080\u8BF7\u4EE4\u724C\u3002"),
+        sectionTitle("\u52A0\u5165\u56E2\u961F"),
         h3(
           "form",
           { onSubmit: acceptInvite, style: { display: "flex", gap: 8 } },
           h3("input", { type: "text", value: inviteToken, onChange: (event) => setInviteToken(event.target.value), placeholder: "\u9080\u8BF7\u4EE4\u724C", disabled: busy, style: { ...style.field, flex: "1 1 auto" } }),
-          h3("button", { type: "submit", disabled: busy || !inviteToken.trim(), style: style.button }, "\u63A5\u53D7")
+          h3("button", { type: "submit", disabled: busy || !inviteToken.trim(), style: style.button }, "\u52A0\u5165")
         )
       ),
       selectedTeam ? h3(
@@ -174873,7 +175140,7 @@ function createTeamManagementPage(React2) {
         manager ? h3(
           "div",
           { style: style.card },
-          sectionTitle("\u9080\u8BF7\u6210\u5458", "\u9080\u8BF7\u4EE4\u724C\u6709\u6548\u671F 7 \u5929\u3002\u7CFB\u7EDF\u8FD4\u56DE\u4EE4\u724C\uFF0C\u8BF7\u901A\u8FC7\u53EF\u4FE1\u6E20\u9053\u4EA4\u7ED9\u88AB\u9080\u8BF7\u8005\u3002"),
+          sectionTitle("\u9080\u8BF7\u6210\u5458", "7 \u5929\u6709\u6548"),
           h3(
             "form",
             { onSubmit: issueInvite, style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 } },
@@ -174890,7 +175157,7 @@ function createTeamManagementPage(React2) {
           issuedToken ? h3(
             "div",
             { style: { display: "grid", gap: 6, marginTop: 10 } },
-            h3("span", { style: style.muted }, "\u6B64\u4EE4\u724C\u53EA\u663E\u793A\u5728\u672C\u6B21\u521B\u5EFA\u7ED3\u679C\u4E2D\u3002"),
+            h3("span", { style: style.muted }, "\u4EC5\u672C\u6B21\u663E\u793A"),
             h3(
               "div",
               { style: { display: "flex", gap: 6 } },
@@ -174902,14 +175169,14 @@ function createTeamManagementPage(React2) {
         h3(
           "div",
           { style: { ...style.card, display: "grid", gap: 10 } },
-          sectionTitle("\u8BBE\u5907\u5171\u4EAB", "\u53EA\u5217\u51FA\u4F60\u62E5\u6709\u7684\u8BBE\u5907\u3002\u6587\u4EF6\u6743\u9650\u5FC5\u987B\u9650\u5B9A\u76EE\u6807\u8BBE\u5907\u4E0A\u7684\u7EDD\u5BF9\u76EE\u5F55\u3002"),
+          sectionTitle("\u8BBE\u5907\u5171\u4EAB"),
           h3(
             "form",
             { onSubmit: saveShare, style: { display: "grid", gap: 10 } },
             h3(StyledSelect, {
               value: deviceId,
               ariaLabel: "\u9009\u62E9\u5171\u4EAB\u8BBE\u5907",
-              placeholder: ownDevices.length ? "\u9009\u62E9\u81EA\u5DF1\u7684\u8BBE\u5907" : "\u5F53\u524D\u8D26\u53F7\u6CA1\u6709\u53EF\u5206\u4EAB\u8BBE\u5907",
+              placeholder: ownDevices.length ? "\u9009\u62E9\u81EA\u5DF1\u7684\u8BBE\u5907" : "\u6682\u65E0\u81EA\u6709\u8BBE\u5907",
               disabled: busy || !ownDevices.length,
               options: ownDevices.map((device) => ({
                 value: device.device_id,
@@ -174932,27 +175199,27 @@ function createTeamManagementPage(React2) {
             permissions.some((item) => item === "files.read" || item === "files.write") ? h3(
               "label",
               { style: { display: "grid", gap: 5, color: "var(--dsw-alias-label-secondary, #475467)", fontSize: 11.5 } },
-              "\u6587\u4EF6\u5141\u8BB8\u76EE\u5F55\uFF08\u6BCF\u884C\u4E00\u4E2A\u7EDD\u5BF9\u8DEF\u5F84\uFF09",
+              "\u5141\u8BB8\u76EE\u5F55\uFF08\u6BCF\u884C\u4E00\u4E2A\u7EDD\u5BF9\u8DEF\u5F84\uFF09",
               h3("textarea", {
                 rows: 3,
                 value: allowedRoots,
                 onChange: (event) => setAllowedRoots(event.target.value),
                 disabled: busy,
-                placeholder: "\u4F8B\u5982\uFF1AD:/Shared",
+                placeholder: "D:/Shared",
                 style: { boxSizing: "border-box", width: "100%", resize: "vertical", border: "1px solid var(--dsw-alias-border-l2, #e4e7ec)", borderRadius: 6, padding: 8, background: "var(--dsw-alias-bg-base, #fff)", color: "var(--dsw-alias-label-primary, #344054)", fontSize: 11.5 }
               })
             ) : null,
-            h3("button", { type: "submit", disabled: busy || !teamId || !deviceId || !permissions.length, style: style.primary }, selectedShare ? "\u4FDD\u5B58\u5171\u4EAB\u6743\u9650" : "\u5171\u4EAB\u8BBE\u5907")
+            h3("button", { type: "submit", disabled: busy || !teamId || !deviceId || !permissions.length, style: style.primary }, selectedShare ? "\u4FDD\u5B58\u5171\u4EAB" : "\u5171\u4EAB\u8BBE\u5907")
           )
         ),
         h3(
           "div",
           { style: style.card },
           sectionTitle("\u5DF2\u5171\u4EAB\u8BBE\u5907"),
-          shareRows.length ? h3("div", { style: { display: "grid", gap: 8 } }, shareRows) : h3("div", { style: style.muted }, "\u6B64\u56E2\u961F\u8FD8\u6CA1\u6709\u8BBE\u5907\u5171\u4EAB")
+          shareRows.length ? h3("div", { style: { display: "grid", gap: 8 } }, shareRows) : h3("div", { style: style.muted }, "\u6682\u65E0")
         )
       ) : null,
-      !teams.length ? h3("div", { style: style.muted }, "\u521B\u5EFA\u56E2\u961F\u540E\u53EF\u9080\u8BF7\u6210\u5458\uFF0C\u5E76\u5171\u4EAB\u4F60\u62E5\u6709\u7684\u8BBE\u5907\u3002") : null
+      !teams.length ? h3("div", { style: style.muted }, "\u6682\u65E0\u56E2\u961F") : null
     );
   }
   return TeamManagementPage;
@@ -176128,21 +176395,35 @@ function TargetFileExplorer({
     const startX = event.clientX;
     const startWidth = pane.getBoundingClientRect().width;
     handle.setAttribute("data-active", "true");
+    pane.style.transition = "none";
     const previousCursor = document.body.style.cursor;
     const previousSelect = document.body.style.userSelect;
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
-    const move = (ev) => {
-      const next = clampTreePaneWidth(startWidth + ev.clientX - startX, row2.getBoundingClientRect().width, defaultTreeWidth);
+    let rafId = 0;
+    let pendingX = startX;
+    const apply2 = () => {
+      rafId = 0;
+      const next = clampTreePaneWidth(startWidth + pendingX - startX, row2.getBoundingClientRect().width, defaultTreeWidth);
       pane.style.width = next + "px";
       pane.style.flexBasis = next + "px";
       treePaneWidths.set(layoutKey, next);
     };
+    const move = (ev) => {
+      pendingX = ev.clientX;
+      if (!rafId) rafId = requestAnimationFrame(apply2);
+    };
     const stop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        apply2();
+      }
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
       handle.removeAttribute("data-active");
+      pane.style.transition = "";
       document.body.style.cursor = previousCursor;
       document.body.style.userSelect = previousSelect;
     };
@@ -176156,35 +176437,41 @@ function TargetFileExplorer({
     treePaneWidths.delete(layoutKey);
     const pane = event.currentTarget.parentElement;
     if (!pane) return;
+    pane.style.transition = "width 160ms cubic-bezier(0.22, 1, 0.36, 1), flex-basis 160ms cubic-bezier(0.22, 1, 0.36, 1)";
     pane.style.width = defaultTreeWidth + "px";
     pane.style.flexBasis = defaultTreeWidth + "px";
+    setTimeout(() => {
+      if (pane) pane.style.transition = "";
+    }, 180);
   };
   return h3(
     ReactRuntime.Fragment,
     null,
     h3(
       "div",
-      { style: { display: "flex", flex: "1 1 auto", minHeight: 0, minWidth: 0 } },
+      { style: { display: "flex", flex: "1 1 auto", minHeight: 0, minWidth: 0, overflow: "hidden" } },
       h3(
         "div",
         {
           style: {
             position: "relative",
             width: treeWidth,
-            flex: "0 1 " + treeWidth + "px",
+            flex: "0 0 " + treeWidth + "px",
             alignSelf: "stretch",
             minWidth: TREE_PANE_MIN,
-            maxWidth: "calc(100% - " + TREE_PANE_LIST_RESERVE + "px)"
+            maxWidth: "calc(100% - " + TREE_PANE_LIST_RESERVE + "px)",
+            overflow: "hidden",
+            contain: "layout style"
           }
         },
         h3("div", {
+          className: "tether-scroll",
           style: {
             position: "absolute",
             inset: 0,
             overflow: "auto",
             padding: "6px 8px",
-            background: C2.soft,
-            borderRight: C2.line ? "1px solid " + C2.line : 0
+            background: C2.soft
           }
         }, rootGroup("\u5DE5\u4F5C\u533A", workspaces, "\u672A\u53D1\u73B0\u5DE5\u4F5C\u533A"), rootGroup("\u6B64\u7535\u8111", drives, "\u672A\u53D1\u73B0\u78C1\u76D8")),
         h3("div", {
@@ -176200,7 +176487,7 @@ function TargetFileExplorer({
       ),
       h3(
         "div",
-        { style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minWidth: 160, minHeight: 0, background: C2.bg } },
+        { style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minWidth: 160, minHeight: 0, background: C2.bg, overflow: "hidden", contain: "layout style" } },
         h3(
           "div",
           {
@@ -176210,7 +176497,6 @@ function TargetFileExplorer({
               gap: 8,
               height: 46,
               padding: "0 14px",
-              borderBottom: C2.line ? "1px solid " + C2.line : 0,
               flex: "0 0 auto",
               minWidth: 0
             }
@@ -185203,23 +185489,44 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
   }
   function DeviceSwitcher({ devices, value, onChange, onOpenNetwork }) {
     const [open, setOpen] = React2.useState(false);
+    const [menuRect, setMenuRect] = React2.useState(null);
     const root = React2.useRef(null);
+    const listRef = React2.useRef(null);
     const current = devices.find((item2) => item2.device_id === value) || devices[0];
+    const updateRect = React2.useCallback(() => {
+      if (!root.current || typeof window === "undefined") return;
+      const rect = root.current.getBoundingClientRect();
+      const width2 = Math.min(320, Math.max(260, rect.width));
+      const left = Math.max(8, Math.min(rect.left, (window.innerWidth || 1200) - width2 - 8));
+      const maxHeight = Math.max(140, Math.min(340, (window.innerHeight || 800) - rect.bottom - 14));
+      setMenuRect({ top: rect.bottom + 6, left, width: width2, maxHeight });
+    }, []);
     React2.useEffect(() => {
-      if (!open) return void 0;
+      if (!open) {
+        setMenuRect(null);
+        return void 0;
+      }
+      updateRect();
       const onPointer = (event) => {
-        if (root.current && !root.current.contains(event.target)) setOpen(false);
+        if (root.current && root.current.contains(event.target)) return;
+        if (listRef.current && listRef.current.contains(event.target)) return;
+        setOpen(false);
       };
       const onKey = (event) => {
         if (event.key === "Escape") setOpen(false);
       };
+      const onBlur = () => setOpen(false);
       document.addEventListener("pointerdown", onPointer);
       window.addEventListener("keydown", onKey);
+      window.addEventListener("blur", onBlur);
+      window.addEventListener("resize", updateRect);
       return () => {
         document.removeEventListener("pointerdown", onPointer);
         window.removeEventListener("keydown", onKey);
+        window.removeEventListener("blur", onBlur);
+        window.removeEventListener("resize", updateRect);
       };
-    }, [open]);
+    }, [open, updateRect]);
     if (!current) return h3("span", { style: { color: C2.mute, fontSize: 12 } }, "no device");
     const item = (device) => h3(
       "button",
@@ -185243,6 +185550,50 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       ),
       h3("span", { style: { marginLeft: "auto", fontSize: 10.5, color: device.online ? C2.green : C2.mute, whiteSpace: "nowrap" } }, device.online ? "\u5728\u7EBF" : "\u79BB\u7EBF")
     );
+    const portalFn = typeof globalThis !== "undefined" && typeof globalThis.__tetherCreatePortal === "function" && typeof document !== "undefined" && document.body ? globalThis.__tetherCreatePortal : null;
+    const menuOverlay = open ? h3(
+      React2.Fragment,
+      null,
+      h3("div", {
+        onPointerDown: (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(false);
+        },
+        style: { position: "fixed", inset: 0, zIndex: 9998, background: "transparent" }
+      }),
+      h3(
+        "div",
+        {
+          ref: listRef,
+          role: "listbox",
+          className: "tether-glass tether-scroll",
+          style: {
+            position: "fixed",
+            top: menuRect ? menuRect.top : 42,
+            left: menuRect ? menuRect.left : 8,
+            minWidth: menuRect ? menuRect.width : 260,
+            maxWidth: 320,
+            maxHeight: menuRect ? menuRect.maxHeight : 340,
+            overflow: "auto",
+            borderRadius: 10,
+            padding: 4,
+            zIndex: 9999
+          }
+        },
+        devices.map(item),
+        onOpenNetwork ? h3("div", { style: { height: 1, background: C2.line, margin: "4px 2px" } }) : null,
+        onOpenNetwork ? h3(
+          "button",
+          { onClick: () => {
+            setOpen(false);
+            onOpenNetwork();
+          }, className: "tether-hover", style: { display: "flex", width: "100%", alignItems: "center", gap: 8, height: 32, padding: "0 8px", border: 0, borderRadius: 6, background: "transparent", color: C2.ink, fontSize: 13, cursor: "pointer" } },
+          h3(Glyph, { name: "devices", size: 15 }),
+          "\u4E92\u8054"
+        ) : null
+      )
+    ) : null;
     return h3(
       "div",
       { ref: root, style: { position: "relative", minWidth: 0 } },
@@ -185260,28 +185611,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
         h3("span", { style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, current.name || current.device_id),
         h3(Glyph, { name: "chevronDown", size: 12 })
       ),
-      open ? h3("div", {
-        onPointerDown: (event) => {
-          event.preventDefault();
-          setOpen(false);
-        },
-        style: { position: "fixed", inset: 0, zIndex: 70, background: "transparent" }
-      }) : null,
-      open ? h3(
-        "div",
-        { role: "listbox", style: { position: "absolute", top: 32, left: 0, minWidth: 260, maxWidth: 320, maxHeight: 340, overflow: "auto", background: C2.layer1, borderRadius: 10, boxShadow: C2.shadow, padding: 4, zIndex: 80 } },
-        devices.map(item),
-        onOpenNetwork ? h3("div", { style: { height: 1, background: C2.line, margin: "4px 2px" } }) : null,
-        onOpenNetwork ? h3(
-          "button",
-          { onClick: () => {
-            setOpen(false);
-            onOpenNetwork();
-          }, className: "tether-hover", style: { display: "flex", width: "100%", alignItems: "center", gap: 8, height: 32, padding: "0 8px", border: 0, borderRadius: 6, background: "transparent", color: C2.ink, fontSize: 13, cursor: "pointer" } },
-          h3(Glyph, { name: "devices", size: 15 }),
-          "\u4E92\u8054"
-        ) : null
-      ) : null
+      portalFn && menuOverlay ? portalFn(menuOverlay, document.body) : menuOverlay
     );
   }
   function formatBytes2(n2) {
@@ -185868,6 +186198,9 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       .tether-spin { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
       .tether-spin > svg { display: block; transform-box: view-box; transform-origin: 50% 50%; animation: tether-refresh-rotate .8s linear infinite; }
       @keyframes tether-refresh-rotate { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+      @keyframes tether-view-enter { from { opacity: 0; transform: translate3d(0, 6px, 0); filter: blur(2px); } to { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0px); } }
+      .tether-view-enter { animation: tether-view-enter 180ms var(--tether-ease) both; }
+      .tether-view-stage { transition: opacity 180ms var(--tether-ease), transform 180ms var(--tether-ease), filter 180ms var(--tether-ease); }
       .tether-node-fill { position: absolute; inset: 0; z-index: 1; border-radius: 50%; corner-shape: round; transition: background-color 160ms ease; }
       .tether-file-markdown { max-width: 860px; margin: 0 auto; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 24px; }
       .tether-file-text { tab-size: 2; }
@@ -185886,7 +186219,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       .tether-table-warn { color: var(--dsw-alias-state-warn-primary, #b54708); overflow: hidden; text-overflow: ellipsis; }
       .tether-dir-loading { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; background: color-mix(in srgb, var(--dsw-alias-bg-base, #fff) 78%, transparent); color: var(--dsw-alias-label-tertiary, #667085); }
       .tether-dir-loading > span { width: 20px; height: 20px; display: grid; place-items: center; }
-      @media (prefers-reduced-motion: reduce) { .tether-spin > svg { animation-duration: 1.6s; } }
+      @media (prefers-reduced-motion: reduce) { .tether-spin > svg { animation-duration: 1.6s; } .tether-view-enter { animation: none; } .tether-view-stage { transition: none; } }
       .tether-flow { display: flex; flex-direction: column; max-width: calc(var(--dsh-chat-content-width, 748px) + 32px); width: 100%; margin: 0 auto; padding: 0 16px; box-sizing: border-box; }
       .tether-turn { display: flex; flex-direction: column; min-width: 0; }
       .tether-turn + .tether-turn { margin-top: 24px; }
@@ -186802,7 +187135,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       )
     );
   }
-  function NetworkLinksManager({ devices, edges, localId, detailId, onToggleEdge, onClose }) {
+  function NetworkLinksManager({ devices, edges, localId, detailId, onToggleEdge, onClose, standalone: standalone2 = false, windowControls = null, windowMaximized = false }) {
     const [search2, setSearch] = React2.useState("");
     const [from, setFrom] = React2.useState(detailId || localId || devices[0] && devices[0].device_id || "");
     const [to, setTo] = React2.useState("");
@@ -186834,13 +187167,16 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
         title: "\u8FDE\u63A5\u7BA1\u7406",
         subtitle: rows.length + " \u6761\u8FDE\u63A5",
         onClose,
+        standalone: standalone2,
+        windowControls,
+        windowMaximized,
         width: "min(760px, calc(100% - 32px))",
         height: "min(540px, calc(100% - 32px))",
         ariaLabel: "\u8FDE\u63A5\u7BA1\u7406"
       },
       h3(
         "div",
-        { style: { display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", borderBottom: "1px solid " + C2.line, flex: "0 0 auto" } },
+        { style: { display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", flex: "0 0 auto" } },
         select(from, setFrom),
         h3("span", { style: { color: C2.mute, flex: "0 0 auto" } }, "\u2194"),
         select(to, setTo),
@@ -186896,7 +187232,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       )
     );
   }
-  function SftpRelayDialog({ networks, initialPair, manage, onClose }) {
+  function SftpRelayDialog({ networks, initialPair, manage, onClose, standalone: standalone2 = false, windowControls = null, windowMaximized = false }) {
     const [id, setId] = React2.useState(() => (networks.find((network) => initialPair?.source && initialPair?.executor && [initialPair.source, initialPair.executor].every((peer) => network.devices.some((member) => member.device_id === peer))) || networks[0])?.id || "");
     const [policy, setPolicy] = React2.useState(null);
     const [error, setError] = React2.useState("");
@@ -186936,6 +187272,9 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
         title: "\u81EA\u52A8\u4E2D\u8F6C",
         onClose,
         disabledClose: saving,
+        standalone: standalone2,
+        windowControls,
+        windowMaximized,
         width: "min(420px, calc(100% - 32px))",
         ariaLabel: "\u81EA\u52A8\u4E2D\u8F6C"
       },
@@ -187083,7 +187422,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       {
         "aria-label": "\u6587\u4EF6",
         className: "tether-sidebar",
-        style: { display: hidden ? "none" : "flex", width: width2, flex: "0 0 auto", minHeight: 0, background: C2.panel, flexDirection: "column", position: "relative", transition: resizing ? "none" : "width 180ms cubic-bezier(.2,.85,.2,1.15)", willChange: "width" }
+        style: { display: hidden ? "none" : "flex", width: width2, flex: "0 0 auto", minHeight: 0, background: C2.panel, flexDirection: "column", position: "relative", overflow: "hidden", contain: "layout style", transition: resizing ? "none" : "width 180ms var(--tether-ease)", willChange: "width" }
       },
       h3(SidePanelHeader, { title: "\u8D44\u6E90\u7BA1\u7406\u5668", onCollapse, loading: loadingTree }),
       h3(
@@ -188833,6 +189172,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     return h3(
       "div",
       {
+        className: "tether-view-stage",
         style: {
           position: "absolute",
           inset: 0,
@@ -188840,6 +189180,8 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           minWidth: 0,
           minHeight: 0,
           visibility: visible ? "visible" : "hidden",
+          opacity: visible ? 1 : 0,
+          transform: visible ? "none" : "translate3d(0, 6px, 0)",
           pointerEvents: visible ? "auto" : "none"
         }
       },
@@ -188979,6 +189321,19 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     );
   }
   function App() {
+    const standaloneParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const standaloneWindowKind = standaloneParams ? standaloneParams.get("tether_window") || "" : "";
+    const standaloneSection = standaloneParams ? standaloneParams.get("section") || "" : "";
+    const standaloneDeviceId = standaloneParams ? standaloneParams.get("deviceId") || "" : "";
+    const mountAtRef = React2.useRef(Date.now());
+    const initialCheckDoneRef = React2.useRef(false);
+    const [initialCheckDone, setInitialCheckDone] = React2.useState(false);
+    const markInitialCheckDone = React2.useCallback(() => {
+      if (initialCheckDoneRef.current) return;
+      initialCheckDoneRef.current = true;
+      setInitialCheckDone(true);
+    }, []);
+    const syncChannelRef = React2.useRef(null);
     const [state, setState] = React2.useState(null);
     const desktopAuthRequired = !!(host && host.kind === "app" && !EXPLICIT_AUTHORITY);
     const [workbenchAuthReady, setWorkbenchAuthReady] = React2.useState(!desktopAuthRequired);
@@ -189070,13 +189425,41 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
         if (dark) document.body.setAttribute("data-ds-dark-theme", "");
         else document.body.removeAttribute("data-ds-dark-theme");
       };
+      const onLocalThemePref = () => {
+        applyTheme();
+        try {
+          if (syncChannelRef.current) syncChannelRef.current.postMessage({ type: "theme" });
+        } catch (_2) {
+        }
+      };
       applyTheme();
       const media = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-      window.addEventListener("tether-theme-pref", applyTheme);
+      window.addEventListener("tether-theme-pref", onLocalThemePref);
       if (media && media.addEventListener) media.addEventListener("change", applyTheme);
+      let channel = null;
+      if (typeof BroadcastChannel === "function") {
+        try {
+          channel = new BroadcastChannel("tether-ui-sync");
+          syncChannelRef.current = channel;
+          channel.onmessage = (event) => {
+            const msg = event && event.data;
+            if (!msg) return;
+            if (msg.type === "theme") applyTheme();
+          };
+        } catch (_2) {
+          channel = null;
+        }
+      }
       return () => {
-        window.removeEventListener("tether-theme-pref", applyTheme);
+        window.removeEventListener("tether-theme-pref", onLocalThemePref);
         if (media && media.removeEventListener) media.removeEventListener("change", applyTheme);
+        if (channel) {
+          try {
+            channel.close();
+          } catch (_2) {
+          }
+          if (syncChannelRef.current === channel) syncChannelRef.current = null;
+        }
       };
     }, []);
     const [terminalOpen, setTerminalOpen] = React2.useState(false);
@@ -189200,12 +189583,10 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     const [search2, setSearch] = React2.useState("");
     const [contextMenu, setContextMenu] = React2.useState(null);
     const [deviceMenu, setDeviceMenu] = React2.useState(null);
-    const [topbarDeviceMenuOpen, setTopbarDeviceMenuOpen] = React2.useState(false);
     const [remoteDesktopView, setRemoteDesktopView] = React2.useState(null);
     const [remoteDesktopBusy, setRemoteDesktopBusy] = React2.useState(false);
     const openRemoteDesktop = async (targetId) => {
       if (!targetId || remoteDesktopBusy || !host || host.kind !== "app" || !host.workbench || !host.workbench.open) return;
-      setTopbarDeviceMenuOpen(false);
       setDeviceMenu(null);
       const previous = remoteDesktopView;
       setRemoteDesktopBusy(true);
@@ -189244,19 +189625,6 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       });
       return void 0;
     }, [remoteDesktopView]);
-    React2.useEffect(() => {
-      if (!topbarDeviceMenuOpen) return void 0;
-      const close = () => setTopbarDeviceMenuOpen(false);
-      const onKey = (event) => {
-        if (event.key === "Escape") close();
-      };
-      window.addEventListener("pointerdown", close);
-      window.addEventListener("keydown", onKey);
-      return () => {
-        window.removeEventListener("pointerdown", close);
-        window.removeEventListener("keydown", onKey);
-      };
-    }, [topbarDeviceMenuOpen]);
     const [previewBusy, setPreviewBusy] = React2.useState(false);
     const [previewError, setPreviewError] = React2.useState("");
     const [editMode, setEditMode] = React2.useState(false);
@@ -189299,7 +189667,10 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     const setUpdateToast = React2.useCallback((value, level) => {
       setUpdateToastRaw(normalizeToastValue(value, level));
     }, []);
-    const [showAppSettings, setShowAppSettings] = React2.useState(false);
+    React2.useEffect(() => {
+      if (standaloneDeviceId) setDeviceId(standaloneDeviceId);
+    }, [standaloneDeviceId]);
+    const [showAppSettings, setShowAppSettings] = React2.useState(() => standaloneWindowKind === "settings");
     const [showHub, setShowHub] = React2.useState(false);
     const [desktopAppVersion, setDesktopAppVersion] = React2.useState("");
     const [desktopPlatform, setDesktopPlatform] = React2.useState("");
@@ -189380,7 +189751,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
         if (typeof off === "function") off();
       };
     }, [host]);
-    const [settingsSection, setSettingsSection] = React2.useState("account");
+    const [settingsSection, setSettingsSection] = React2.useState(() => standaloneSection || "account");
     const [hubUnsafeExistingUrl, setHubUnsafeExistingUrl] = React2.useState(false);
     const [hubStatus, setHubStatus] = React2.useState("unknown");
     const [hubState, setHubState] = React2.useState(null);
@@ -189505,7 +189876,8 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     const setComponentUpdateError = (component, message, scope, notify = true) => {
       if (scope && !scopeIsCurrent(scope)) return;
       const key = (scope ? scope.deviceId : "") + ":" + component;
-      if (message && notify) {
+      const coldBootQuiet = !workbenchAuthReadyRef.current || Date.now() - mountAtRef.current < 5e3 && !showAppSettings && !showUpdate;
+      if (message && notify && !coldBootQuiet) {
         if (lastUpdateToastRef.current[key] !== message) {
           lastUpdateToastRef.current[key] = message;
           activeUpdateToastKeyRef.current = key;
@@ -190406,6 +190778,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           stateOkAtRef.current = Date.now();
           setState(data);
           setStateRefreshError("");
+          markInitialCheckDone();
           if (host && host.kind === "app" && !EXPLICIT_AUTHORITY) {
             hubAuthRequiredRef.current = false;
             setHubStatus("online");
@@ -190469,6 +190842,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           if (stateLoadRequestRef.current === request) {
             stateLoadRequestRef.current = null;
             setStateLoading(false);
+            markInitialCheckDone();
           }
         }
       })();
@@ -190524,6 +190898,8 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
         setStateLoading(false);
         setStateRefreshError("\u65E0\u6CD5\u786E\u8BA4 Hub \u767B\u5F55\u72B6\u6001\uFF1A" + String(error && error.message || error) + "\uFF08\u6B63\u5728\u9000\u907F\u91CD\u8BD5\uFF09");
         scheduleRetry();
+      }).finally(() => {
+        if (alive) markInitialCheckDone();
       });
       checkAuthStatus();
       return () => {
@@ -191361,9 +191737,8 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     const send = () => {
       if (task.trim() && deviceOnline) startTask();
     };
-    const openSettings = async () => {
-      setShowSettings(true);
-      const target = deviceIdRef.current;
+    const loadPermissionsData = React2.useCallback(async (target = deviceIdRef.current) => {
+      if (!target) return;
       const cachedPolicy = policyCacheRef.current.get(target);
       const cachedAudit = auditCacheRef.current.get(target);
       if (cachedPolicy) {
@@ -191411,6 +191786,10 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       } finally {
         if (deviceIdRef.current === target) setAuditLoading(false);
       }
+    }, []);
+    const openSettings = async () => {
+      setShowSettings(true);
+      await loadPermissionsData(deviceIdRef.current);
     };
     const rootList = () => rootsText.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
     const editRoot = (index) => {
@@ -192219,8 +192598,22 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       event.preventDefault();
       setResizing(true);
       const startX = event.clientX;
-      const move = (ev) => setter(clamp2(start + ev.clientX - startX, min, max));
+      let rafId = 0;
+      let pendingX = startX;
+      const apply2 = () => {
+        rafId = 0;
+        setter(clamp2(start + pendingX - startX, min, max));
+      };
+      const move = (ev) => {
+        pendingX = ev.clientX;
+        if (!rafId) rafId = requestAnimationFrame(apply2);
+      };
       const stop = () => {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+          apply2();
+        }
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", stop);
         window.removeEventListener("pointercancel", stop);
@@ -192240,8 +192633,22 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       setNetworkResizing(true);
       const startX = event.clientX;
       const startWidth = networkListWidth;
-      const move = (ev) => setNetworkListWidth(clamp2(startWidth + ev.clientX - startX, 220, 520));
+      let rafId = 0;
+      let pendingX = startX;
+      const apply2 = () => {
+        rafId = 0;
+        setNetworkListWidth(clamp2(startWidth + pendingX - startX, 220, 520));
+      };
+      const move = (ev) => {
+        pendingX = ev.clientX;
+        if (!rafId) rafId = requestAnimationFrame(apply2);
+      };
       const stop = () => {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+          apply2();
+        }
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", stop);
         window.removeEventListener("pointercancel", stop);
@@ -193200,6 +193607,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       return h3(
         "div",
         {
+          className: "tether-view-enter",
           onContextMenu: (event) => {
             if (!file) openContextMenu(event, null, path);
           },
@@ -193247,6 +193655,10 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       try {
         const data = await post("/api/edges", { from, to, connected });
         setState((current) => current ? { ...current, edges: data && data.edges || [] } : current);
+        try {
+          if (syncChannelRef.current) syncChannelRef.current.postMessage({ type: "state" });
+        } catch (_2) {
+        }
       } catch (error) {
         fail2(error);
       }
@@ -193255,10 +193667,67 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     const relayOwners = relayUserId ? (state && state.devices || []).filter((item) => item.owner_id === relayUserId) : [];
     const canManageRelay = host?.kind === "app" && host.sftpRelay && relayOwners.some((item) => item.device_id === appLocalDevice);
     const relayNetworks = canManageRelay ? privateNetworks.filter((item) => item.scope_kind === "personal" && item.scope_id === relayUserId && Array.isArray(item.devices) && item.devices.some((member) => member.device_id === appLocalDevice)).map((item) => ({ ...item, id: item.network_id || item.id })).filter((item) => item.id) : [];
+    const openIndependentPanel = React2.useCallback((kind, opts = {}) => {
+      if (host && host.panelWindows && typeof host.panelWindows.open === "function" && !standaloneWindowKind) {
+        void host.panelWindows.open({ kind, ...opts }).then((result) => {
+          if (result && result.ok === true) return;
+          if (kind === "settings") {
+            if (opts.section) setSettingsSection(opts.section);
+            setShowAppSettings(true);
+          } else if (kind === "permissions") {
+            void openSettings();
+          } else if (kind === "network-links") {
+            setShowNetworkLinks(true);
+          } else if (kind === "sftp-relay") {
+            setRelayDialog(opts.initialPair || {});
+          }
+        }).catch(() => {
+          if (kind === "settings") {
+            if (opts.section) setSettingsSection(opts.section);
+            setShowAppSettings(true);
+          } else if (kind === "permissions") {
+            void openSettings();
+          } else if (kind === "network-links") {
+            setShowNetworkLinks(true);
+          } else if (kind === "sftp-relay") {
+            setRelayDialog(opts.initialPair || {});
+          }
+        });
+        return;
+      }
+      if (kind === "settings") {
+        if (opts.section) setSettingsSection(opts.section);
+        setShowAppSettings(true);
+      } else if (kind === "permissions") {
+        void openSettings();
+      } else if (kind === "network-links") {
+        setShowNetworkLinks(true);
+      } else if (kind === "sftp-relay") {
+        setRelayDialog(opts.initialPair || {});
+      }
+    }, [host, standaloneWindowKind]);
     const openTransferRelay = async (source, executor) => {
       await loadPrivateNetworks();
-      setRelayDialog({ source, executor });
+      openIndependentPanel("sftp-relay", { initialPair: { source, executor } });
     };
+    React2.useEffect(() => {
+      if (!host || !host.panelWindows || typeof host.panelWindows.onUpdate !== "function") return void 0;
+      return host.panelWindows.onUpdate((payload) => {
+        if (!payload || payload.kind !== standaloneWindowKind) return;
+        if (payload.section) setSettingsSection(payload.section);
+        if (payload.deviceId) setDeviceId(payload.deviceId);
+      });
+    }, [host, standaloneWindowKind]);
+    React2.useEffect(() => {
+      if ((standaloneWindowKind === "permissions" || showAppSettings && settingsSection === "permissions") && deviceId) {
+        void loadPermissionsData(deviceId);
+      }
+    }, [standaloneWindowKind, showAppSettings, settingsSection, deviceId, loadPermissionsData]);
+    React2.useEffect(() => {
+      if (standaloneWindowKind === "sftp-relay" && workbenchAuthReady) {
+        void loadPrivateNetworks();
+      }
+    }, [standaloneWindowKind, workbenchAuthReady]);
     const renderNetwork = () => {
       const allDevices = state && state.devices || [];
       const userId = state && state.user && state.user.user_id;
@@ -193391,7 +193860,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       ) : null;
       return h3(
         "div",
-        { style: { flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column", background: C2.bg, position: "relative" } },
+        { className: "tether-view-enter", style: { flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column", background: C2.bg, position: "relative" } },
         h3(
           "div",
           { style: { display: "flex", alignItems: "center", gap: 8, padding: "14px 18px 10px", flex: "0 0 auto" } },
@@ -193432,7 +193901,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           { style: { display: "flex", flex: "1 1 auto", minHeight: 0, padding: "0 18px 18px", alignItems: "stretch", position: "relative" } },
           h3(
             "div",
-            { style: { width: networkListWidth, flex: "0 0 auto", minHeight: 0, display: "flex", flexDirection: "column", transition: networkResizing ? "none" : "width 180ms cubic-bezier(.2,.85,.2,1.15)" } },
+            { style: { width: networkListWidth, flex: "0 0 auto", minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden", contain: "layout style", transition: networkResizing ? "none" : "width 180ms var(--tether-ease)" } },
             h3(
               "div",
               { className: "tether-scroll", style: { flex: "1 1 auto", minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8, paddingRight: 6 } },
@@ -193465,18 +193934,10 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
             onToggleEdge: toggleNetworkEdge,
             onClose: () => setNetworkDetailId(""),
             onOpen: openDevice,
-            onOpenManager: () => setShowNetworkLinks(true)
+            onOpenManager: () => openIndependentPanel("network-links", { deviceId: networkDetailId })
           }) : null
         ),
-        deviceContext,
-        showNetworkLinks ? h3(NetworkLinksManager, {
-          devices,
-          edges,
-          localId,
-          detailId: networkDetailId,
-          onToggleEdge: toggleNetworkEdge,
-          onClose: () => setShowNetworkLinks(false)
-        }) : null
+        deviceContext
       );
     };
     const localDeviceRecord = (deviceSnapshot && deviceSnapshot.devices || []).find((item) => item.device_id === (appLocalDevice || deviceId)) || {};
@@ -193513,7 +193974,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
         }
       });
     }
-    const liveHubStatus = hubBusy ? "checking" : stateOkAtRef.current && Date.now() - stateOkAtRef.current < 8e3 ? "online" : hubStatus === "offline" ? "offline" : "checking";
+    const liveHubStatus = hubBusy ? "checking" : hubStatus === "online" || stateOkAtRef.current && Date.now() - stateOkAtRef.current < 35e3 ? "online" : hubStatus === "offline" ? "offline" : "checking";
     const selectedUpdateTarget = (deviceSnapshot?.devices || []).find((item) => item.device_id === deviceId);
     const topbarUpdateOrigin = host?.kind === "dsh" ? "plugin" : deviceUpdateOriginFor(updateInfo, deviceId, selectedUpdateTarget?.capabilities);
     const settingsUpdate = (() => {
@@ -193606,6 +194067,262 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
         }
       };
     })();
+    const renderDevicePermissionsBody = () => h3(
+      "div",
+      { className: "tether-drawer-body", style: { overflow: "hidden", flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" } },
+      h3(
+        "div",
+        { style: { flex: "0 0 auto", maxHeight: standaloneWindowKind === "permissions" || showSettings ? "58%" : void 0, overflowY: "auto" } },
+        h3(
+          "div",
+          { style: { display: "grid", gap: 6, marginBottom: 4 } },
+          [
+            ["default", "\u9ED8\u8BA4\uFF08\u7CFB\u7EDF\u76D8\u53EA\u8BFB + \u5176\u4ED6\u76D8\u8BFB\u5199\uFF09", "Windows \u7CFB\u7EDF\u76D8\u4EC5\u9879\u76EE\u53EF\u5199\u3001\u5176\u4ED6\u76D8\u53EF\u8BFB\u5199\uFF1BLinux \u4EC5\u9879\u76EE\u53EF\u5199"],
+            ["full", "\u5168\u76D8\u8BFB\u5199", "\u7CFB\u7EDF\u4E0E\u51ED\u636E\u76EE\u5F55\u4ECD\u62D2\u7EDD"],
+            ["locked", "\u9501\u5B9A\uFF08\u5168\u90E8\u53EA\u8BFB\uFF09", "\u62D2\u7EDD\u6240\u6709\u5199\u5165\u4E0E\u5220\u9664"],
+            ["custom", "\u81EA\u5B9A\u4E49\uFF08\u4EC5\u53EF\u5199\u6839\u76EE\u5F55\uFF09", "\u5168\u76D8\u53EF\u8BFB\uFF1B\u53EA\u5199\u9879\u76EE\u6839\u4E0E\u4E0B\u5217\u76EE\u5F55"]
+          ].map(([value, title, desc]) => {
+            const selected2 = mode === value || value === "custom" && mode === "readonly";
+            return h3(
+              "label",
+              { key: value, title: desc, style: { border: 0, borderRadius: 8, padding: "8px 10px", cursor: "pointer", background: selected2 ? C2.soft : C2.panel } },
+              h3("div", { style: { display: "flex", alignItems: "center", gap: 6 } }, h3("input", { type: "radio", checked: selected2, onChange: () => setMode(value) }), h3("strong", { style: { fontSize: 13 } }, title))
+            );
+          })
+        ),
+        h3(
+          "div",
+          { title: "DSH \u5DE5\u4F5C\u533A\u4E0E\u8282\u70B9\u5DE5\u4F5C\u76EE\u5F55\u59CB\u7EC8\u53EF\u5199", style: { display: "flex", alignItems: "center", height: 28, marginTop: 14, fontSize: 13, lineHeight: "20px", fontWeight: "var(--tether-body, 400)", color: C2.mute } },
+          h3("span", null, "\u53EF\u5199\u6839\u76EE\u5F55"),
+          h3("button", { title: "\u6DFB\u52A0\u53EF\u5199\u6839\u76EE\u5F55", "aria-label": "\u6DFB\u52A0\u53EF\u5199\u6839\u76EE\u5F55", onClick: addRoot, className: "tether-hover", style: { marginLeft: "auto", width: 26, height: 26, display: "grid", placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: C2.mute, cursor: "pointer" } }, h3(Glyph, { name: "plus", size: 15 }))
+        ),
+        h3(
+          "div",
+          { style: { borderRadius: 6, overflow: "hidden", background: C2.panel } },
+          rootList().length ? rootList().map((root, index) => h3(
+            "div",
+            {
+              key: index + ":" + root,
+              title: root,
+              style: { display: "flex", alignItems: "center", gap: 6, height: 30, padding: "0 8px", fontSize: 11.5, color: C2.sub }
+            },
+            h3("span", { style: { flex: "1 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: "Consolas, monospace" } }, root),
+            h3("button", { title: "\u7F16\u8F91", "aria-label": "\u7F16\u8F91", onClick: () => editRoot(index), className: "tether-hover", style: { width: 24, height: 24, display: "grid", placeItems: "center", border: 0, borderRadius: 5, background: "transparent", color: C2.mute, cursor: "pointer" } }, h3(Glyph, { name: "pencil", size: 14 })),
+            h3("button", { title: "\u5220\u9664", "aria-label": "\u5220\u9664", onClick: () => removeRoot(index), className: "tether-hover", style: { width: 24, height: 24, display: "grid", placeItems: "center", border: 0, borderRadius: 5, background: "transparent", color: C2.mute, cursor: "pointer" } }, h3(Glyph, { name: "trash", size: 14 }))
+          )) : h3("div", { style: { padding: "8px", fontSize: 11.5, color: C2.mute } }, "\u672A\u6DFB\u52A0\u989D\u5916\u76EE\u5F55")
+        ),
+        h3(
+          "div",
+          { style: { display: "flex", gap: 8, marginTop: 10, alignItems: "center" } },
+          h3("button", { onClick: savePolicy, disabled: busy || !device || !device.online, className: "tether-press tether-hover", title: policy ? "\u66F4\u65B0\u4E8E " + (policy.updated_by || "default") : "", style: { height: 28, padding: "0 10px", borderRadius: 6, border: 0, background: C2.primary, color: C2.onPrimary, fontSize: 12, cursor: busy || !device || !device.online ? "not-allowed" : "pointer", opacity: busy || !device || !device.online ? 0.5 : 1, display: "flex", alignItems: "center", gap: 6 } }, h3(Glyph, { name: "save", size: 14 }), "\u4FDD\u5B58\u6743\u9650")
+        )
+      ),
+      h3(
+        "div",
+        { style: { flex: "1 1 auto", minHeight: 160, display: "flex", flexDirection: "column" } },
+        h3("div", { title: "Tether \u6587\u4EF6\u670D\u52A1\u64CD\u4F5C\uFF0C\u4E0D\u542B DSH Agent \u547D\u4EE4\uFF1B\u5199\u5165\u542B intent/result", style: { fontSize: 12.5, lineHeight: "20px", fontWeight: "var(--tether-body, 400)", color: C2.mute, margin: "12px 0 6px", flex: "0 0 auto" } }, "\u5BA1\u8BA1 \xB7 " + (auditCount || 0) + " / " + (auditRetained || 1e5)),
+        h3(
+          "div",
+          { style: { border: 0, borderRadius: 6, overflow: "hidden", background: C2.panel, flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" } },
+          h3("div", { className: "tether-audit-head" }, h3("span", null, "\u64CD\u4F5C"), h3("span", null, "\u8DEF\u5F84"), h3("span", null, "\u7ED3\u679C")),
+          h3(
+            "div",
+            { className: "tether-scroll", style: { flex: "1 1 auto", minHeight: 0, overflow: "auto" } },
+            audit.map((a, i) => h3(
+              "div",
+              { key: i, className: "tether-audit-row", style: { background: i % 2 ? C2.bg : "transparent", color: a.result === "denied" ? C2.red : C2.sub } },
+              h3("span", null, a.op),
+              h3("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: a.path }, a.path),
+              h3("span", null, a.phase === "intent" ? a.result === "denied" ? "denied" : "intent" : a.result)
+            )),
+            !audit.length ? h3("div", { style: { padding: 10, fontSize: 11, color: C2.mute } }, auditLoading ? "\u6B63\u5728\u8BFB\u53D6\u5BA1\u8BA1\u2026" : "\u6682\u65E0\u5BA1\u8BA1") : null
+          )
+        ),
+        audit.length < auditCount ? h3(
+          "div",
+          { style: { textAlign: "center", paddingTop: 8, flex: "0 0 auto" } },
+          h3("button", { onClick: loadMoreAudit, disabled: auditLoading, className: "tether-hover", style: { border: 0, borderRadius: 6, padding: "5px 12px", background: C2.soft, color: C2.ink, fontSize: 12, cursor: auditLoading ? "default" : "pointer", opacity: auditLoading ? 0.6 : 1 } }, auditLoading ? "\u52A0\u8F7D\u4E2D\u2026" : "\u52A0\u8F7D\u66F4\u591A")
+        ) : null
+      )
+    );
+    const settingsPanelProps = {
+      open: true,
+      onClose: () => standaloneWindowKind === "settings" && host && host.windowControls ? void host.windowControls.action("close").catch(() => {
+      }) : setShowAppSettings(false),
+      standalone: standaloneWindowKind === "settings",
+      windowControls: host && host.windowControls,
+      windowMaximized,
+      accountEmail: hubEmail,
+      accountRole: hubRole,
+      accountName,
+      accountAvatar,
+      Glyph,
+      onAvatarChange: (value) => {
+        void saveAccountProfile({ avatar: value });
+      },
+      onAccountNameChange: (value) => {
+        void saveAccountProfile({ display_name: value });
+      },
+      initialSection: settingsSection,
+      server: hubAddress || hubUrl || "",
+      connection: { status: liveHubStatus, checkedAt: hubCheckedAt, durationMs: hubDuration, token: hubToken },
+      passwordChangeAvailable: host.kind !== "app" || EXPLICIT_AUTHORITY,
+      accountSignedIn: host.kind === "app" && !EXPLICIT_AUTHORITY ? !!(workbenchAuthReady || state && state.user) : !!(hubLoggedIn || state && state.user),
+      uninstallAvailable: host.kind === "app" && desktopPlatform === "win32" && typeof host.openInstalledApps === "function",
+      onOpenInstalledApps: host.kind === "app" && typeof host.openInstalledApps === "function" ? () => host.openInstalledApps() : void 0,
+      device: {
+        ...localDeviceRecord,
+        device_id: localDeviceRecord.device_id || appLocalDevice || deviceId,
+        online: !!localDeviceRecord.online
+      },
+      versions: { app: desktopAppVersion || localCaps.app_version, node: localCaps.node_version, plugin: localCaps.plugin_version },
+      update: settingsUpdate,
+      extraSections: host.kind === "app" ? [{
+        id: "teams",
+        label: "\u56E2\u961F\u4E0E\u5171\u4EAB",
+        render: () => h3(TeamManagementPage, {
+          api: api2,
+          devices: state && state.devices || [],
+          userId: state && state.user && state.user.user_id || "",
+          onStateChanged: () => loadState(true)
+        })
+      }] : [],
+      renderDevicePermissions: renderDevicePermissionsBody,
+      dsh: localDsh || (localCaps && (typeof localCaps.dsh_installed === "boolean" || typeof localCaps.dsh_running === "boolean") ? { installed: localCaps.dsh_installed === true, running: localCaps.dsh_running === true, version: localCaps.dsh_version || "", installing: localCaps.dsh_installing === true, progress: 0 } : null),
+      dshBusy,
+      onDshStart: () => runLocalDsh("dsh_start"),
+      onDshInstall: () => runLocalDsh("dsh_install"),
+      onRefreshConnection: probeConfiguredHub,
+      onOpenNetworkLinks: () => openIndependentPanel("network-links", { deviceId }),
+      onOpenRelay: canManageRelay && relayNetworks.length ? () => openIndependentPanel("sftp-relay", { initialPair: {} }) : void 0,
+      onConfigureConnection: host.kind === "dsh" || EXPLICIT_AUTHORITY ? () => {
+        let saved = {};
+        try {
+          saved = JSON.parse(window.localStorage.getItem("tether.hub") || "{}");
+        } catch (_2) {
+        }
+        setHubUrl(hubAddressForEditor(saved.url || ""));
+        setHubUnsafeExistingUrl(hubUrlNeedsReplacement(saved.url || ""));
+        setHubToken(saved.token || "");
+        setHubEmail(saved.email || "");
+        setHubState(null);
+        setHubStatus("unknown");
+        setHubError("");
+        setShowAppSettings(false);
+        setShowHub(true);
+      } : void 0,
+      onRestartNode: async () => {
+        const id = appLocalDevice || deviceId;
+        if (!id) return;
+        try {
+          await post("/api/devices/" + encodeURIComponent(id) + "/node/restart", {});
+          setNotice("\u5DF2\u8BF7\u6C42\u91CD\u542F\u672C\u673A Node");
+        } catch (error) {
+          fail2(error);
+        }
+      },
+      onOpenPermissions: () => openIndependentPanel("permissions", { deviceId }),
+      onCheckUpdates: async () => {
+        await refreshUpdateCenter(true);
+      },
+      onLogout: () => host.kind === "app" ? logoutHub() : (() => {
+        try {
+          window.localStorage.removeItem("tether.hub");
+        } catch (_2) {
+        }
+        window.location.reload();
+      })(),
+      onPasswordChanged: (data) => {
+        const next = data && data.token;
+        if (!next) return;
+        setHubToken(next);
+        try {
+          window.localStorage.setItem("tether.hub", JSON.stringify({ url: hubUrl || hubAddress, token: next, email: hubEmail }));
+        } catch (_2) {
+        }
+      }
+    };
+    if (standaloneWindowKind) {
+      const closeStandalone = () => {
+        if (host && host.windowControls) void host.windowControls.action("close").catch(() => {
+        });
+        else if (typeof window !== "undefined") window.close();
+      };
+      const askModal = ask ? h3(
+        "div",
+        { style: { position: "fixed", inset: 0, background: "rgba(16,24,40,0.35)", display: "grid", placeItems: "center", zIndex: 100 } },
+        h3(
+          "div",
+          { style: { width: 380, background: C2.bg, borderRadius: 10, boxShadow: C2.shadow, padding: 18 } },
+          h3("div", { style: { fontSize: 14, fontWeight: "var(--tether-strong, 600)", marginBottom: 10 } }, ask.title),
+          h3("input", { autoFocus: true, value: ask.value, spellCheck: false, onChange: (ev) => setAsk({ ...ask, value: ev.target.value }), onKeyDown: (ev) => {
+            if (ev.key === "Enter") submitAsk();
+            if (ev.key === "Escape") setAsk(null);
+          }, style: { width: "100%", height: 32, boxSizing: "border-box", border: 0, borderRadius: 6, padding: "0 8px", background: C2.panel, fontSize: 13 } }),
+          h3("div", { style: { display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 } }, btn("\u53D6\u6D88", () => setAsk(null)), btn("\u786E\u5B9A", submitAsk, { primary: true, disabled: !ask.value.trim() }))
+        )
+      ) : null;
+      let standaloneContent = null;
+      if (standaloneWindowKind === "settings") {
+        standaloneContent = h3(Settings2.SettingsPanel, settingsPanelProps);
+      } else if (standaloneWindowKind === "permissions") {
+        const devs = deviceSnapshot && deviceSnapshot.devices || [];
+        standaloneContent = h3(FloatingWindow, {
+          title: "\u6587\u4EF6\u6743\u9650",
+          subtitle: device ? device.name : "",
+          onClose: closeStandalone,
+          standalone: true,
+          windowControls: host && host.windowControls,
+          windowMaximized,
+          headerExtra: devs.length > 1 ? h3(DeviceSwitcher, { devices: devs, value: deviceId, onChange: selectDevice }) : null,
+          bodyStyle: { padding: "16px 20px" },
+          ariaLabel: "\u6587\u4EF6\u6743\u9650"
+        }, renderDevicePermissionsBody());
+      } else if (standaloneWindowKind === "network-links") {
+        const allDevices = deviceSnapshot && deviceSnapshot.devices || [];
+        const edges = deviceSnapshot && deviceSnapshot.edges || [];
+        standaloneContent = h3(NetworkLinksManager, {
+          devices: allDevices,
+          edges,
+          localId: appLocalDevice,
+          detailId: standaloneDeviceId || networkDetailId || appLocalDevice,
+          onToggleEdge: toggleNetworkEdge,
+          onClose: closeStandalone,
+          standalone: true,
+          windowControls: host && host.windowControls,
+          windowMaximized
+        });
+      } else if (standaloneWindowKind === "sftp-relay") {
+        standaloneContent = canManageRelay ? h3(SftpRelayDialog, {
+          key: ACTIVE_BASE_GENERATION + ":" + relayUserId + ":" + appLocalDevice,
+          networks: relayNetworks,
+          ownDevices: relayOwners,
+          localId: appLocalDevice,
+          initialPair: { source: standaloneDeviceId || "" },
+          manage: host.sftpRelay,
+          onClose: closeStandalone,
+          standalone: true,
+          windowControls: host && host.windowControls,
+          windowMaximized
+        }) : h3(FloatingWindow, {
+          title: "\u81EA\u52A8\u4E2D\u8F6C",
+          onClose: closeStandalone,
+          standalone: true,
+          windowControls: host && host.windowControls,
+          windowMaximized,
+          bodyStyle: { padding: 20, display: "grid", placeItems: "center", color: C2.mute, fontSize: 12.5 },
+          ariaLabel: "\u81EA\u52A8\u4E2D\u8F6C"
+        }, relayNetworks.length ? "\u5F53\u524D\u8D26\u53F7\u6682\u65E0\u53EF\u7BA1\u7406\u7684\u672C\u673A\u79C1\u7F51\u4E2D\u8F6C\u6743\u9650" : "\u6B63\u5728\u8BFB\u53D6\u79C1\u7F51\u72B6\u6001\u2026");
+      }
+      return h3(
+        "div",
+        { className: "tether-root", style: { position: "relative", height: "100%", background: "var(--tether-workbench-bg, " + C2.bg + ")", color: C2.ink, fontSize: 13, fontWeight: "var(--tether-body, 400)", overflow: "hidden" } },
+        h3("style", null, SCROLL_CSS),
+        standaloneContent,
+        notice || updateToast ? renderToasts() : null,
+        askModal
+      );
+    }
     const windowControlIcon = (kind) => h3(
       "svg",
       {
@@ -193640,7 +194357,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       h3("style", null, SCROLL_CSS),
       h3(
         "div",
-        { className: "tether-topbar " + (host && host.kind === "app" ? "tether-toolbar-app" : "tether-toolbar"), style: { display: "flex", alignItems: "center", gap: 10, height: 40, padding: "0 0 0 12px", borderBottom: 0, background: C2.soft, position: "relative", zIndex: 2, flex: "0 0 auto", WebkitAppRegion: "drag" } },
+        { className: "tether-topbar " + (host && host.kind === "app" ? "tether-toolbar-app" : "tether-toolbar"), style: { display: "flex", alignItems: "center", gap: 10, height: 40, padding: "0 0 0 12px", borderBottom: 0, background: C2.soft, position: "relative", zIndex: 40, flex: "0 0 auto", WebkitAppRegion: "drag" } },
         h3(
           "span",
           { style: { display: "flex", alignItems: "center", gap: 8, flex: "0 0 auto" } },
@@ -193658,12 +194375,12 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           }),
           host && host.kind === "app" && host.workbench && device.online ? h3("button", {
             type: "button",
-            title: "\u8BBE\u5907\u66F4\u591A\u64CD\u4F5C",
-            "aria-label": "\u8BBE\u5907\u66F4\u591A\u64CD\u4F5C",
-            "aria-haspopup": "menu",
-            "aria-expanded": topbarDeviceMenuOpen,
-            onPointerDown: (event) => event.stopPropagation(),
-            onClick: () => setTopbarDeviceMenuOpen((open) => !open),
+            title: remoteDesktopBusy ? "\u6B63\u5728\u8FDE\u63A5\u8FDC\u7A0B\u684C\u9762\u2026" : "\u8FDC\u7A0B\u684C\u9762",
+            "aria-label": "\u8FDC\u7A0B\u684C\u9762",
+            disabled: remoteDesktopBusy,
+            onClick: () => {
+              void openRemoteDesktop(device.device_id);
+            },
             className: "tether-hover tether-press",
             style: {
               width: 26,
@@ -193672,56 +194389,12 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
               placeItems: "center",
               border: 0,
               borderRadius: 7,
-              background: topbarDeviceMenuOpen ? C2.active : "transparent",
+              background: "transparent",
               color: C2.sub,
-              fontSize: 15,
-              cursor: "pointer"
+              cursor: remoteDesktopBusy ? "default" : "pointer",
+              opacity: remoteDesktopBusy ? 0.65 : 1
             }
-          }, "\u22EF") : null,
-          topbarDeviceMenuOpen && host && host.kind === "app" && host.workbench && device.online ? h3(
-            "div",
-            {
-              role: "menu",
-              onPointerDown: (event) => event.stopPropagation(),
-              style: {
-                position: "absolute",
-                top: 32,
-                left: 0,
-                minWidth: 160,
-                zIndex: 90,
-                background: C2.layer1,
-                borderRadius: 8,
-                boxShadow: C2.shadow,
-                padding: 4,
-                userSelect: "none"
-              }
-            },
-            h3("button", {
-              type: "button",
-              role: "menuitem",
-              disabled: remoteDesktopBusy,
-              onClick: () => {
-                void openRemoteDesktop(device.device_id);
-              },
-              className: "tether-hover",
-              style: {
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                width: "100%",
-                height: 30,
-                padding: "0 8px",
-                border: 0,
-                borderRadius: 6,
-                background: "transparent",
-                color: C2.ink,
-                fontSize: 12.5,
-                textAlign: "left",
-                cursor: remoteDesktopBusy ? "default" : "pointer",
-                opacity: remoteDesktopBusy ? 0.6 : 1
-              }
-            }, h3(Glyph, { name: "monitor", size: 14 }), remoteDesktopBusy ? "\u6B63\u5728\u8FDE\u63A5\u2026" : "\u8FDC\u7A0B\u684C\u9762")
-          ) : null
+          }, remoteDesktopBusy ? h3("span", { className: "tether-spin", style: { display: "grid", placeItems: "center" } }, h3(Glyph, { name: "refresh", size: 15 })) : h3(Glyph, { name: "monitor", size: 15 })) : null
         ) : h3("span", { style: { color: C2.mute } }, deviceSnapshot ? "\u6682\u65E0\u8BBE\u5907" : stateLoading ? "\u6B63\u5728\u8BFB\u53D6\u8BBE\u5907\u72B6\u6001\u2026" : "\u8BBE\u5907\u5217\u8868\u6682\u4E0D\u53EF\u7528"),
         device && device.capabilities && (!device.capabilities.fs || device.capabilities.surface_protocol !== 1) ? pill("\u8282\u70B9\u5F85\u66F4\u65B0", C2.amber) : null,
         h3(
@@ -193764,9 +194437,8 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           }, hubLoginBusy ? "\u6B63\u5728\u767B\u5F55\u2026" : EXPLICIT_AUTHORITY ? "\u5207\u6362 OAuth" : "Hub \u767B\u5F55") : null,
           host && (host.kind === "dsh" || host.kind === "app") ? h3(Connection.Trigger, {
             onClick: () => {
-              setShowSettings(false);
               setSettingsSection("connection");
-              setShowAppSettings(true);
+              openIndependentPanel("settings", { section: "connection" });
               probeConfiguredHub();
             },
             status: liveHubStatus
@@ -193830,13 +194502,12 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           h3("div", { style: { fontSize: 12, lineHeight: 1.4, overflowWrap: "anywhere", userSelect: "all" } }, deviceLoginInfo.verificationUri)
         )
       ) : null,
-      stateRefreshError ? h3("div", { role: "status", "aria-live": "polite", style: {
+      stateRefreshError && (initialCheckDone || !stateLoading) ? h3("div", { role: "status", "aria-live": "polite", style: {
         flex: "0 0 auto",
         padding: "6px 12px",
         background: C2.soft,
         color: C2.amber,
-        fontSize: 11,
-        borderBottom: "1px solid " + C2.line
+        fontSize: 11
       } }, stateRefreshError) : null,
       notice || projectsError || updateToast ? renderToasts() : null,
       h3(
@@ -193846,21 +194517,16 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           active: view === "files" ? "files" : view === "network" ? "network" : view === "transfer" ? "transfer" : view === "agents" ? "agents" : "workspaces",
           collapsed: sidebarCollapsed,
           onSelect: selectPanel,
-          onPermissions: () => {
-            setShowAppSettings(false);
-            openSettings();
-          },
+          onPermissions: () => openIndependentPanel("permissions", { deviceId }),
           permissionsOpen: showSettings,
           onAppSettings: () => {
-            setShowSettings(false);
             setSettingsSection("connection");
-            setShowAppSettings(true);
+            openIndependentPanel("settings", { section: "connection" });
           },
           appSettingsOpen: showAppSettings,
           onAccount: () => {
-            setShowSettings(false);
             setSettingsSection("account");
-            setShowAppSettings(true);
+            openIndependentPanel("settings", { section: "account" });
           },
           accountEmail: accountName || hubEmail,
           accountAvatar
@@ -194055,7 +194721,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           view === "files" ? renderExplorer() : view === "network" ? renderNetwork() : null,
           transferMounted || view === "transfer" ? h3(
             "div",
-            { style: { flex: "1 1 auto", minWidth: 0, minHeight: 0, display: view === "transfer" ? "flex" : "none" } },
+            { className: view === "transfer" ? "tether-view-enter" : void 0, style: { flex: "1 1 auto", minWidth: 0, minHeight: 0, display: view === "transfer" ? "flex" : "none" } },
             h3(createTransferPage, {
               React: React2,
               Glyph,
@@ -194099,7 +194765,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           ) : null,
           agentsMounted || view === "agents" ? h3(
             "div",
-            { style: { flex: "1 1 auto", minWidth: 0, minHeight: 0, display: view === "agents" ? "flex" : "none" } },
+            { className: view === "agents" ? "tether-view-enter" : void 0, style: { flex: "1 1 auto", minWidth: 0, minHeight: 0, display: view === "agents" ? "flex" : "none" } },
             h3(createAgentsPage, {
               key: ACTIVE_BASE_GENERATION + "|" + String(state && state.user && (state.user.id || state.user.email) || accountName || hubEmail || ""),
               React: React2,
@@ -194278,102 +194944,15 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           }
         }
       }) : null,
-      showAppSettings ? h3(Settings2.SettingsPanel, {
-        open: true,
-        onClose: () => setShowAppSettings(false),
-        accountEmail: hubEmail,
-        accountRole: hubRole,
-        accountName,
-        accountAvatar,
-        Glyph,
-        onAvatarChange: (value) => {
-          void saveAccountProfile({ avatar: value });
-        },
-        onAccountNameChange: (value) => {
-          void saveAccountProfile({ display_name: value });
-        },
-        initialSection: settingsSection,
-        server: hubAddress || hubUrl || "",
-        connection: { status: liveHubStatus, checkedAt: hubCheckedAt, durationMs: hubDuration, token: hubToken },
-        passwordChangeAvailable: host.kind !== "app" || EXPLICIT_AUTHORITY,
-        accountSignedIn: host.kind === "app" && !EXPLICIT_AUTHORITY ? !!(workbenchAuthReady || state && state.user) : !!(hubLoggedIn || state && state.user),
-        uninstallAvailable: host.kind === "app" && desktopPlatform === "win32" && typeof host.openInstalledApps === "function",
-        onOpenInstalledApps: host.kind === "app" && typeof host.openInstalledApps === "function" ? () => host.openInstalledApps() : void 0,
-        device: {
-          ...localDeviceRecord,
-          device_id: localDeviceRecord.device_id || appLocalDevice || deviceId,
-          online: !!localDeviceRecord.online
-        },
-        versions: { app: desktopAppVersion || localCaps.app_version, node: localCaps.node_version, plugin: localCaps.plugin_version },
-        update: settingsUpdate,
-        extraSections: host.kind === "app" ? [{
-          id: "teams",
-          label: "\u56E2\u961F\u4E0E\u5171\u4EAB",
-          render: () => h3(TeamManagementPage, {
-            api: api2,
-            devices: state && state.devices || [],
-            userId: state && state.user && state.user.user_id || "",
-            onStateChanged: () => loadState(true)
-          })
-        }] : [],
-        dsh: localDsh || (localCaps && (typeof localCaps.dsh_installed === "boolean" || typeof localCaps.dsh_running === "boolean") ? { installed: localCaps.dsh_installed === true, running: localCaps.dsh_running === true, version: localCaps.dsh_version || "", installing: localCaps.dsh_installing === true, progress: 0 } : null),
-        dshBusy,
-        onDshStart: () => runLocalDsh("dsh_start"),
-        onDshInstall: () => runLocalDsh("dsh_install"),
-        onRefreshConnection: probeConfiguredHub,
-        onOpenNetworkLinks: () => setShowNetworkLinks(true),
-        onOpenRelay: canManageRelay && relayNetworks.length ? () => setRelayDialog({}) : void 0,
-        onConfigureConnection: host.kind === "dsh" || EXPLICIT_AUTHORITY ? () => {
-          let saved = {};
-          try {
-            saved = JSON.parse(window.localStorage.getItem("tether.hub") || "{}");
-          } catch (_2) {
-          }
-          setHubUrl(hubAddressForEditor(saved.url || ""));
-          setHubUnsafeExistingUrl(hubUrlNeedsReplacement(saved.url || ""));
-          setHubToken(saved.token || "");
-          setHubEmail(saved.email || "");
-          setHubState(null);
-          setHubStatus("unknown");
-          setHubError("");
-          setShowAppSettings(false);
-          setShowHub(true);
-        } : void 0,
-        onRestartNode: async () => {
-          const id = appLocalDevice || deviceId;
-          if (!id) return;
-          try {
-            await post("/api/devices/" + encodeURIComponent(id) + "/node/restart", {});
-            setNotice("\u5DF2\u8BF7\u6C42\u91CD\u542F\u672C\u673A Node");
-          } catch (error) {
-            fail2(error);
-          }
-        },
-        onOpenPermissions: () => {
-          setShowAppSettings(false);
-          openSettings();
-        },
-        onCheckUpdates: async () => {
-          setShowAppSettings(false);
-          await refreshUpdateCenter(true);
-        },
-        onLogout: () => host.kind === "app" ? logoutHub() : (() => {
-          try {
-            window.localStorage.removeItem("tether.hub");
-          } catch (_2) {
-          }
-          window.location.reload();
-        })(),
-        onPasswordChanged: (data) => {
-          const next = data && data.token;
-          if (!next) return;
-          setHubToken(next);
-          try {
-            window.localStorage.setItem("tether.hub", JSON.stringify({ url: hubUrl || hubAddress, token: next, email: hubEmail }));
-          } catch (_2) {
-          }
-        }
+      showNetworkLinks ? h3(NetworkLinksManager, {
+        devices: deviceSnapshot && deviceSnapshot.devices || [],
+        edges: deviceSnapshot && deviceSnapshot.edges || [],
+        localId: appLocalDevice,
+        detailId: networkDetailId,
+        onToggleEdge: toggleNetworkEdge,
+        onClose: () => setShowNetworkLinks(false)
       }) : null,
+      showAppSettings ? h3(Settings2.SettingsPanel, settingsPanelProps) : null,
       showUpdate ? h3(
         "div",
         {
@@ -194424,95 +195003,14 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           })()
         )
       ) : null,
-      showSettings ? h3(
-        FloatingWindow,
-        {
-          title: "\u6587\u4EF6\u6743\u9650",
-          subtitle: device ? device.name : "",
-          onClose: () => setShowSettings(false),
-          width: "min(" + permissionsWidth + "px, calc(100% - 32px))",
-          height: "min(580px, calc(100% - 32px))",
-          ariaLabel: "\u6587\u4EF6\u6743\u9650"
-        },
-        h3(
-          "div",
-          { className: "tether-drawer-body", style: { overflow: "hidden", flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" } },
-          h3(
-            "div",
-            { style: { flex: "0 0 auto", maxHeight: "58%", overflowY: "auto" } },
-            h3(
-              "div",
-              { style: { display: "grid", gap: 6, marginBottom: 4 } },
-              [
-                ["default", "\u9ED8\u8BA4\uFF08\u7CFB\u7EDF\u76D8\u53EA\u8BFB + \u5176\u4ED6\u76D8\u8BFB\u5199\uFF09", "Windows \u7CFB\u7EDF\u76D8\u4EC5\u9879\u76EE\u53EF\u5199\u3001\u5176\u4ED6\u76D8\u53EF\u8BFB\u5199\uFF1BLinux \u4EC5\u9879\u76EE\u53EF\u5199"],
-                ["full", "\u5168\u76D8\u8BFB\u5199", "\u7CFB\u7EDF\u4E0E\u51ED\u636E\u76EE\u5F55\u4ECD\u62D2\u7EDD"],
-                ["locked", "\u9501\u5B9A\uFF08\u5168\u90E8\u53EA\u8BFB\uFF09", "\u62D2\u7EDD\u6240\u6709\u5199\u5165\u4E0E\u5220\u9664"],
-                ["custom", "\u81EA\u5B9A\u4E49\uFF08\u4EC5\u53EF\u5199\u6839\u76EE\u5F55\uFF09", "\u5168\u76D8\u53EF\u8BFB\uFF1B\u53EA\u5199\u9879\u76EE\u6839\u4E0E\u4E0B\u5217\u76EE\u5F55"]
-              ].map(([value, title, desc]) => {
-                const selected2 = mode === value || value === "custom" && mode === "readonly";
-                return h3(
-                  "label",
-                  { key: value, title: desc, style: { border: 0, borderRadius: 8, padding: "8px 10px", cursor: "pointer", background: selected2 ? C2.soft : C2.panel } },
-                  h3("div", { style: { display: "flex", alignItems: "center", gap: 6 } }, h3("input", { type: "radio", checked: selected2, onChange: () => setMode(value) }), h3("strong", { style: { fontSize: 13 } }, title))
-                );
-              })
-            ),
-            h3(
-              "div",
-              { title: "DSH \u5DE5\u4F5C\u533A\u4E0E\u8282\u70B9\u5DE5\u4F5C\u76EE\u5F55\u59CB\u7EC8\u53EF\u5199", style: { display: "flex", alignItems: "center", height: 28, marginTop: 14, fontSize: 13, lineHeight: "20px", fontWeight: "var(--tether-body, 400)", color: C2.mute } },
-              h3("span", null, "\u53EF\u5199\u6839\u76EE\u5F55"),
-              h3("button", { title: "\u6DFB\u52A0\u53EF\u5199\u6839\u76EE\u5F55", "aria-label": "\u6DFB\u52A0\u53EF\u5199\u6839\u76EE\u5F55", onClick: addRoot, className: "tether-hover", style: { marginLeft: "auto", width: 26, height: 26, display: "grid", placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: C2.mute, cursor: "pointer" } }, h3(Glyph, { name: "plus", size: 15 }))
-            ),
-            h3(
-              "div",
-              { style: { borderRadius: 6, overflow: "hidden", background: C2.panel } },
-              rootList().length ? rootList().map((root, index) => h3(
-                "div",
-                {
-                  key: index + ":" + root,
-                  title: root,
-                  style: { display: "flex", alignItems: "center", gap: 6, height: 30, padding: "0 8px", fontSize: 11.5, color: C2.sub }
-                },
-                h3("span", { style: { flex: "1 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: "Consolas, monospace" } }, root),
-                h3("button", { title: "\u7F16\u8F91", "aria-label": "\u7F16\u8F91", onClick: () => editRoot(index), className: "tether-hover", style: { width: 24, height: 24, display: "grid", placeItems: "center", border: 0, borderRadius: 5, background: "transparent", color: C2.mute, cursor: "pointer" } }, h3(Glyph, { name: "pencil", size: 14 })),
-                h3("button", { title: "\u5220\u9664", "aria-label": "\u5220\u9664", onClick: () => removeRoot(index), className: "tether-hover", style: { width: 24, height: 24, display: "grid", placeItems: "center", border: 0, borderRadius: 5, background: "transparent", color: C2.mute, cursor: "pointer" } }, h3(Glyph, { name: "trash", size: 14 }))
-              )) : h3("div", { style: { padding: "8px", fontSize: 11.5, color: C2.mute } }, "\u672A\u6DFB\u52A0\u989D\u5916\u76EE\u5F55")
-            ),
-            h3(
-              "div",
-              { style: { display: "flex", gap: 8, marginTop: 10, alignItems: "center" } },
-              h3("button", { onClick: savePolicy, disabled: busy || !device || !device.online, className: "tether-press tether-hover", title: policy ? "\u66F4\u65B0\u4E8E " + (policy.updated_by || "default") : "", style: { height: 28, padding: "0 10px", borderRadius: 6, border: 0, background: C2.primary, color: C2.onPrimary, fontSize: 12, cursor: busy || !device || !device.online ? "not-allowed" : "pointer", opacity: busy || !device || !device.online ? 0.5 : 1, display: "flex", alignItems: "center", gap: 6 } }, h3(Glyph, { name: "save", size: 14 }), "\u4FDD\u5B58\u6743\u9650")
-            )
-          ),
-          h3(
-            "div",
-            { style: { flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" } },
-            h3("div", { title: "Tether \u6587\u4EF6\u670D\u52A1\u64CD\u4F5C\uFF0C\u4E0D\u542B DSH Agent \u547D\u4EE4\uFF1B\u5199\u5165\u542B intent/result", style: { fontSize: 12.5, lineHeight: "20px", fontWeight: "var(--tether-body, 400)", color: C2.mute, margin: "12px 0 6px", flex: "0 0 auto" } }, "\u5BA1\u8BA1 \xB7 " + (auditCount || 0) + " / " + (auditRetained || 1e5)),
-            h3(
-              "div",
-              { style: { border: 0, borderRadius: 6, overflow: "hidden", background: C2.panel, flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" } },
-              h3("div", { className: "tether-audit-head" }, h3("span", null, "\u64CD\u4F5C"), h3("span", null, "\u8DEF\u5F84"), h3("span", null, "\u7ED3\u679C")),
-              h3(
-                "div",
-                { style: { flex: "1 1 auto", minHeight: 0, overflow: "auto" } },
-                audit.map((a, i) => h3(
-                  "div",
-                  { key: i, className: "tether-audit-row", style: { background: i % 2 ? C2.bg : "transparent", color: a.result === "denied" ? C2.red : C2.sub } },
-                  h3("span", null, a.op),
-                  h3("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: a.path }, a.path),
-                  h3("span", null, a.phase === "intent" ? a.result === "denied" ? "denied" : "intent" : a.result)
-                )),
-                !audit.length ? h3("div", { style: { padding: 10, fontSize: 11, color: C2.mute } }, auditLoading ? "\u6B63\u5728\u8BFB\u53D6\u5BA1\u8BA1\u2026" : "\u6682\u65E0\u5BA1\u8BA1") : null
-              )
-            ),
-            audit.length < auditCount ? h3(
-              "div",
-              { style: { textAlign: "center", paddingTop: 8, flex: "0 0 auto" } },
-              h3("button", { onClick: loadMoreAudit, disabled: auditLoading, className: "tether-hover", style: { border: 0, borderRadius: 6, padding: "5px 12px", background: C2.soft, color: C2.ink, fontSize: 12, cursor: auditLoading ? "default" : "pointer", opacity: auditLoading ? 0.6 : 1 } }, auditLoading ? "\u52A0\u8F7D\u4E2D\u2026" : "\u52A0\u8F7D\u66F4\u591A")
-            ) : null
-          )
-        )
-      ) : null,
+      showSettings ? h3(FloatingWindow, {
+        title: "\u6587\u4EF6\u6743\u9650",
+        subtitle: device ? device.name : "",
+        onClose: () => setShowSettings(false),
+        width: "min(" + permissionsWidth + "px, calc(100% - 32px))",
+        height: "min(580px, calc(100% - 32px))",
+        ariaLabel: "\u6587\u4EF6\u6743\u9650"
+      }, renderDevicePermissionsBody()) : null,
       ask ? h3(
         "div",
         { style: { position: "absolute", inset: 0, background: "rgba(16,24,40,0.35)", display: "grid", placeItems: "center", zIndex: 30 } },
@@ -194938,6 +195436,11 @@ function createElectronHost({ apiBase = "" } = {}) {
       state: () => window.tetherApp.windowControl("state"),
       onState: (callback) => window.tetherApp.onWindowState(callback)
     },
+    panelWindows: typeof window.tetherApp.openPanelWindow === "function" ? {
+      open: (options) => window.tetherApp.openPanelWindow(options),
+      close: (kind) => window.tetherApp.closePanelWindow(kind),
+      onUpdate: (callback) => window.tetherApp.onPanelWindowUpdate(callback)
+    } : void 0,
     openInstalledApps: typeof window.tetherApp.openInstalledApps === "function" ? () => window.tetherApp.openInstalledApps() : void 0
   };
 }
@@ -195453,6 +195956,7 @@ watchHostTheme();
 
 // web/main.js
 if (typeof window !== "undefined") window.TetherTerminalRuntime = { Terminal: Dl, FitAddon: o };
+globalThis.__tetherCreatePortal = import_react_dom.createPortal;
 function fail(error) {
   const box = document.getElementById("root");
   if (!box) return;

@@ -1,4 +1,5 @@
 import React from 'react'
+import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -10,6 +11,7 @@ import { createAppErrorBoundary } from './app-error-boundary.js'
 import * as EditorRuntime from '../src/monaco-runtime.js'
 
 if (typeof window !== 'undefined') window.TetherTerminalRuntime = { Terminal, FitAddon }
+globalThis.__tetherCreatePortal = createPortal
 
 function fail(error) {
   const box = document.getElementById('root')

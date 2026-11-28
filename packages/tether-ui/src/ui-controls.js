@@ -47,6 +47,7 @@ export function createUiControls(React) {
     const [open, setOpen] = React.useState(false)
     const [query, setQuery] = React.useState('')
     const [activeIndex, setActiveIndex] = React.useState(-1)
+    const [placement, setPlacement] = React.useState(null)
     const rootRef = React.useRef(null)
     const listRef = React.useRef(null)
 
@@ -64,23 +65,54 @@ export function createUiControls(React) {
       return normalized.filter((item) => item.label.toLowerCase().includes(term) || item.value.toLowerCase().includes(term))
     }, [normalized, query, useSearch])
 
+    const updatePlacement = React.useCallback(() => {
+      if (!rootRef.current || typeof window === 'undefined') return
+      const rect = rootRef.current.getBoundingClientRect()
+      const vw = window.innerWidth || 1200
+      const vh = window.innerHeight || 800
+      const spaceBelow = Math.max(0, vh - rect.bottom - 10)
+      const spaceAbove = Math.max(0, rect.top - 10)
+      const estHeight = Math.min(260, Math.max(60, filtered.length * 32 + (useSearch ? 38 : 8)))
+      const flipUp = spaceBelow < Math.min(180, estHeight) && spaceAbove > spaceBelow
+      const maxHeight = Math.max(110, Math.min(260, flipUp ? spaceAbove : spaceBelow))
+      const width = Math.min(360, Math.max(rect.width, menuMinWidth))
+      const left = Math.max(8, Math.min(rect.left, vw - width - 8))
+      setPlacement({
+        left,
+        width,
+        maxHeight,
+        ...(flipUp ? { bottom: Math.max(8, vh - rect.top + 4) } : { top: Math.max(8, rect.bottom + 4) })
+      })
+    }, [filtered.length, useSearch, menuMinWidth])
+
     React.useEffect(() => {
-      if (!open) { setQuery(''); return undefined }
+      if (!open) { setQuery(''); setPlacement(null); return undefined }
       const selectedIdx = filtered.findIndex((item) => item.value === String(value ?? '') && !item.disabled)
       setActiveIndex(selectedIdx >= 0 ? selectedIdx : filtered.findIndex((item) => !item.disabled))
+      updatePlacement()
       const onPointerDown = (event) => {
-        if (rootRef.current && !rootRef.current.contains(event.target)) setOpen(false)
+        if (rootRef.current && rootRef.current.contains(event.target)) return
+        if (listRef.current && listRef.current.contains(event.target)) return
+        setOpen(false)
       }
       const onKeyDown = (event) => {
         if (event.key === 'Escape') { setOpen(false); event.stopPropagation() }
       }
+      const onBlur = () => setOpen(false)
+      const onReposition = () => updatePlacement()
       document.addEventListener('pointerdown', onPointerDown)
       document.addEventListener('keydown', onKeyDown, true)
+      window.addEventListener('blur', onBlur)
+      window.addEventListener('resize', onReposition)
+      window.addEventListener('scroll', onReposition, true)
       return () => {
         document.removeEventListener('pointerdown', onPointerDown)
         document.removeEventListener('keydown', onKeyDown, true)
+        window.removeEventListener('blur', onBlur)
+        window.removeEventListener('resize', onReposition)
+        window.removeEventListener('scroll', onReposition, true)
       }
-    }, [open])
+    }, [open, updatePlacement])
 
     const selectValue = (nextValue) => {
       setOpen(false)
@@ -160,81 +192,104 @@ export function createUiControls(React) {
           current ? current.label : placeholder),
         chevronSvg(open)
       ),
-      open ? h('div', {
-        ref: listRef,
-        role: 'listbox',
-        className: 'tether-glass tether-scroll',
-        style: {
-          position: 'absolute',
-          top: 'calc(100% + 4px)',
-          left: 0,
-          minWidth: 'max(100%, ' + menuMinWidth + 'px)',
-          maxWidth: 340,
-          maxHeight: 240,
-          overflowY: 'auto',
-          zIndex: 120,
-          padding: 4,
-          borderRadius: 'var(--tether-radius-md, 10px)',
-          boxShadow: 'var(--tether-glass-shadow, 0 12px 32px rgba(16, 24, 40, 0.18), 0 2px 6px rgba(16, 24, 40, 0.08))',
-          display: 'grid',
-          gap: 2
-        }
-      },
-        useSearch ? h('input', {
-          type: 'text',
-          value: query,
-          autoFocus: true,
-          placeholder: '筛选…',
-          onChange: (event) => { setQuery(event.target.value); setActiveIndex(0) },
+      open ? (() => {
+        const portalFn = typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
+          && typeof document !== 'undefined' && document.body
+          ? globalThis.__tetherCreatePortal
+          : null
+        const backdropEl = h('div', {
+          onPointerDown: (event) => { event.preventDefault(); event.stopPropagation(); setOpen(false) },
+          style: { position: 'fixed', inset: 0, zIndex: 9998, background: 'transparent' }
+        })
+        const menuEl = h('div', {
+          ref: listRef,
+          role: 'listbox',
+          className: 'tether-glass tether-scroll',
           style: {
-            height: 28,
-            marginBottom: 2,
-            padding: '0 8px',
-            boxSizing: 'border-box',
-            border: '1px solid ' + border,
-            borderRadius: 'var(--tether-radius-sm, 6px)',
-            background: 'var(--dsw-alias-bg-base, #ffffff)',
-            color: ink,
-            fontSize: 12,
-            outline: 'none'
+            position: placement ? 'fixed' : 'absolute',
+            ...(placement
+              ? {
+                left: placement.left,
+                minWidth: placement.width,
+                maxWidth: 360,
+                maxHeight: placement.maxHeight,
+                ...(placement.top !== undefined ? { top: placement.top } : {}),
+                ...(placement.bottom !== undefined ? { bottom: placement.bottom } : {})
+              }
+              : {
+                top: 'calc(100% + 4px)',
+                left: 0,
+                minWidth: 'max(100%, ' + menuMinWidth + 'px)',
+                maxWidth: 360,
+                maxHeight: 240
+              }),
+            overflowY: 'auto',
+            zIndex: 9999,
+            padding: 4,
+            borderRadius: 'var(--tether-radius-md, 10px)',
+            boxShadow: 'var(--tether-glass-shadow, 0 12px 32px rgba(16, 24, 40, 0.18), 0 2px 6px rgba(16, 24, 40, 0.08))',
+            display: 'grid',
+            gap: 2
           }
-        }) : null,
-        filtered.length ? filtered.map((item, idx) => {
-          const isSelected = item.value === String(value ?? '')
-          const isActive = idx === activeIndex
-          return h('button', {
-            key: item.value,
-            type: 'button',
-            role: 'option',
-            'aria-selected': isSelected,
-            disabled: item.disabled,
-            onMouseEnter: () => setActiveIndex(idx),
-            onClick: () => { if (!item.disabled) selectValue(item.value) },
+        },
+          useSearch ? h('input', {
+            type: 'text',
+            value: query,
+            autoFocus: true,
+            placeholder: '筛选…',
+            onChange: (event) => { setQuery(event.target.value); setActiveIndex(0) },
             style: {
-              width: '100%',
-              minHeight: 30,
-              padding: '4px 8px',
-              border: 0,
+              height: 28,
+              marginBottom: 2,
+              padding: '0 8px',
+              boxSizing: 'border-box',
+              border: '1px solid ' + border,
               borderRadius: 'var(--tether-radius-sm, 6px)',
-              background: isSelected
-                ? 'var(--dsw-alias-interactive-bg-active, rgba(38, 49, 72, 0.10))'
-                : (isActive ? 'var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06))' : 'transparent'),
-              color: item.disabled ? mute : ink,
+              background: 'var(--dsw-alias-bg-base, #ffffff)',
+              color: ink,
               fontSize: 12,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              textAlign: 'left',
-              cursor: item.disabled ? 'default' : 'pointer',
-              opacity: item.disabled ? 0.5 : 1
+              outline: 'none'
             }
-          },
-            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.label),
-            isSelected ? h('span', { style: { color: 'var(--dsw-alias-state-business-primary, #1570ef)', display: 'inline-flex', flex: '0 0 auto' } }, checkSvg()) : null
-          )
-        }) : h('div', { style: { padding: '8px 10px', color: mute, fontSize: 12, textAlign: 'center' } }, '无匹配项')
-      ) : null
+          }) : null,
+          filtered.length ? filtered.map((item, idx) => {
+            const isSelected = item.value === String(value ?? '')
+            const isActive = idx === activeIndex
+            return h('button', {
+              key: item.value,
+              type: 'button',
+              role: 'option',
+              'aria-selected': isSelected,
+              disabled: item.disabled,
+              onMouseEnter: () => setActiveIndex(idx),
+              onClick: () => { if (!item.disabled) selectValue(item.value) },
+              style: {
+                width: '100%',
+                minHeight: 30,
+                padding: '4px 8px',
+                border: 0,
+                borderRadius: 'var(--tether-radius-sm, 6px)',
+                background: isSelected
+                  ? 'var(--dsw-alias-interactive-bg-active, rgba(38, 49, 72, 0.10))'
+                  : (isActive ? 'var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06))' : 'transparent'),
+                color: item.disabled ? mute : ink,
+                fontSize: 12,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                textAlign: 'left',
+                cursor: item.disabled ? 'default' : 'pointer',
+                opacity: item.disabled ? 0.5 : 1
+              }
+            },
+              h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.label),
+              isSelected ? h('span', { style: { color: 'var(--dsw-alias-state-business-primary, #1570ef)', display: 'inline-flex', flex: '0 0 auto' } }, checkSvg()) : null
+            )
+          }) : h('div', { style: { padding: '8px 10px', color: mute, fontSize: 12, textAlign: 'center' } }, '无匹配项')
+        )
+        const layer = h(React.Fragment, null, backdropEl, menuEl)
+        return portalFn ? portalFn(layer, document.body) : layer
+      })() : null
     )
   }
 

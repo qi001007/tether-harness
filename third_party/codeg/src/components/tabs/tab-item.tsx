@@ -244,6 +244,8 @@ export const TabItem = memo(function TabItem({
       dragControls={dragControls}
       dragListener={!isCoarsePointer}
       whileDrag={whileDrag}
+      layout="position"
+      transition={{ layout: { duration: 0.14, ease: [0.22, 1, 0.36, 1] } }}
       {...restGestureHandlers}
       onDragStart={handleDragStart}
       onDrag={onTabDrag ? handleDragMove : undefined}

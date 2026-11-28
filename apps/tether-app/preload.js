@@ -38,6 +38,13 @@ contextBridge.exposeInMainWorld('tetherApp', {
   openDataDir: () => ipcRenderer.invoke('tether:open-data'),
   openExternal: (url) => ipcRenderer.invoke('tether:open-external', url),
   openInstalledApps: () => ipcRenderer.invoke('tether:open-installed-apps'),
+  openPanelWindow: (options) => ipcRenderer.invoke('tether:panel-window-open', options),
+  closePanelWindow: (kind) => ipcRenderer.invoke('tether:panel-window-close', kind),
+  onPanelWindowUpdate: (callback) => {
+    const listener = (_event, value) => callback(value)
+    ipcRenderer.on('tether:panel-window-update', listener)
+    return () => ipcRenderer.off('tether:panel-window-update', listener)
+  },
   windowControl: (action) => ipcRenderer.invoke('tether:window-control', action),
   onWindowState: (callback) => {
     const listener = (_event, value) => callback(value)

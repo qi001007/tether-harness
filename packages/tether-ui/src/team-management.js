@@ -198,7 +198,14 @@ export function createTeamManagementPage(React) {
           style: { flex: '1 1 auto' },
           onChange: (next) => { setTeamId(next); setError(''); setIssuedToken(''); void refresh(next) }
         }),
-        h('button', { type: 'button', disabled: busy, onClick: () => { void refresh(teamId) }, style: style.button }, busy ? '读取中…' : '刷新')),
+        h('button', {
+          type: 'button', disabled: busy, onClick: () => { void refresh(teamId) },
+          title: '刷新', 'aria-label': '刷新', className: 'tether-hover',
+          style: { width: 30, height: 30, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'var(--dsw-alias-interactive-bg-hover, #f2f4f7)', color: 'var(--dsw-alias-label-secondary, #344054)', cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1 }
+        }, h('span', { className: busy ? 'tether-spin' : '', style: { display: 'grid', placeItems: 'center' } },
+          h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+            h('path', { d: 'M13.2 7.4A5.2 5.2 0 1 0 11.7 12' }),
+            h('path', { d: 'M13.4 3.4v3.9H9.5' }))))),
       error ? h('div', { role: 'alert', style: { padding: '8px 10px', borderRadius: 6, background: 'rgba(180,35,24,.10)', color: 'var(--dsw-alias-state-error-primary, #b42318)', fontSize: 11.5, overflowWrap: 'anywhere' } }, error) : null,
       h('div', { style: style.card },
         sectionTitle('创建团队'),
@@ -206,16 +213,16 @@ export function createTeamManagementPage(React) {
           h('input', { type: 'text', maxLength: 80, value: teamName, onChange: (event) => setTeamName(event.target.value), placeholder: '团队名称', disabled: busy, style: { ...style.field, flex: '1 1 auto' } }),
           h('button', { type: 'submit', disabled: busy || !teamName.trim(), style: style.primary }, '创建'))),
       h('div', { style: style.card },
-        sectionTitle('接受邀请', '粘贴团队所有者或管理员提供的一次性邀请令牌。'),
+        sectionTitle('加入团队'),
         h('form', { onSubmit: acceptInvite, style: { display: 'flex', gap: 8 } },
           h('input', { type: 'text', value: inviteToken, onChange: (event) => setInviteToken(event.target.value), placeholder: '邀请令牌', disabled: busy, style: { ...style.field, flex: '1 1 auto' } }),
-          h('button', { type: 'submit', disabled: busy || !inviteToken.trim(), style: style.button }, '接受'))),
+          h('button', { type: 'submit', disabled: busy || !inviteToken.trim(), style: style.button }, '加入'))),
       selectedTeam ? h(React.Fragment, null,
         h('div', { style: style.card },
           sectionTitle('成员', selectedTeam.name + ' · ' + roleName(selectedTeam.role)),
           memberRows.length ? memberRows : h('div', { style: style.muted }, '暂无成员')),
         manager ? h('div', { style: style.card },
-          sectionTitle('邀请成员', '邀请令牌有效期 7 天。系统返回令牌，请通过可信渠道交给被邀请者。'),
+          sectionTitle('邀请成员', '7 天有效'),
           h('form', { onSubmit: issueInvite, style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 } },
             h('input', { type: 'email', value: inviteEmail, onChange: (event) => setInviteEmail(event.target.value), placeholder: '邮箱（可选）', disabled: busy, style: { ...style.field, flex: '1 1 180px' } }),
             h(SegmentedControl, {
@@ -229,17 +236,17 @@ export function createTeamManagementPage(React) {
             }),
             h('button', { type: 'submit', disabled: busy, style: style.button }, '生成邀请')),
           issuedToken ? h('div', { style: { display: 'grid', gap: 6, marginTop: 10 } },
-            h('span', { style: style.muted }, '此令牌只显示在本次创建结果中。'),
+            h('span', { style: style.muted }, '仅本次显示'),
             h('div', { style: { display: 'flex', gap: 6 } },
               h('input', { readOnly: true, value: issuedToken, style: { ...style.field, flex: '1 1 auto' } }),
               h('button', { type: 'button', onClick: copyToken, style: style.button }, '复制'))) : null) : null,
         h('div', { style: { ...style.card, display: 'grid', gap: 10 } },
-          sectionTitle('设备共享', '只列出你拥有的设备。文件权限必须限定目标设备上的绝对目录。'),
+          sectionTitle('设备共享'),
           h('form', { onSubmit: saveShare, style: { display: 'grid', gap: 10 } },
             h(StyledSelect, {
               value: deviceId,
               ariaLabel: '选择共享设备',
-              placeholder: ownDevices.length ? '选择自己的设备' : '当前账号没有可分享设备',
+              placeholder: ownDevices.length ? '选择自己的设备' : '暂无自有设备',
               disabled: busy || !ownDevices.length,
               options: ownDevices.map((device) => ({
                 value: device.device_id,
@@ -257,15 +264,15 @@ export function createTeamManagementPage(React) {
                 onChange: () => togglePermission(permission)
               }))),
             permissions.some((item) => item === 'files.read' || item === 'files.write') ? h('label', { style: { display: 'grid', gap: 5, color: 'var(--dsw-alias-label-secondary, #475467)', fontSize: 11.5 } },
-              '文件允许目录（每行一个绝对路径）',
+              '允许目录（每行一个绝对路径）',
               h('textarea', { rows: 3, value: allowedRoots, onChange: (event) => setAllowedRoots(event.target.value), disabled: busy,
-                placeholder: '例如：D:/Shared', style: { boxSizing: 'border-box', width: '100%', resize: 'vertical', border: '1px solid var(--dsw-alias-border-l2, #e4e7ec)', borderRadius: 6, padding: 8, background: 'var(--dsw-alias-bg-base, #fff)', color: 'var(--dsw-alias-label-primary, #344054)', fontSize: 11.5 } })) : null,
-            h('button', { type: 'submit', disabled: busy || !teamId || !deviceId || !permissions.length, style: style.primary }, selectedShare ? '保存共享权限' : '共享设备'))),
+                placeholder: 'D:/Shared', style: { boxSizing: 'border-box', width: '100%', resize: 'vertical', border: '1px solid var(--dsw-alias-border-l2, #e4e7ec)', borderRadius: 6, padding: 8, background: 'var(--dsw-alias-bg-base, #fff)', color: 'var(--dsw-alias-label-primary, #344054)', fontSize: 11.5 } })) : null,
+            h('button', { type: 'submit', disabled: busy || !teamId || !deviceId || !permissions.length, style: style.primary }, selectedShare ? '保存共享' : '共享设备'))),
         h('div', { style: style.card },
           sectionTitle('已共享设备'),
-          shareRows.length ? h('div', { style: { display: 'grid', gap: 8 } }, shareRows) : h('div', { style: style.muted }, '此团队还没有设备共享'))
+          shareRows.length ? h('div', { style: { display: 'grid', gap: 8 } }, shareRows) : h('div', { style: style.muted }, '暂无'))
       ) : null,
-      !teams.length ? h('div', { style: style.muted }, '创建团队后可邀请成员，并共享你拥有的设备。') : null
+      !teams.length ? h('div', { style: style.muted }, '暂无团队') : null
     )
   }
 

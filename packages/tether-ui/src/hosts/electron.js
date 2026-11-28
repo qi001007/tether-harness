@@ -73,6 +73,11 @@ export function createElectronHost({ apiBase = '' } = {}) {
       state: () => window.tetherApp.windowControl('state'),
       onState: (callback) => window.tetherApp.onWindowState(callback)
     },
+    panelWindows: typeof window.tetherApp.openPanelWindow === 'function' ? {
+      open: (options) => window.tetherApp.openPanelWindow(options),
+      close: (kind) => window.tetherApp.closePanelWindow(kind),
+      onUpdate: (callback) => window.tetherApp.onPanelWindowUpdate(callback)
+    } : undefined,
     openInstalledApps: typeof window.tetherApp.openInstalledApps === 'function'
       ? () => window.tetherApp.openInstalledApps()
       : undefined

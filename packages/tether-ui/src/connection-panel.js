@@ -276,9 +276,15 @@ export function createConnectionPanel(React) {
   function ConnectionTrigger({ onClick, status = 'unknown' }) {
     const color = status === 'online' ? 'var(--dsw-alias-state-success-primary, #16a34a)'
       : status === 'offline' ? 'var(--dsw-alias-state-error-primary, #b42318)'
-        : status === 'checking' ? 'var(--dsw-alias-state-warn-primary, #b54708)' : mute
+        : status === 'checking' ? sub : mute
+    const icon = status === 'checking'
+      ? h('span', { className: 'tether-spin', style: { display: 'inline-flex', width: 12, height: 12, color: sub } },
+        h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          h('path', { d: 'M13.2 7.4A5.2 5.2 0 1 0 11.7 12' }),
+          h('path', { d: 'M13.4 3.4v3.9H9.5' })))
+      : h('span', { style: { width: 7, height: 7, borderRadius: 4, background: color, flex: '0 0 auto' } })
     return h('button', { onClick, title: '连接', className: 'tether-press tether-hover', style: { height: 26, padding: '0 10px', borderRadius: 999, border: 0, background: bg, color: sub, display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', flex: '0 0 auto', boxShadow: '0 1px 2px rgba(16,24,40,0.06)' } },
-      h('span', { style: { width: 7, height: 7, borderRadius: 4, background: color, flex: '0 0 auto' } }), '连接')
+      icon, '连接')
   }
   return { Panel: ConnectionPanel, Trigger: ConnectionTrigger, LoginScreen }
 }
