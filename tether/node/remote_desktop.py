@@ -575,10 +575,11 @@ class MeshCentralDesktop:
                        if not key.startswith("MESHCENTRAL_") and key not in {"NODE_OPTIONS", "NODE_PATH"}}
         environment["MESHCENTRAL_DATAPATH"] = str(self.root)
         environment.update({"MESHCENTRAL_" + key: value for key, value in values.items()})
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         result = subprocess.run([str(self.node), str(self.entry), "--datapath", str(self.root)], cwd=str(self.meshcentral),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, env=environment,
-                                timeout=45, check=False, shell=False)
+                                timeout=45, check=False, shell=False, creationflags=creation_flags)
         output = result.stdout.decode("utf-8", "replace")
         if result.returncode or not any(marker in output for marker in ("Done.", "User already exists.")):
             raise RemoteDesktopError("meshcentral_account_setup_failed", "MeshCentral 本地控制账户初始化失败。")
@@ -598,10 +599,12 @@ class MeshCentralDesktop:
                             "NODE_EXTRA_CA_CERTS": str(self.root / "root-cert-public.crt")})
         wrapper = ("const log=console.log;console.log=(...a)=>log(...(a.length===1&&Array.isArray(a[0])"
                    "?[JSON.stringify(a[0])]:a));require(process.argv[1]);")
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         result = subprocess.run([str(self.node), "-e", wrapper, str(self.meshctrl), *args],
                                 cwd=str(cwd), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                env=environment, timeout=20, check=False, shell=False)
+                                env=environment, timeout=20, check=False, shell=False,
+                                creationflags=creation_flags)
         output = result.stdout.decode("utf-8", "replace")
         if result.returncode and not (args[0].lower() == "agentdownload" and "Downloaded " in output):
             raise RemoteDesktopError("meshcentral_control_failed", "MeshCentral 原生授权操作失败。")

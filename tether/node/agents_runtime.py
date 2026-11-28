@@ -19,6 +19,9 @@ from typing import Any
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
+from .delegation_wakeup import DelegationWakeupWatcher
+from .magpie_gateway import magpie_status
+
 NO_WINDOW = 0x08000000
 BASE_PORT = 4200
 PORT_SPAN = 100
@@ -59,6 +62,33 @@ class AgentsRuntime:
         self.install_thread: threading.Thread | None = None
         self.installing = False
         self.install_error = ""
+        self._wakeup_watcher: DelegationWakeupWatcher | None = None
+
+    def _ensure_wakeup_watcher(self) -> None:
+        flag = (os.environ.get("TETHER_DELEGATION_AUTO_WAKEUP") or "1").strip().lower()
+        if flag in {"0", "false", "off", "no"}:
+            return
+        if not (getattr(self, "port", 0) and getattr(self, "token", "")):
+            return
+        watcher = getattr(self, "_wakeup_watcher", None)
+        if watcher is None:
+            def _post_loopback(cmd: str, args: dict[str, Any], timeout: float) -> Any:
+                port = getattr(self, "port", 0)
+                token = getattr(self, "token", "")
+                if not port or not token:
+                    return None
+                return self._api_post(cmd, args, port, token, timeout)
+
+            def _is_active() -> bool:
+                return bool(
+                    self._is_running()
+                    and getattr(self, "port", 0)
+                    and getattr(self, "token", "")
+                )
+
+            watcher = DelegationWakeupWatcher(_post_loopback, _is_active)
+            self._wakeup_watcher = watcher
+        watcher.start()
 
     def _binary(self) -> str:
         system = platform.system().lower()
@@ -600,13 +630,20 @@ class AgentsRuntime:
                 self.port = 0
                 self.token = ""
                 self._clear_state()
+            elif running:
+                self._ensure_wakeup_watcher()
+            try:
+                magpie_info = magpie_status()
+            except Exception:
+                magpie_info = None
             return {"engine": "agents", "available": bool(self._binary()) and bool(self._web_dir()),
                     "installed": bool(self._binary()) and bool(self._web_dir()),
                     "installing": getattr(self, "installing", False),
                     "install_error": getattr(self, "install_error", ""),
                     "running": running, "port": self.port if running else 0,
                     "token": self.token if running else "",
-                    "url": "http://127.0.0.1:%d/" % self.port if running else ""}
+                    "url": "http://127.0.0.1:%d/" % self.port if running else "",
+                    **({"magpie": magpie_info} if magpie_info is not None else {})}
 
     def _api_post(self, command: str, args: dict[str, Any], port: int, token: str,
                   timeout: float) -> Any:
@@ -864,6 +901,7 @@ class AgentsRuntime:
                     raise ValueError("Agents runtime is running but failed authenticated readiness")
                 if agent:
                     self._seed_workspace(agent)
+                self._ensure_wakeup_watcher()
                 return self.status()
             is_new_state = (_is_new_state if _is_new_state is not None else
                             not self.data_dir.exists() or not any(self.data_dir.iterdir()))
@@ -932,12 +970,19 @@ class AgentsRuntime:
                 raise ValueError("Agents runtime did not start")
             self._register(port)
             self._bootstrap_new_runtime_delegation(is_new_state)
+            self._ensure_wakeup_watcher()
             self._write_state()
             self._seed_workspace(agent or "codex")
             return self.status()
 
     def stop(self) -> dict[str, Any]:
         with self.lock:
+            watcher = getattr(self, "_wakeup_watcher", None)
+            if watcher is not None:
+                try:
+                    watcher.stop(timeout=1.0)
+                except Exception:
+                    pass
             self._adopt()
             if self.process is not None:
                 try:

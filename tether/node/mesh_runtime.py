@@ -75,9 +75,11 @@ def secure_private_directory(path: str | Path) -> Path:
     if os.name != "nt":
         target.chmod(0o700)
         return target
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     identity = subprocess.run(["whoami.exe", "/user", "/fo", "csv", "/nh"],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=5, check=False, shell=False)
+                              stderr=subprocess.DEVNULL, timeout=5, check=False, shell=False,
+                              creationflags=creation_flags)
     match = re.search(rb"S-1-(?:\d+-)+\d+", identity.stdout)
     if identity.returncode or not match:
         raise MeshRuntimeError("private_directory_acl_failed", "私有数据目录 ACL 无法确认。")
@@ -85,7 +87,8 @@ def secure_private_directory(path: str | Path) -> Path:
     acl = subprocess.run(["icacls.exe", str(target), "/inheritance:r", "/grant:r",
                           f"*{user_sid}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, timeout=10, check=False, shell=False)
+                         stderr=subprocess.DEVNULL, timeout=10, check=False, shell=False,
+                         creationflags=creation_flags)
     if acl.returncode:
         raise MeshRuntimeError("private_directory_acl_failed", "私有数据目录 ACL 无法确认。")
     return target
@@ -408,10 +411,11 @@ class EasyTierRuntime:
             result["error"] = "cluster_cli_missing"
             return result
         argv = [str(self.cli), "-p", f"127.0.0.1:{record['rpc_port']}", "-o", "json", "peer", "list"]
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         try:
             completed = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.DEVNULL, timeout=PEER_QUERY_TIMEOUT,
-                                       check=False, shell=False)
+                                       check=False, shell=False, creationflags=creation_flags)
         except (OSError, subprocess.SubprocessError):
             result["error"] = "peer_query_failed"
             return result
@@ -830,11 +834,12 @@ class EasyTierRuntime:
     def _check_config(self, config_path: Path, network_name: str, credential: str) -> None:
         environment = {key: value for key, value in os.environ.items() if not key.startswith("ET_")}
         environment["ET_CREDENTIAL"] = credential
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         result = subprocess.run([str(self.core), "--check-config", "--config-file", str(config_path),
                                  "--network-name", network_name],
                                 cwd=str(config_path.parent), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, env=environment,
-                                check=False, shell=False)
+                                check=False, shell=False, creationflags=creation_flags)
         if result.returncode:
             raise MeshRuntimeError("EasyTier rejected the network configuration")
 

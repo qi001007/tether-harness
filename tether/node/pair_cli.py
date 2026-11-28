@@ -216,9 +216,10 @@ def _systemctl(*args: str) -> bool:
     if not executable:
         return False
     try:
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         result = subprocess.run([executable, *args], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=30, check=False)
+                                timeout=30, check=False, creationflags=creation_flags)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0

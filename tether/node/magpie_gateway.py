@@ -1,0 +1,94 @@
+"""Non-invasive probe helper for an optional local `yetone/magpie` gateway."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import threading
+import time
+from typing import Any
+from urllib.error import HTTPError
+from urllib.parse import urlparse
+from urllib.request import ProxyHandler, Request, build_opener
+
+
+DEFAULT_MAGPIE_URL = "http://127.0.0.1:3425"
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_CACHE_TTL_SECONDS = 15.0
+
+_cache_lock = threading.Lock()
+_cached_probe: tuple[float, str, dict[str, Any]] | None = None
+
+
+def resolve_magpie_url() -> tuple[str, str, int]:
+    """Validate optional `TETHER_MAGPIE_URL` strictly to local loopback HTTP."""
+    raw = (os.environ.get("TETHER_MAGPIE_URL") or DEFAULT_MAGPIE_URL).strip()
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "http" or host not in _LOOPBACK_HOSTS:
+        parsed = urlparse(DEFAULT_MAGPIE_URL)
+        host = "127.0.0.1"
+    port = parsed.port or 3425
+    netloc_host = f"[{host}]" if ":" in host else host
+    base_url = f"http://{netloc_host}:{port}"
+    return base_url, host, port
+
+
+def magpie_status(*, timeout: float = 0.4, use_cache: bool = True) -> dict[str, Any]:
+    """Probe whether an optional local Magpie gateway is installed and reachable."""
+    global _cached_probe
+    base_url, host, port = resolve_magpie_url()
+    now = time.monotonic()
+    if use_cache:
+        with _cache_lock:
+            if (
+                _cached_probe is not None
+                and _cached_probe[1] == base_url
+                and now - _cached_probe[0] < _CACHE_TTL_SECONDS
+            ):
+                return dict(_cached_probe[2])
+
+    installed = bool(shutil.which("magpie"))
+    running = False
+    models: list[str] = []
+
+    req = Request(
+        f"{base_url}/v1/models",
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+    opener = build_opener(ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            running = True
+            raw_body = resp.read(256 * 1024)
+            payload = json.loads(raw_body.decode("utf-8", "replace"))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(data, list):
+                for item in data[:32]:
+                    if isinstance(item, dict) and isinstance(item.get("id"), str):
+                        models.append(item["id"])
+    except HTTPError:
+        # 401/404 still confirms a local HTTP server is bound on this port.
+        running = True
+    except Exception:
+        try:
+            with socket.create_connection((host, port), timeout=min(0.2, timeout)):
+                running = True
+        except OSError:
+            running = False
+
+    result = {
+        "installed": installed,
+        "running": running,
+        "url": base_url,
+        "openai_base_url": f"{base_url}/v1",
+        "anthropic_base_url": base_url,
+        "models": models,
+    }
+    if use_cache:
+        with _cache_lock:
+            _cached_probe = (now, base_url, dict(result))
+    return result

@@ -29,6 +29,7 @@ import {
   Plus,
   RotateCw,
   Save,
+  Server,
   SlidersHorizontal,
   Tag,
   Terminal,
@@ -61,7 +62,11 @@ import {
 } from "@/contexts/workbench-route-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { isOpenCodeV1Release } from "@/lib/agent-version"
-import { acpUpdateAgentPreferences, listModelProviders } from "@/lib/api"
+import {
+  acpUpdateAgentPreferences,
+  createModelProvider,
+  listModelProviders,
+} from "@/lib/api"
 import type {
   AcpAgentInfo,
   AgentType,
@@ -107,10 +112,20 @@ const SIDEBAR_DEFAULT_WIDTH = 224
 const SIDEBAR_MIN_WIDTH = 180
 const SIDEBAR_MAX_WIDTH = 340
 
+type MagpieHostInfo = {
+  installed?: boolean
+  running?: boolean
+  url?: string
+  openai_base_url?: string
+  anthropic_base_url?: string
+  models?: string[]
+}
+
 declare global {
   interface Window {
     __tetherHostCapabilities?: {
       herdrAvailable?: boolean
+      magpie?: MagpieHostInfo
     }
   }
 }
@@ -123,6 +138,12 @@ function readHostHerdrAvailable(): boolean | null {
   if (typeof window === "undefined") return null
   const val = window.__tetherHostCapabilities?.herdrAvailable
   return typeof val === "boolean" ? val : null
+}
+
+function readHostMagpieInfo(): MagpieHostInfo | null {
+  if (typeof window === "undefined") return null
+  const val = window.__tetherHostCapabilities?.magpie
+  return val && typeof val === "object" ? val : null
 }
 
 function readPersistedSidebarWidth(): number {
@@ -381,6 +402,10 @@ export function TetherAgentHome({
   const [herdrAvailable, setHerdrAvailable] = useState<boolean | null>(
     readHostHerdrAvailable
   )
+  const [magpieInfo, setMagpieInfo] = useState<MagpieHostInfo | null>(
+    readHostMagpieInfo
+  )
+  const [connectingMagpie, setConnectingMagpie] = useState(false)
   const [sidebarWidth, setSidebarWidth] = useState<number>(
     readPersistedSidebarWidth
   )
@@ -419,6 +444,13 @@ export function TetherAgentHome({
             herdrAvailable: data.herdrAvailable,
           }
           setHerdrAvailable(data.herdrAvailable)
+        }
+        if (data.magpie && typeof data.magpie === "object") {
+          window.__tetherHostCapabilities = {
+            ...window.__tetherHostCapabilities,
+            magpie: data.magpie,
+          }
+          setMagpieInfo(data.magpie)
         }
       }
     }
@@ -558,6 +590,87 @@ export function TetherAgentHome({
       rows.map((row, i) => (i === index ? { ...row, ...patch } : row))
     )
   }
+
+  const magpieRegistered = useMemo(() => {
+    if (!selected) return false
+    if (selected.agent_type === "deepseek_harness") {
+      return /127\.0\.0\.1:3425|localhost:3425/i.test(
+        selected.env?.OPENAI_BASE_URL || ""
+      )
+    }
+    return providers.some(
+      (p) =>
+        p.agent_type === selected.agent_type &&
+        /127\.0\.0\.1:3425|localhost:3425|magpie/i.test(p.api_url || p.name)
+    )
+  }, [providers, selected])
+
+  const showMagpieChip = Boolean(
+    selected &&
+      magpieInfo?.running &&
+      (selected.agent_type === "codex" ||
+        selected.agent_type === "gemini" ||
+        selected.agent_type === "deepseek_harness" ||
+        selected.agent_type === "open_code")
+  )
+
+  const handleConnectMagpie = useCallback(async () => {
+    if (!selected || !magpieInfo || connectingMagpie) return
+    const openAiBase = magpieInfo.openai_base_url || "http://127.0.0.1:3425/v1"
+    if (selected.agent_type === "codex" || selected.agent_type === "gemini") {
+      if (magpieRegistered) {
+        openConfigAt("providers")
+        return
+      }
+      setConnectingMagpie(true)
+      try {
+        await createModelProvider({
+          name: "Magpie (Local)",
+          apiUrl: openAiBase,
+          apiKey: "magpie-local",
+          agentType: selected.agent_type,
+          model: null,
+        })
+        loadProviders()
+        toast.success("已接入 Magpie 本地网关")
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error))
+      } finally {
+        setConnectingMagpie(false)
+      }
+      return
+    }
+    if (selected.agent_type === "deepseek_harness") {
+      if (magpieRegistered) {
+        openConfigAt("agent")
+        return
+      }
+      setConnectingMagpie(true)
+      try {
+        await acpUpdateAgentPreferences("deepseek_harness", {
+          enabled: selected.enabled,
+          env: { ...(selected.env || {}), OPENAI_BASE_URL: openAiBase },
+          config_json: selected.config_json ?? null,
+        })
+        await refresh()
+        toast.success("已为 DSH 写入 Magpie 本地地址")
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error))
+      } finally {
+        setConnectingMagpie(false)
+      }
+      return
+    }
+    openConfigAt("providers")
+  }, [
+    connectingMagpie,
+    loadProviders,
+    magpieInfo,
+    magpieRegistered,
+    openConfigAt,
+    refresh,
+    selected,
+  ])
 
   const connSource = selected
     ? describeConnectionSource(selected, providers)
@@ -726,6 +839,29 @@ export function TetherAgentHome({
                         {cli}
                       </span>
                     ) : null}
+                    {showMagpieChip && (
+                      <button
+                        type="button"
+                        disabled={connectingMagpie}
+                        onClick={() => void handleConnectMagpie()}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition-colors",
+                          magpieRegistered
+                            ? "bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-400"
+                            : "bg-muted/55 hover:bg-muted hover:text-foreground"
+                        )}
+                        title={
+                          magpieRegistered
+                            ? "Magpie 本地网关已接入，点击管理模型供应商"
+                            : "一键接入本地 Magpie 网关"
+                        }
+                      >
+                        <Server aria-hidden className="size-3 opacity-75" />
+                        <span>
+                          {magpieRegistered ? "Magpie 已接入" : "接入 Magpie"}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
 

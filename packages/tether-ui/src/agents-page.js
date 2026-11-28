@@ -74,6 +74,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   const [catalogError, setCatalogError] = React.useState('')
   const [installing, setInstalling] = React.useState('')
   const [herdrAvailable, setHerdrAvailable] = React.useState(true)
+  const [magpieStatus, setMagpieStatus] = React.useState(null)
   const [panes, setPanes] = React.useState([])
   const [activePane, setActivePane] = React.useState('')
   const [workspaceOpen, setWorkspaceOpen] = React.useState(false)
@@ -684,6 +685,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
       try {
         const result = await getAgentsRuntime(device, true)
         if (!result || !result.running || !result.url) throw new Error('设备网络或应用连接尚未就绪，请恢复后重试。')
+        if (result.magpie && typeof result.magpie === 'object') setMagpieStatus(result.magpie)
         const url = String(result.url)
         if (!alive) return
         setHomeError('')
@@ -711,6 +713,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
       try {
         const result = await getAgentsRuntime(device, false, true)
         if (result && result.running && result.url && alive) {
+          if (result.magpie && typeof result.magpie === 'object') setMagpieStatus(result.magpie)
           const nextUrl = String(result.url)
           setHomeError('')
           setPanes((current) => {
@@ -797,6 +800,9 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
       }
       if (!legacyCodeg) {
         try { runtime = await getAgentsRuntime(device, false, true) } catch (_) { runtime = null }
+      }
+      if (runtime && runtime.magpie && typeof runtime.magpie === 'object') {
+        setMagpieStatus(runtime.magpie)
       }
       const guestToken = codegRuntimeToken(runtime)
       setCodegGuestAuth(guestToken
@@ -1080,11 +1086,19 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
     serviceView && serviceView.serviceId, device, herdrAvailable])
 
   React.useEffect(() => {
+    const capPatch = {
+      herdrAvailable: !!herdrAvailable,
+      ...(magpieStatus ? { magpie: magpieStatus } : {}),
+    }
+    const postPayload = {
+      type: 'tether:host-capabilities',
+      herdrAvailable: !!herdrAvailable,
+      ...(magpieStatus ? { magpie: magpieStatus } : {}),
+    }
     const capabilitiesScript =
-      'window.__tetherHostCapabilities=Object.assign({},window.__tetherHostCapabilities,{herdrAvailable:'
-      + JSON.stringify(!!herdrAvailable)
-      + '});window.postMessage({type:"tether:host-capabilities",herdrAvailable:'
-      + JSON.stringify(!!herdrAvailable) + '},"*")'
+      'window.__tetherHostCapabilities=Object.assign({},window.__tetherHostCapabilities,'
+      + JSON.stringify(capPatch)
+      + ');window.postMessage(' + JSON.stringify(postPayload) + ',"*")'
     const guest = serviceWebviewRef.current
     if (serviceView && serviceView.serviceId === 'codeg' && serviceView.targetId === device
         && guest && typeof guest.executeJavaScript === 'function') {
@@ -1106,11 +1120,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
     const frame = runtimeFrame.current
     if (frame && frame.contentWindow) {
       try {
-        frame.contentWindow.postMessage({ type: 'tether:host-capabilities', herdrAvailable: !!herdrAvailable }, '*')
+        frame.contentWindow.postMessage(postPayload, '*')
       } catch (_) {}
     }
     return undefined
-  }, [herdrAvailable, device, panes, serviceView && serviceView.endpoint, serviceView && serviceView.openRevision,
+  }, [herdrAvailable, magpieStatus, device, panes, serviceView && serviceView.endpoint, serviceView && serviceView.openRevision,
     serviceView && serviceView.targetId, serviceView && serviceView.serviceId])
 
   const installAgent = async (agent) => {

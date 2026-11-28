@@ -181,7 +181,7 @@ jobs:
           DATA_ARGS=()
           CONSOLE_PAGE="$(python -c "from pathlib import Path; print(Path('tether/node/console.html').resolve().as_posix())")"
           if [ "$RUNNER_OS" = "Windows" ]; then
-            COLLECT_ARGS+=(--collect-all winpty)
+            COLLECT_ARGS+=(--collect-all winpty --noconsole)
             DATA_ARGS+=(--add-data "$CONSOLE_PAGE;tether/node")
           else
             DATA_ARGS+=(--add-data "$CONSOLE_PAGE:tether/node")

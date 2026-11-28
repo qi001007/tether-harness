@@ -180763,6 +180763,7 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
   const [catalogError, setCatalogError] = React2.useState("");
   const [installing, setInstalling] = React2.useState("");
   const [herdrAvailable, setHerdrAvailable] = React2.useState(true);
+  const [magpieStatus, setMagpieStatus] = React2.useState(null);
   const [panes, setPanes] = React2.useState([]);
   const [activePane, setActivePane] = React2.useState("");
   const [workspaceOpen, setWorkspaceOpen] = React2.useState(false);
@@ -181422,6 +181423,7 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
       try {
         const result = await getAgentsRuntime(device, true);
         if (!result || !result.running || !result.url) throw new Error("\u8BBE\u5907\u7F51\u7EDC\u6216\u5E94\u7528\u8FDE\u63A5\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u6062\u590D\u540E\u91CD\u8BD5\u3002");
+        if (result.magpie && typeof result.magpie === "object") setMagpieStatus(result.magpie);
         const url = String(result.url);
         if (!alive) return;
         setHomeError("");
@@ -181448,6 +181450,7 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
       try {
         const result = await getAgentsRuntime(device, false, true);
         if (result && result.running && result.url && alive) {
+          if (result.magpie && typeof result.magpie === "object") setMagpieStatus(result.magpie);
           const nextUrl = String(result.url);
           setHomeError("");
           setPanes((current) => {
@@ -181532,6 +181535,9 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
         } catch (_2) {
           runtime = null;
         }
+      }
+      if (runtime && runtime.magpie && typeof runtime.magpie === "object") {
+        setMagpieStatus(runtime.magpie);
       }
       const guestToken = codegRuntimeToken(runtime);
       setCodegGuestAuth(guestToken ? { targetId: device, origin: new URL(service.endpoint).origin, token: guestToken } : null);
@@ -181791,7 +181797,16 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
     herdrAvailable
   ]);
   React2.useEffect(() => {
-    const capabilitiesScript = "window.__tetherHostCapabilities=Object.assign({},window.__tetherHostCapabilities,{herdrAvailable:" + JSON.stringify(!!herdrAvailable) + '});window.postMessage({type:"tether:host-capabilities",herdrAvailable:' + JSON.stringify(!!herdrAvailable) + '},"*")';
+    const capPatch = {
+      herdrAvailable: !!herdrAvailable,
+      ...magpieStatus ? { magpie: magpieStatus } : {}
+    };
+    const postPayload = {
+      type: "tether:host-capabilities",
+      herdrAvailable: !!herdrAvailable,
+      ...magpieStatus ? { magpie: magpieStatus } : {}
+    };
+    const capabilitiesScript = "window.__tetherHostCapabilities=Object.assign({},window.__tetherHostCapabilities," + JSON.stringify(capPatch) + ");window.postMessage(" + JSON.stringify(postPayload) + ',"*")';
     const guest = serviceWebviewRef.current;
     if (serviceView && serviceView.serviceId === "codeg" && serviceView.targetId === device && guest && typeof guest.executeJavaScript === "function") {
       const pushToGuest = () => {
@@ -181816,13 +181831,14 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
     const frame = runtimeFrame.current;
     if (frame && frame.contentWindow) {
       try {
-        frame.contentWindow.postMessage({ type: "tether:host-capabilities", herdrAvailable: !!herdrAvailable }, "*");
+        frame.contentWindow.postMessage(postPayload, "*");
       } catch (_2) {
       }
     }
     return void 0;
   }, [
     herdrAvailable,
+    magpieStatus,
     device,
     panes,
     serviceView && serviceView.endpoint,

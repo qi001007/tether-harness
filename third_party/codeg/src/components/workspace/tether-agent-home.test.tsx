@@ -21,11 +21,15 @@ const mocks = vi.hoisted(() => ({
   openConversations: vi.fn(),
   clearRequestedConfigTab: vi.fn(),
   listModelProviders: vi.fn(async () => []),
+  createModelProvider: vi.fn(async () => ({ id: 99 })),
   toastError: vi.fn(),
+  toastSuccess: vi.fn(),
 }))
 
 vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
-vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }))
+vi.mock("sonner", () => ({
+  toast: { error: mocks.toastError, success: mocks.toastSuccess },
+}))
 vi.mock("@/contexts/active-folder-context", () => ({
   useActiveFolder: () => ({ activeFolder: mocks.activeFolder }),
 }))
@@ -113,6 +117,7 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 vi.mock("@/lib/api", () => ({
   acpUpdateAgentPreferences: vi.fn(),
   listModelProviders: mocks.listModelProviders,
+  createModelProvider: mocks.createModelProvider,
 }))
 
 import { TetherAgentPage } from "./tether-agent-home"
@@ -126,7 +131,11 @@ afterEach(() => {
   mocks.openTerminalTab.mockReset()
   mocks.openConversations.mockReset()
   mocks.clearRequestedConfigTab.mockReset()
+  mocks.listModelProviders.mockReset()
+  mocks.listModelProviders.mockResolvedValue([])
+  mocks.createModelProvider.mockClear()
   mocks.toastError.mockReset()
+  mocks.toastSuccess.mockReset()
   mocks.allFolders = [mocks.project, mocks.otherProject]
   mocks.activeFolder = mocks.project
   mocks.requestedProjectId = null
@@ -249,5 +258,31 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Skills" }))
     expect(screen.getByTestId("drawer-skills")).toBeInTheDocument()
+  })
+
+  it("connects local Magpie gateway once when host reports it running", async () => {
+    window.__tetherHostCapabilities = {
+      herdrAvailable: true,
+      magpie: {
+        installed: true,
+        running: true,
+        url: "http://127.0.0.1:3425",
+        openai_base_url: "http://127.0.0.1:3425/v1",
+      },
+    }
+    render(<TetherAgentPage />)
+
+    const magpieBtn = screen.getByRole("button", { name: "接入 Magpie" })
+    fireEvent.click(magpieBtn)
+
+    await vi.waitFor(() => {
+      expect(mocks.createModelProvider).toHaveBeenCalledWith({
+        name: "Magpie (Local)",
+        apiUrl: "http://127.0.0.1:3425/v1",
+        apiKey: "magpie-local",
+        agentType: "codex",
+        model: null,
+      })
+    })
   })
 })
