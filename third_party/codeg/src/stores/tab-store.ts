@@ -12,7 +12,9 @@ import {
   getFolderConversation,
   listOpenedTabs,
   saveOpenedTabs,
+  terminalKill,
 } from "@/lib/api"
+import { randomUUID } from "@/lib/utils"
 import { resolveDefaultAgent } from "@/lib/resolve-default-agent"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
@@ -78,7 +80,7 @@ import type {
 
 export interface TabItemInternal {
   id: string
-  kind: "conversation"
+  kind: "conversation" | "terminal"
   folderId: number
   conversationId: number | null
   /** The runtime session key used by ConversationRuntimeContext.
@@ -89,6 +91,10 @@ export interface TabItemInternal {
   title: string
   isPinned: boolean
   workingDir?: string
+  /** Terminal tab PTY session identity and launch metadata (when `kind === "terminal"`). */
+  terminalId?: string
+  terminalShell?: string
+  terminalInitialCommand?: string
   status?: ConversationStatus
   /**
    * Marks `agentType` as a system best-guess that should be replaced once
@@ -302,6 +308,17 @@ export interface TabStoreState {
     /** See `openNewConversationTab`'s `retargetTabId`. */
     retargetTabId?: string
   }) => OpenedDraftTarget
+  openTerminalTab: (
+    folderId: number,
+    workingDir: string,
+    options?: {
+      agentType?: AgentType
+      title?: string
+      initialCommand?: string
+      shell?: string
+      targetGroup?: string
+    }
+  ) => { tabId: string; terminalId: string }
   setChatDraftWorkingDir: (tabId: string, workingDir: string) => void
   confirmDraftAgent: (tabId: string, agentType: AgentType) => void
   setDraftAgentFromFallback: (tabId: string, agentType: AgentType) => void
@@ -456,6 +473,10 @@ function makeNewConversationTabId(): string {
   return `new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+function makeTerminalTabId(): string {
+  return `term-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
 /** Sync identity of a persisted tab — the canonical tab id, which is exactly the
  *  (folder, agent, conversation) triple the persisted row is keyed by. A bound
  *  draft keeps its volatile `new-*` id, so this is deliberately derived from the
@@ -585,7 +606,10 @@ function sameDerivedTab(a: TabItemInternal, b: TabItemInternal): boolean {
     a.status === b.status &&
     a.agentTypeProvisional === b.agentTypeProvisional &&
     a.forceAgentSelection === b.forceAgentSelection &&
-    a.isChat === b.isChat
+    a.isChat === b.isChat &&
+    a.terminalId === b.terminalId &&
+    a.terminalShell === b.terminalShell &&
+    a.terminalInitialCommand === b.terminalInitialCommand
   )
 }
 
@@ -900,6 +924,7 @@ function persistGroupState() {
       assignments[canonicalId(tab)] = group
       return
     }
+    if (tab.kind === "terminal") return
     drafts.push({
       id: tab.id,
       group,
@@ -950,7 +975,11 @@ function persistGroupState() {
     // Only a DRAFT focus needs restoring here; conversation focus rides the
     // synced `opened_tabs.is_active`.
     activeDraft:
-      activeTab && activeTab.conversationId == null ? activeTab.id : null,
+      activeTab &&
+      activeTab.kind === "conversation" &&
+      activeTab.conversationId == null
+        ? activeTab.id
+        : null,
     ...(Object.keys(folderViews).length > 0 ? { views: folderViews } : {}),
   })
   if (blob === lastGroupBlob) return
@@ -1314,7 +1343,7 @@ function focusTab(tabId: string) {
 /** A draft holding nothing to lose: no saved text, and its composer reports
  *  no unsaved typing or image attachment either. */
 function isBlankDraft(tab: TabItemInternal): boolean {
-  if (tab.conversationId != null) return false
+  if (tab.kind !== "conversation" || tab.conversationId != null) return false
   const key = buildNewConversationDraftStorageKey(tab.id)
   return loadMessageInputDraftV2(key) == null && !hasLiveComposerContent(key)
 }
@@ -1330,7 +1359,7 @@ function isBlankDraft(tab: TabItemInternal): boolean {
 function closeBlankDraftsBeside(keepId: string) {
   const st = useTabStore.getState()
   const kept = st.rawTabs.find((t) => t.id === keepId)
-  if (!kept || kept.conversationId != null) return
+  if (!kept || kept.kind !== "conversation" || kept.conversationId != null) return
   const scope = folderScope(kept.folderId)
   const group = shellGroupOfTab(st, keepId)
   for (const tab of st.rawTabs) {
@@ -1356,7 +1385,7 @@ function closeBlankDraftsPerGroup() {
   const st = useTabStore.getState()
   const draftsByGroup = new Map<string, TabItemInternal[]>()
   for (const tab of st.rawTabs) {
-    if (tab.conversationId != null) continue
+    if (tab.kind !== "conversation" || tab.conversationId != null) continue
     const group = groupOfTab(st.groupOf, st.groupLayout, tab.id)
     draftsByGroup.set(group, [...(draftsByGroup.get(group) ?? []), tab])
   }
@@ -1624,15 +1653,21 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const index = prevState.rawTabs.findIndex((t) => t.id === tabId)
     if (index >= 0) {
       const closingTab = prevState.rawTabs[index]
-      if (options?.recordForReopen !== false) {
+      if (
+        closingTab.kind === "conversation" &&
+        options?.recordForReopen !== false
+      ) {
         pushClosedTab(snapshotConversationTab(closingTab, index))
+      }
+      if (closingTab.kind === "terminal" && closingTab.terminalId) {
+        void terminalKill(closingTab.terminalId).catch(() => {})
       }
       const next = prevState.rawTabs.filter((t) => t.id !== tabId)
       // A closing draft's composer text is scoped to that tab's key. Drop it —
       // unless this close spawns the replacement draft, which continues the same
       // slot and inherits the text instead of losing it silently.
       const closingDraftKey =
-        closingTab.conversationId == null
+        closingTab.kind === "conversation" && closingTab.conversationId == null
           ? buildNewConversationDraftStorageKey(closingTab.id)
           : null
       // An "ask about this selection" prompt parked for this tab has no panel
@@ -1759,7 +1794,11 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       (tab) => !keepIds.has(tab.id)
     )
     for (const [tab, slot] of closing) {
-      pushClosedTab(snapshotConversationTab(tab, slot))
+      if (tab.kind === "terminal") {
+        if (tab.terminalId) void terminalKill(tab.terminalId).catch(() => {})
+      } else {
+        pushClosedTab(snapshotConversationTab(tab, slot))
+      }
     }
     set({ rawTabs: keep, activeTabId: tabId })
     recomputeTabs()
@@ -1769,7 +1808,11 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     if (useFolderTabsStore.getState().enabled) {
       const st = get()
       for (const [tab, slot] of batchCloseSlots(st.rawTabs, isTabInScope)) {
-        pushClosedTab(snapshotConversationTab(tab, slot))
+        if (tab.kind === "terminal") {
+          if (tab.terminalId) void terminalKill(tab.terminalId).catch(() => {})
+        } else {
+          pushClosedTab(snapshotConversationTab(tab, slot))
+        }
       }
       set({
         rawTabs: st.rawTabs.filter((tab) => !isTabInScope(tab)),
@@ -1784,7 +1827,11 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         return
       }
       for (const [tab, slot] of batchCloseSlots(prevState.rawTabs)) {
-        pushClosedTab(snapshotConversationTab(tab, slot))
+        if (tab.kind === "terminal") {
+          if (tab.terminalId) void terminalKill(tab.terminalId).catch(() => {})
+        } else {
+          pushClosedTab(snapshotConversationTab(tab, slot))
+        }
       }
       set({ rawTabs: [], activeTabId: null })
       recomputeTabs()
@@ -1793,12 +1840,19 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
 
     const prevState = get()
     const seedTab =
-      prevState.rawTabs.find((t) => t.conversationId == null && t.workingDir) ??
+      prevState.rawTabs.find(
+        (t) =>
+          t.kind === "conversation" && t.conversationId == null && t.workingDir
+      ) ??
       prevState.rawTabs.find((t) => t.id === prevState.activeTabId) ??
       prevState.rawTabs[0]
     const replacementTab = makeReplacementDraftTab(seedTab)
     for (const [tab, slot] of batchCloseSlots(prevState.rawTabs)) {
-      pushClosedTab(snapshotConversationTab(tab, slot))
+      if (tab.kind === "terminal") {
+        if (tab.terminalId) void terminalKill(tab.terminalId).catch(() => {})
+      } else {
+        pushClosedTab(snapshotConversationTab(tab, slot))
+      }
     }
     set({ rawTabs: [replacementTab], activeTabId: replacementTab.id })
     recomputeTabs()
@@ -1809,6 +1863,11 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const prevState = get()
     const remaining = prevState.rawTabs.filter((t) => t.folderId !== folderId)
     if (remaining.length === prevState.rawTabs.length) return
+    for (const tab of prevState.rawTabs) {
+      if (tab.folderId === folderId && tab.kind === "terminal" && tab.terminalId) {
+        void terminalKill(tab.terminalId).catch(() => {})
+      }
+    }
     // Deliberately not recorded for reopen: this runs when the folder itself
     // stops existing (a removed worktree, or the sidebar's "remove folder"),
     // so every tab it drops points at a cwd that is gone.
@@ -1861,7 +1920,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     if (opts.move) {
       // A draft belongs to the group that spawned it (see `moveTabToGroup`);
       // plain split still seeds the new group with its own draft.
-      if (tab.conversationId == null) return
+      if (tab.kind === "conversation" && tab.conversationId == null) return
       // Moving the group's only tab would just shift the group — pointless.
       const groupSize = st.rawTabs.filter(
         (t) =>
@@ -1960,7 +2019,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     // without its slot and hand another a second. Reordering WITHIN the group is
     // unaffected (that path never reaches here). The UI hides both move
     // affordances for drafts; this backstops the programmatic path.
-    if (moving.conversationId == null) return
+    if (moving.kind === "conversation" && moving.conversationId == null) return
 
     if (opts?.index == null) {
       // Menu move: only the assignment changes — the tab keeps its global
@@ -2157,7 +2216,10 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const movingDraft =
       options?.retargetTabId != null
         ? get().rawTabs.find(
-            (t) => t.id === options.retargetTabId && t.conversationId == null
+            (t) =>
+              t.id === options.retargetTabId &&
+              t.kind === "conversation" &&
+              t.conversationId == null
           )
         : undefined
     if (!movingDraft) {
@@ -2183,6 +2245,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       movingDraft ??
       prevState.rawTabs.find(
         (t) =>
+          t.kind === "conversation" &&
           t.conversationId == null &&
           isTabInScope(t) &&
           groupOfTab(prevState.groupOf, prevState.groupLayout, t.id) ===
@@ -2304,7 +2367,10 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const movingDraft =
       options?.retargetTabId != null
         ? before.rawTabs.find(
-            (t) => t.id === options.retargetTabId && t.conversationId == null
+            (t) =>
+              t.id === options.retargetTabId &&
+              t.kind === "conversation" &&
+              t.conversationId == null
           )
         : undefined
     useFolderTabsStore.getState().activateScope("global")
@@ -2327,7 +2393,10 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const isTargetDraft = (t: TabItemInternal) =>
       movingDraft
         ? t.id === movingDraft.id
-        : t.conversationId == null && isTabInScope(t) && inTargetGroup(t)
+        : t.kind === "conversation" &&
+          t.conversationId == null &&
+          isTabInScope(t) &&
+          inTargetGroup(t)
     const existingDraft = st.rawTabs.find(isTargetDraft)
     const needsDisconnect =
       existingDraft != null &&
@@ -2433,6 +2502,37 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
   },
 
+  openTerminalTab: (folderId, workingDir, options) => {
+    useFolderTabsStore.getState().activateScope(folderScope(folderId))
+    const prevState = get()
+    const targetGroup = resolveTargetGroup(prevState, options?.targetGroup)
+    const tabId = makeTerminalTabId()
+    const terminalId = `tether-tab-${randomUUID()}`
+    const newTab: TabItemInternal = {
+      id: tabId,
+      kind: "terminal",
+      folderId,
+      conversationId: null,
+      agentType: options?.agentType ?? "deepseek_harness",
+      title: options?.title ?? "终端",
+      isPinned: true,
+      workingDir,
+      terminalId,
+      ...(options?.shell ? { terminalShell: options.shell } : {}),
+      ...(options?.initialCommand
+        ? { terminalInitialCommand: options.initialCommand }
+        : {}),
+    }
+    set({
+      rawTabs: [...prevState.rawTabs, newTab],
+      activeTabId: tabId,
+      groupOf: { ...prevState.groupOf, [tabId]: targetGroup },
+    })
+    recomputeTabs()
+    runtime.activateConversationPane()
+    return { tabId, terminalId }
+  },
+
   setChatDraftWorkingDir: (tabId, workingDir) => {
     const prev = get().rawTabs
     const next = prev.map((tab) => {
@@ -2441,6 +2541,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       // already bound, retargeted, or left chat mode. Only patch a still-unbound
       // chat draft, and skip a redundant write to keep the reference stable.
       if (
+        tab.kind !== "conversation" ||
         tab.conversationId != null ||
         tab.isChat !== true ||
         tab.workingDir === workingDir
@@ -2458,7 +2559,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const prev = get().rawTabs
     const next = prev.map((t) => {
       if (t.id !== tabId) return t
-      if (t.conversationId != null) return t // not a draft
+      if (t.kind !== "conversation" || t.conversationId != null) return t // not a draft
       if (
         t.agentType === agentType &&
         !t.agentTypeProvisional &&
@@ -2481,7 +2582,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const prev = get().rawTabs
     const next = prev.map((t) => {
       if (t.id !== tabId) return t
-      if (t.conversationId != null) return t // not a draft
+      if (t.kind !== "conversation" || t.conversationId != null) return t // not a draft
       if (t.agentType === agentType && t.agentTypeProvisional) return t
       return { ...t, agentType, agentTypeProvisional: true }
     })
@@ -2962,7 +3063,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
 
   correctDraftAgents: () => {
     const candidates = get().rawTabs.filter((tab) => {
-      if (tab.conversationId != null) return false
+      if (tab.kind !== "conversation" || tab.conversationId != null) return false
       if (tab.agentTypeProvisional) return true
       if (!runtime.sortedAvailableAgents.includes(tab.agentType)) return true
       return false
@@ -2976,13 +3077,14 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
           null
         )
         const current = get().rawTabs.find((t) => t.id === tab.id)
-        if (!current || current.conversationId != null) return
+        if (!current || current.kind !== "conversation" || current.conversationId != null) return
 
         if (current.agentType === newAgent) {
           if (!current.agentTypeProvisional) return
           const prev = get().rawTabs
           const next = prev.map((t) =>
             t.id === tab.id &&
+            t.kind === "conversation" &&
             t.conversationId == null &&
             t.agentTypeProvisional
               ? { ...t, agentTypeProvisional: false }
@@ -3004,7 +3106,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         const prev = get().rawTabs
         const target = prev.find((t) => t.id === tab.id)
         if (!target) return
-        if (target.conversationId != null) return
+        if (target.kind !== "conversation" || target.conversationId != null) return
         if (
           target.agentType !== expectedAgent &&
           !target.agentTypeProvisional
@@ -3086,7 +3188,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         const rawTabs = get().rawTabs
         const target = rawTabs.find((tab) => tab.id === request.tabId)
         if (!target) return
-        if (target.conversationId != null) return
+        if (target.kind !== "conversation" || target.conversationId != null) return
         if (
           target.agentType !== request.expectedAgent &&
           !target.agentTypeProvisional
@@ -3153,7 +3255,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const st = get()
     if (!st.tabsHydrated) return
     const active = st.rawTabs.find((t) => t.id === st.activeTabId)
-    if (!active) return
+    if (!active || active.kind !== "conversation") return
     if (active.conversationId == null) {
       saveLastActiveContext({
         folderId: active.folderId,
@@ -3211,6 +3313,7 @@ export function pruneOrphanDraftsOnce() {
   const { allFolders } = useAppWorkspaceStore.getState()
   const orphaned = st.rawTabs.filter(
     (tab) =>
+      tab.kind === "conversation" &&
       tab.conversationId == null &&
       tab.isChat !== true &&
       !allFolders.some((folder) => folder.id === tab.folderId)
@@ -3268,6 +3371,7 @@ export function useTabActions() {
       endTabDrag: s.endTabDrag,
       openNewConversationTab: s.openNewConversationTab,
       openChatModeTab: s.openChatModeTab,
+      openTerminalTab: s.openTerminalTab,
       setChatDraftWorkingDir: s.setChatDraftWorkingDir,
       confirmDraftAgent: s.confirmDraftAgent,
       setDraftAgentFromFallback: s.setDraftAgentFromFallback,

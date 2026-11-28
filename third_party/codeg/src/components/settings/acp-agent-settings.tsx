@@ -4856,7 +4856,11 @@ function AgentReorderItem({
   )
 }
 
-export function AcpAgentSettings() {
+export function AcpAgentSettings({
+  initialAgentType,
+}: {
+  initialAgentType?: AgentType | null
+} = {}) {
   const ime = useImeGuard()
   const locale = useLocale()
   const t = useTranslations("AcpAgentSettings")
@@ -5036,8 +5040,8 @@ export function AcpAgentSettings() {
     [agents]
   )
   const requestedAgentType = useMemo(
-    () => searchParams.get("agent"),
-    [searchParams]
+    () => initialAgentType ?? searchParams.get("agent"),
+    [initialAgentType, searchParams]
   )
 
   const refreshAgents = useCallback(async () => {

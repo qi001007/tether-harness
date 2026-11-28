@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   allFolders: [] as Array<{ id: number; kind: string; name: string; path: string }>,
   activeFolder: null as { id: number; kind: string; name: string; path: string } | null,
   requestedProjectId: null as number | null,
+  requestedConfigTab: null as "agent" | "providers" | "mcp" | "skills" | null,
   agent: {
     agent_type: "codex",
     name: "Codex",
@@ -16,19 +17,28 @@ const mocks = vi.hoisted(() => ({
     distribution_type: "system",
   },
   openNewConversationTab: vi.fn(),
+  openTerminalTab: vi.fn(),
   openConversations: vi.fn(),
+  clearRequestedConfigTab: vi.fn(),
+  listModelProviders: vi.fn(async () => []),
+  toastError: vi.fn(),
 }))
 
 vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }))
 vi.mock("@/contexts/active-folder-context", () => ({
   useActiveFolder: () => ({ activeFolder: mocks.activeFolder }),
 }))
 vi.mock("@/contexts/tab-context", () => ({
-  useTabActions: () => ({ openNewConversationTab: mocks.openNewConversationTab }),
-  useTabStore: (selector: (state: unknown) => unknown) => selector({
-    tabs: [{ id: "tab-1", agentType: "codex" }],
-    activeTabId: "tab-1",
+  useTabActions: () => ({
+    openNewConversationTab: mocks.openNewConversationTab,
+    openTerminalTab: mocks.openTerminalTab,
   }),
+  useTabStore: (selector: (state: unknown) => unknown) =>
+    selector({
+      tabs: [{ id: "tab-1", agentType: "codex" }],
+      activeTabId: "tab-1",
+    }),
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({
@@ -36,12 +46,15 @@ vi.mock("@/contexts/workbench-route-context", () => ({
     requestedAgentType: null,
     requestedProjectId: mocks.requestedProjectId,
     requestedTargetGroup: null,
+    requestedConfigTab: mocks.requestedConfigTab,
+    clearRequestedConfigTab: mocks.clearRequestedConfigTab,
   }),
 }))
 vi.mock("@/stores/app-workspace-store", () => ({
-  useAppWorkspaceStore: (selector: (state: unknown) => unknown) => selector({
-    allFolders: mocks.allFolders,
-  }),
+  useAppWorkspaceStore: (selector: (state: unknown) => unknown) =>
+    selector({
+      allFolders: mocks.allFolders,
+    }),
 }))
 vi.mock("zustand/react/shallow", () => ({ useShallow: (selector: unknown) => selector }))
 vi.mock("@/hooks/use-acp-agents", () => ({
@@ -51,46 +64,101 @@ vi.mock("@/components/agent-icon", () => ({ AgentIcon: () => null }))
 vi.mock("@/components/workbench/workbench-page-title", () => ({
   WorkbenchPageTitle: () => null,
 }))
-vi.mock("@/lib/api", () => ({ acpUpdateAgentPreferences: vi.fn() }))
+vi.mock("@/components/settings/acp-agent-settings", () => ({
+  AcpAgentSettings: ({ initialAgentType }: { initialAgentType?: string | null }) => (
+    <div data-testid="drawer-acp">{initialAgentType}</div>
+  ),
+}))
+vi.mock("@/components/settings/model-provider-settings", () => ({
+  ModelProviderSettings: () => <div data-testid="drawer-providers" />,
+}))
+vi.mock("@/components/settings/mcp-settings", () => ({
+  McpSettings: () => <div data-testid="drawer-mcp" />,
+}))
+vi.mock("@/components/settings/skills-settings", () => ({
+  SkillsSettings: () => <div data-testid="drawer-skills" />,
+}))
+vi.mock("@/components/ui/dropdown-menu", async () => {
+  return {
+    DropdownMenu: ({ children }: { children: React.ReactNode }) => (
+      <div>{children}</div>
+    ),
+    DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) => (
+      <>{children}</>
+    ),
+    DropdownMenuContent: ({ children }: { children: React.ReactNode }) => (
+      <div>{children}</div>
+    ),
+    DropdownMenuItem: ({
+      children,
+      disabled,
+      onSelect,
+    }: {
+      children: React.ReactNode
+      disabled?: boolean
+      onSelect?: () => void
+    }) => (
+      <button
+        type="button"
+        role="menuitem"
+        disabled={disabled}
+        onClick={() => onSelect?.()}
+      >
+        {children}
+      </button>
+    ),
+    DropdownMenuSeparator: () => <hr />,
+  }
+})
+vi.mock("@/lib/api", () => ({
+  acpUpdateAgentPreferences: vi.fn(),
+  listModelProviders: mocks.listModelProviders,
+}))
 
 import { TetherAgentPage } from "./tether-agent-home"
 
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  delete window.__tetherHostCapabilities
   window.history.replaceState({}, "", "/workspace")
   mocks.openNewConversationTab.mockReset()
+  mocks.openTerminalTab.mockReset()
   mocks.openConversations.mockReset()
+  mocks.clearRequestedConfigTab.mockReset()
+  mocks.toastError.mockReset()
   mocks.allFolders = [mocks.project, mocks.otherProject]
   mocks.activeFolder = mocks.project
   mocks.requestedProjectId = null
+  mocks.requestedConfigTab = null
 })
 
 beforeEach(() => {
   mocks.allFolders = [mocks.project, mocks.otherProject]
   mocks.activeFolder = mocks.project
   mocks.requestedProjectId = null
+  mocks.requestedConfigTab = null
 })
 
-describe("TetherAgentPage terminal launch bridge", () => {
-  it("sends a token-free typed CLI action for the selected Agent and project", () => {
+describe("TetherAgentPage terminal tab & launch bridge", () => {
+  it("opens a first-class Codeg Agent terminal tab on primary 终端 click", () => {
     render(<TetherAgentPage />)
     fireEvent.click(screen.getByRole("button", { name: "终端" }))
 
-    const params = new URLSearchParams(window.location.hash.slice(1))
-    expect(params.get("tether_action")).toBe("open_cli")
-    expect(params.get("agent_type")).toBe("codex")
-    expect(params.get("cwd")).toBe(mocks.project.path)
-    expect(params.get("request_id")).toMatch(/^[0-9a-f-]{36}$/i)
-    expect(Array.from(params.keys()).sort()).toEqual([
-      "agent_type", "cwd", "request_id", "tether_action",
-    ])
-    expect(params.has("command")).toBe(false)
-    expect(params.has("env")).toBe(false)
+    expect(mocks.openTerminalTab).toHaveBeenCalledWith(
+      mocks.project.id,
+      mocks.project.path,
+      {
+        agentType: "codex",
+        title: "Codex 终端",
+        initialCommand: "codex",
+      }
+    )
+    expect(mocks.openConversations).toHaveBeenCalledOnce()
     expect(mocks.openNewConversationTab).not.toHaveBeenCalled()
   })
 
-  it("opens CLI and Herdr with getRandomValues when randomUUID is unavailable", () => {
+  it("opens Blank terminal tab and Herdr (with getRandomValues) from the dropdown", () => {
     vi.stubGlobal("crypto", {
       getRandomValues: (bytes: Uint8Array) => bytes.fill(0),
     })
@@ -99,13 +167,18 @@ describe("TetherAgentPage terminal launch bridge", () => {
     expect(typeof crypto.getRandomValues).toBe("function")
 
     render(<TetherAgentPage />)
-    fireEvent.click(screen.getByRole("button", { name: "终端" }))
+    fireEvent.click(screen.getByRole("menuitem", { name: /空白终端/ }))
 
-    const cliParams = new URLSearchParams(window.location.hash.slice(1))
-    expect(cliParams.get("tether_action")).toBe("open_cli")
-    expect(cliParams.get("request_id")).toBe("00000000-0000-4000-8000-000000000000")
+    expect(mocks.openTerminalTab).toHaveBeenCalledWith(
+      mocks.project.id,
+      mocks.project.path,
+      {
+        agentType: "codex",
+        title: "终端 · Selected",
+      }
+    )
 
-    fireEvent.click(screen.getByRole("button", { name: "Herdr" }))
+    fireEvent.click(screen.getByRole("menuitem", { name: /Herdr/ }))
 
     const herdrParams = new URLSearchParams(window.location.hash.slice(1))
     expect(herdrParams.get("tether_action")).toBe("open_herdr")
@@ -119,8 +192,11 @@ describe("TetherAgentPage terminal launch bridge", () => {
     render(<TetherAgentPage />)
 
     fireEvent.click(screen.getByRole("button", { name: "终端" }))
-    expect(new URLSearchParams(window.location.hash.slice(1)).get("cwd"))
-      .toBe(mocks.otherProject.path)
+    expect(mocks.openTerminalTab).toHaveBeenCalledWith(
+      mocks.otherProject.id,
+      mocks.otherProject.path,
+      expect.objectContaining({ initialCommand: "codex" })
+    )
 
     fireEvent.click(screen.getByRole("button", { name: "结构化" }))
     expect(mocks.openNewConversationTab).toHaveBeenCalledWith(
@@ -128,21 +204,22 @@ describe("TetherAgentPage terminal launch bridge", () => {
       mocks.otherProject.path,
       { forceAgent: "codex" }
     )
-    expect(mocks.openConversations).toHaveBeenCalledOnce()
+    expect(mocks.openConversations).toHaveBeenCalledTimes(2)
 
-    fireEvent.click(screen.getByRole("button", { name: "Herdr" }))
+    fireEvent.click(screen.getByRole("menuitem", { name: /Herdr/ }))
     expect(new URLSearchParams(window.location.hash.slice(1)).get("cwd"))
       .toBe(mocks.otherProject.path)
   })
 
-  it("uses the active native folder as fallback and has no duplicate project list", () => {
+  it("uses the active native folder as fallback and marks Herdr unavailable when host reports false", () => {
+    window.__tetherHostCapabilities = { herdrAvailable: false }
     render(<TetherAgentPage />)
 
     expect(screen.queryByRole("button", { name: "Other D:/work/other" }))
       .not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Herdr" }))
-    expect(new URLSearchParams(window.location.hash.slice(1)).get("cwd"))
-      .toBe(mocks.project.path)
+    const herdrItem = screen.getByRole("menuitem", { name: /Herdr/ })
+    expect(herdrItem).toBeDisabled()
+    expect(herdrItem).toHaveTextContent("未安装")
   })
 
   it("keeps all launch modes disabled until a native project is selected", () => {
@@ -153,7 +230,24 @@ describe("TetherAgentPage terminal launch bridge", () => {
     expect(screen.getByText("从左侧选择或打开一个项目。")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "终端" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "结构化" })).toBeDisabled()
-    expect(screen.getByRole("button", { name: "Herdr" })).toBeDisabled()
+    expect(screen.getByRole("menuitem", { name: /Herdr/ })).toBeDisabled()
     expect(mocks.openNewConversationTab).not.toHaveBeenCalled()
+  })
+
+  it("opens the Config Drawer and switches between native settings panels", () => {
+    render(<TetherAgentPage />)
+    fireEvent.click(screen.getByRole("button", { name: "配置" }))
+
+    expect(screen.getByRole("dialog", { name: "Agent 配置抽屉" })).toBeInTheDocument()
+    expect(screen.getByTestId("drawer-acp")).toHaveTextContent("codex")
+
+    fireEvent.click(screen.getByRole("tab", { name: "模型供应商" }))
+    expect(screen.getByTestId("drawer-providers")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("tab", { name: "MCP" }))
+    expect(screen.getByTestId("drawer-mcp")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("tab", { name: "Skills" }))
+    expect(screen.getByTestId("drawer-skills")).toBeInTheDocument()
   })
 })

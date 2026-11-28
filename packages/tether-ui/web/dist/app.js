@@ -181251,17 +181251,21 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
     });
   };
   const openHerdr = (projectCwd = "", codegAgentType = "") => {
+    const reportHerdrError = (message) => {
+      setHomeError(message);
+      if (typeof onError === "function") onError(message);
+    };
     if (!herdrAvailable) {
-      setHomeError("\u6B64\u8282\u70B9\u6CA1\u6709 Herdr");
+      reportHerdrError("\u6B64\u8282\u70B9\u6CA1\u6709 Herdr");
       return;
     }
     if (!HERDR_SUPPORTED_CODEG_TYPES.has(codegAgentType)) {
-      setHomeError("Herdr \u6682\u4E0D\u652F\u6301\u6240\u9009 Agent \u7C7B\u578B");
+      reportHerdrError("Herdr \u6682\u4E0D\u652F\u6301\u6240\u9009 Agent \u7C7B\u578B");
       return;
     }
     const cwd3 = typeof projectCwd === "string" && projectCwd.length <= 4096 && !projectCwd.includes("\0") ? projectCwd.trim() : "";
     if (!cwd3) {
-      setHomeError("\u6253\u5F00 Herdr \u524D\u8BF7\u5148\u9009\u62E9\u9879\u76EE");
+      reportHerdrError("\u6253\u5F00 Herdr \u524D\u8BF7\u5148\u9009\u62E9\u9879\u76EE");
       return;
     }
     const normalizedCwd = cwd3.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -181786,6 +181790,46 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
     device,
     herdrAvailable
   ]);
+  React2.useEffect(() => {
+    const capabilitiesScript = "window.__tetherHostCapabilities=Object.assign({},window.__tetherHostCapabilities,{herdrAvailable:" + JSON.stringify(!!herdrAvailable) + '});window.postMessage({type:"tether:host-capabilities",herdrAvailable:' + JSON.stringify(!!herdrAvailable) + '},"*")';
+    const guest = serviceWebviewRef.current;
+    if (serviceView && serviceView.serviceId === "codeg" && serviceView.targetId === device && guest && typeof guest.executeJavaScript === "function") {
+      const pushToGuest = () => {
+        try {
+          void guest.executeJavaScript(capabilitiesScript).catch(() => {
+          });
+        } catch (_2) {
+        }
+      };
+      if (typeof guest.addEventListener === "function") {
+        guest.addEventListener("dom-ready", pushToGuest);
+        guest.addEventListener("did-finish-load", pushToGuest);
+      }
+      pushToGuest();
+      return () => {
+        if (typeof guest.removeEventListener === "function") {
+          guest.removeEventListener("dom-ready", pushToGuest);
+          guest.removeEventListener("did-finish-load", pushToGuest);
+        }
+      };
+    }
+    const frame = runtimeFrame.current;
+    if (frame && frame.contentWindow) {
+      try {
+        frame.contentWindow.postMessage({ type: "tether:host-capabilities", herdrAvailable: !!herdrAvailable }, "*");
+      } catch (_2) {
+      }
+    }
+    return void 0;
+  }, [
+    herdrAvailable,
+    device,
+    panes,
+    serviceView && serviceView.endpoint,
+    serviceView && serviceView.openRevision,
+    serviceView && serviceView.targetId,
+    serviceView && serviceView.serviceId
+  ]);
   const installAgent = async (agent2) => {
     if (!device || installing) return;
     setInstalling(agent2.id);
@@ -181880,6 +181924,15 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
     title: pane.title,
     src: pane.url,
     ref: pane.key === "codeg:home" ? runtimeFrame : void 0,
+    onLoad: pane.key === "codeg:home" ? () => {
+      try {
+        const frame = runtimeFrame.current;
+        if (frame && frame.contentWindow) {
+          frame.contentWindow.postMessage({ type: "tether:host-capabilities", herdrAvailable: !!herdrAvailable }, "*");
+        }
+      } catch (_2) {
+      }
+    } : void 0,
     style: { flex: "1 1 auto", width: "100%", minHeight: 0, border: 0, background: "#fff" },
     sandbox: "allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads"
   }) : h3(

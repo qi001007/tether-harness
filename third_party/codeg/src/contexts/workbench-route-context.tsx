@@ -29,6 +29,8 @@ export type WorkbenchRouteId =
   | "tokenUsage"
   | "canvas"
 
+export type AgentsHomeConfigTab = "agent" | "providers" | "mcp" | "skills"
+
 interface WorkbenchRouteContextValue {
   routeId: WorkbenchRouteId
   /** Convenience for the common branch — `routeId === "conversations"`. */
@@ -39,10 +41,13 @@ interface WorkbenchRouteContextValue {
     agentType?: AgentType
     projectId?: number
     targetGroup?: string
+    configTab?: AgentsHomeConfigTab
   }) => void
   requestedAgentType: AgentType | null
   requestedProjectId: number | null
   requestedTargetGroup: string | null
+  requestedConfigTab: AgentsHomeConfigTab | null
+  clearRequestedConfigTab: () => void
   /** Sugar for returning to the conversation workspace. */
   openConversations: () => void
 }
@@ -88,6 +93,8 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
   const [requestedAgentType, setRequestedAgentType] = useState<AgentType | null>(null)
   const [requestedProjectId, setRequestedProjectId] = useState<number | null>(null)
   const [requestedTargetGroup, setRequestedTargetGroup] = useState<string | null>(null)
+  const [requestedConfigTab, setRequestedConfigTab] =
+    useState<AgentsHomeConfigTab | null>(null)
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -100,6 +107,7 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
       if (event.data?.type === "tether:show-home") {
         setRequestedAgentType(null)
         setRequestedTargetGroup(null)
+        setRequestedConfigTab(null)
         setRouteId("agents")
       }
     }
@@ -124,22 +132,29 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
     setRequestedAgentType(null)
     if (id === "conversations") setRequestedProjectId(null)
     setRequestedTargetGroup(null)
+    setRequestedConfigTab(null)
     setRouteId(id)
   }, [])
   const openAgentsHome = useCallback((options?: {
     agentType?: AgentType
     projectId?: number
     targetGroup?: string
+    configTab?: AgentsHomeConfigTab
   }) => {
     setRequestedAgentType(options?.agentType ?? null)
     setRequestedProjectId(options?.projectId ?? null)
     setRequestedTargetGroup(options?.targetGroup ?? null)
+    setRequestedConfigTab(options?.configTab ?? null)
     setRouteId("agents")
+  }, [])
+  const clearRequestedConfigTab = useCallback(() => {
+    setRequestedConfigTab(null)
   }, [])
   const openConversations = useCallback(() => {
     setRequestedAgentType(null)
     setRequestedProjectId(null)
     setRequestedTargetGroup(null)
+    setRequestedConfigTab(null)
     setRouteId("conversations")
   }, [])
 
@@ -152,10 +167,12 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
       requestedAgentType,
       requestedProjectId,
       requestedTargetGroup,
+      requestedConfigTab,
+      clearRequestedConfigTab,
       openConversations,
     }),
     [routeId, setRoute, openAgentsHome, requestedAgentType, requestedProjectId,
-      requestedTargetGroup, openConversations]
+      requestedTargetGroup, requestedConfigTab, clearRequestedConfigTab, openConversations]
   )
 
   return (

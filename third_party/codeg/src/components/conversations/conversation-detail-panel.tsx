@@ -17,9 +17,11 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  RotateCw,
   SquarePen,
   X,
 } from "lucide-react"
+import { TerminalView } from "@/components/terminal/terminal-view"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -2624,6 +2626,67 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
   return <ChromeReserve width={width} />
 }
 
+const TerminalTabView = memo(function TerminalTabView({
+  terminalId: initialTerminalId,
+  workingDir,
+  shell,
+  initialCommand,
+  isActive,
+  isVisible,
+}: {
+  terminalId: string
+  workingDir: string
+  shell?: string
+  initialCommand?: string
+  isActive: boolean
+  isVisible: boolean
+}) {
+  const [restartNonce, setRestartNonce] = useState(0)
+  const [exited, setExited] = useState(false)
+  const activeTerminalId =
+    restartNonce === 0
+      ? initialTerminalId
+      : `${initialTerminalId}-r${restartNonce}`
+
+  const handleRestart = useCallback(() => {
+    setExited(false)
+    setRestartNonce((n) => n + 1)
+  }, [])
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      {exited && (
+        <div className="flex shrink-0 items-center justify-between gap-2 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+          <span>终端进程已退出</span>
+          <button
+            type="button"
+            onClick={handleRestart}
+            className="inline-flex items-center gap-1 rounded-md bg-background px-2 py-0.5 font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
+          >
+            <RotateCw className="size-3" />
+            重连
+          </button>
+        </div>
+      )}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <TerminalView
+          terminalId={activeTerminalId}
+          workingDir={workingDir}
+          shell={shell}
+          initialCommand={initialCommand}
+          attach
+          spawnOnMissing
+          reuseCompleted
+          isActive={isActive}
+          isVisible={isVisible}
+          onProcessRestored={() => setExited(false)}
+          onProcessExited={() => setExited(true)}
+        />
+      </div>
+    </div>
+  )
+})
+
 export function ConversationDetailPanel() {
   const t = useTranslations("Folder.conversation")
   const tDetails = useTranslations("Folder.sessionDetails")
@@ -2660,7 +2723,12 @@ export function ConversationDetailPanel() {
   } = useTabActions()
   const newConversation = useMemo(() => {
     const activeTab = tabs.find((tab) => tab.id === activeTabId)
-    if (!activeTab || activeTab.conversationId != null) return null
+    if (
+      !activeTab ||
+      activeTab.kind !== "conversation" ||
+      activeTab.conversationId != null
+    )
+      return null
     const workingDir = activeTab.workingDir ?? folder?.path
     if (!workingDir) return null
     return { workingDir, folderId: activeTab.folderId }
@@ -2750,7 +2818,10 @@ export function ConversationDetailPanel() {
   const activeConversationTab = useMemo(
     () =>
       tabs.find(
-        (tab) => tab.id === activeTabId && tab.conversationId != null
+        (tab) =>
+          tab.id === activeTabId &&
+          tab.kind === "conversation" &&
+          tab.conversationId != null
       ) ?? null,
     [tabs, activeTabId]
   )
@@ -3001,19 +3072,29 @@ export function ConversationDetailPanel() {
     // Visible = tiled (all group members shown) or the group's selected tab.
     const visible = inScope && (canTileG || tab.id === groupSelection[groupId])
     const folderPath = allFolders.find((f) => f.id === tab.folderId)?.path
-    const view = (
-      <ConversationTabView
-        tabId={tab.id}
-        conversationId={tab.conversationId}
-        agentType={tab.agentType}
-        workingDir={tab.workingDir ?? folderPath}
-        isActive={active}
-        showActiveFlow={(isSplit || canTileG) && active}
-        reloadSignal={reloadByTabId[tab.id] ?? 0}
-        groupId={groupId}
-        isVisible={visible}
-      />
-    )
+    const view =
+      tab.kind === "terminal" ? (
+        <TerminalTabView
+          terminalId={tab.terminalId ?? tab.id}
+          workingDir={tab.workingDir ?? folderPath ?? ""}
+          shell={tab.terminalShell}
+          initialCommand={tab.terminalInitialCommand}
+          isActive={active}
+          isVisible={visible}
+        />
+      ) : (
+        <ConversationTabView
+          tabId={tab.id}
+          conversationId={tab.conversationId}
+          agentType={tab.agentType}
+          workingDir={tab.workingDir ?? folderPath}
+          isActive={active}
+          showActiveFlow={(isSplit || canTileG) && active}
+          reloadSignal={reloadByTabId[tab.id] ?? 0}
+          groupId={groupId}
+          isVisible={visible}
+        />
+      )
     return (
       <div
         key={tab.id}

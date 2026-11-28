@@ -14,11 +14,13 @@ import {
   MessageSquareText,
   Scissors,
   Send,
+  SlidersHorizontal,
   Square,
   TextSelect,
   X,
   Zap,
 } from "lucide-react"
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -938,6 +940,19 @@ export function MessageInput({
   const showModeLoading = modeLoading && !hasConfigOptions && !showModeSelector
   const showConfigLoading = configOptionsLoading && !hasConfigOptions
   const showSelectorsLoading = showConfigLoading || showModeLoading
+  const workbenchRoute = useOptionalWorkbenchRoute()
+  const hasModelSetting = useMemo(
+    () =>
+      availableConfigOptions.some(
+        (opt) => opt.id === "model" || opt.category === "model"
+      ),
+    [availableConfigOptions]
+  )
+  const showFallbackModelChip =
+    Boolean(workbenchRoute) &&
+    !showSelectorsLoading &&
+    !hasModelSetting &&
+    agentType === "deepseek_harness"
   const hasAnySelector =
     hasConfigOptions || showModeSelector || showSelectorsLoading
   const hasFolderBranchPicker = useConversationFolderBranchPickerVisible(
@@ -2210,6 +2225,23 @@ export function MessageInput({
                       }
                       onChange={handleSessionSettingChange}
                     />
+                  )}
+                  {showFallbackModelChip && (
+                    <button
+                      type="button"
+                      data-testid="dsh-model-config-chip"
+                      onClick={() =>
+                        workbenchRoute?.openAgentsHome({
+                          agentType: "deepseek_harness",
+                          configTab: "agent",
+                        })
+                      }
+                      className="inline-flex h-6 items-center gap-1 rounded-full bg-muted/70 px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      title="配置 DSH 默认模型与 API Key"
+                    >
+                      <SlidersHorizontal className="size-3" />
+                      <span>默认模型</span>
+                    </button>
                   )}
                 </div>
                 <div className="shrink-0">{actionButtons}</div>

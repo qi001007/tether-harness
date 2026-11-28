@@ -45266,13 +45266,17 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   }
 
   const openHerdr = (projectCwd = '', codegAgentType = '') => {
-    if (!herdrAvailable) { setHomeError('此节点没有 Herdr'); return }
+    const reportHerdrError = (message) => {
+      setHomeError(message)
+      if (typeof onError === 'function') onError(message)
+    }
+    if (!herdrAvailable) { reportHerdrError('此节点没有 Herdr'); return }
     if (!HERDR_SUPPORTED_CODEG_TYPES.has(codegAgentType)) {
-      setHomeError('Herdr 暂不支持所选 Agent 类型'); return
+      reportHerdrError('Herdr 暂不支持所选 Agent 类型'); return
     }
     const cwd = typeof projectCwd === 'string' && projectCwd.length <= 4096 && !projectCwd.includes('\0')
       ? projectCwd.trim() : ''
-    if (!cwd) { setHomeError('打开 Herdr 前请先选择项目'); return }
+    if (!cwd) { reportHerdrError('打开 Herdr 前请先选择项目'); return }
     const normalizedCwd = cwd.replace(/\\/g, '/').replace(/\/+$/, '')
     const key = 'herdr:' + normalizedCwd + ':' + codegAgentType
     setHomeError('')
@@ -45792,6 +45796,40 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   }, [serviceView && serviceView.endpoint, serviceView && serviceView.openRevision, serviceView && serviceView.targetId,
     serviceView && serviceView.serviceId, device, herdrAvailable])
 
+  React.useEffect(() => {
+    const capabilitiesScript =
+      'window.__tetherHostCapabilities=Object.assign({},window.__tetherHostCapabilities,{herdrAvailable:'
+      + JSON.stringify(!!herdrAvailable)
+      + '});window.postMessage({type:"tether:host-capabilities",herdrAvailable:'
+      + JSON.stringify(!!herdrAvailable) + '},"*")'
+    const guest = serviceWebviewRef.current
+    if (serviceView && serviceView.serviceId === 'codeg' && serviceView.targetId === device
+        && guest && typeof guest.executeJavaScript === 'function') {
+      const pushToGuest = () => {
+        try { void guest.executeJavaScript(capabilitiesScript).catch(() => {}) } catch (_) {}
+      }
+      if (typeof guest.addEventListener === 'function') {
+        guest.addEventListener('dom-ready', pushToGuest)
+        guest.addEventListener('did-finish-load', pushToGuest)
+      }
+      pushToGuest()
+      return () => {
+        if (typeof guest.removeEventListener === 'function') {
+          guest.removeEventListener('dom-ready', pushToGuest)
+          guest.removeEventListener('did-finish-load', pushToGuest)
+        }
+      }
+    }
+    const frame = runtimeFrame.current
+    if (frame && frame.contentWindow) {
+      try {
+        frame.contentWindow.postMessage({ type: 'tether:host-capabilities', herdrAvailable: !!herdrAvailable }, '*')
+      } catch (_) {}
+    }
+    return undefined
+  }, [herdrAvailable, device, panes, serviceView && serviceView.endpoint, serviceView && serviceView.openRevision,
+    serviceView && serviceView.targetId, serviceView && serviceView.serviceId])
+
   const installAgent = async (agent) => {
     if (!device || installing) return
     setInstalling(agent.id)
@@ -45872,6 +45910,14 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
     ? (pane.url ? h('iframe', {
       key: pane.key, title: pane.title, src: pane.url,
       ref: pane.key === 'codeg:home' ? runtimeFrame : undefined,
+      onLoad: pane.key === 'codeg:home' ? () => {
+        try {
+          const frame = runtimeFrame.current
+          if (frame && frame.contentWindow) {
+            frame.contentWindow.postMessage({ type: 'tether:host-capabilities', herdrAvailable: !!herdrAvailable }, '*')
+          }
+        } catch (_) {}
+      } : undefined,
       style: { flex: '1 1 auto', width: '100%', minHeight: 0, border: 0, background: '#fff' },
       sandbox: 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads'
     }) : h('div', { style: { flex: '1 1 auto', display: 'grid', placeItems: 'center', color: C.mute, fontSize: 12, background: C.bg } },

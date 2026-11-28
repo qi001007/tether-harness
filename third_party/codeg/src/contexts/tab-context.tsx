@@ -280,6 +280,17 @@ export interface TabContextValue {
     /** See the tab store's `openNewConversationTab`. */
     retargetTabId?: string
   }) => OpenedDraftTarget
+  openTerminalTab: (
+    folderId: number,
+    workingDir: string,
+    options?: {
+      agentType?: TabItem["agentType"]
+      title?: string
+      initialCommand?: string
+      shell?: string
+      targetGroup?: string
+    }
+  ) => { tabId: string; terminalId: string }
   setChatDraftWorkingDir: (tabId: string, workingDir: string) => void
   confirmDraftAgent: (tabId: string, agentType: TabItem["agentType"]) => void
   setDraftAgentFromFallback: (
@@ -330,6 +341,7 @@ export function useTabContext(): TabContextValue {
       consumeRemoteActivation: s.consumeRemoteActivation,
       openNewConversationTab: s.openNewConversationTab,
       openChatModeTab: s.openChatModeTab,
+      openTerminalTab: s.openTerminalTab,
       setChatDraftWorkingDir: s.setChatDraftWorkingDir,
       confirmDraftAgent: s.confirmDraftAgent,
       setDraftAgentFromFallback: s.setDraftAgentFromFallback,

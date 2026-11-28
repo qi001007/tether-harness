@@ -1,6 +1,17 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+
+const mockOpenAgentsHome = vi.hoisted(() => vi.fn())
+vi.mock("@/contexts/workbench-route-context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/contexts/workbench-route-context")>()
+  return {
+    ...actual,
+    useOptionalWorkbenchRoute: () => ({
+      openAgentsHome: mockOpenAgentsHome,
+    }),
+  }
+})
 
 import enMessages from "@/i18n/messages/en.json"
 import {
@@ -71,5 +82,35 @@ describe("a failed turn's line", () => {
       false
     )
     expect(isTurnErrorGroup(group([]))).toBe(false)
+  })
+
+  it("shows quick DeepSeek API Key / provider actions when deepseek-account fails", () => {
+    mockOpenAgentsHome.mockReset()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ContentPartsRenderer
+          parts={[
+            {
+              type: "turn-error",
+              message:
+                'Internal error: turn failed: no adapter registered for provider "deepseek-account"',
+            },
+          ]}
+          role="system"
+        />
+      </NextIntlClientProvider>
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "配置 DeepSeek Key" }))
+    expect(mockOpenAgentsHome).toHaveBeenCalledWith({
+      agentType: "deepseek_harness",
+      configTab: "agent",
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "模型供应商" }))
+    expect(mockOpenAgentsHome).toHaveBeenCalledWith({
+      agentType: "deepseek_harness",
+      configTab: "providers",
+    })
   })
 })
