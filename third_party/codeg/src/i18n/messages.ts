@@ -1,15 +1,15 @@
 import type { AbstractIntlMessages } from "next-intl"
-import enMessages from "@/i18n/messages/en.json"
+import zhCnMessages from "@/i18n/messages/zh-CN.json"
 import type { AppLocale } from "@/lib/types"
 
 const MESSAGE_CACHE = new Map<AppLocale, AbstractIntlMessages>([
-  ["en", enMessages],
+  ["zh_cn", zhCnMessages],
 ])
 
 async function loadMessages(locale: AppLocale): Promise<AbstractIntlMessages> {
   switch (locale) {
     case "zh_cn":
-      return (await import("@/i18n/messages/zh-CN.json")).default
+      return zhCnMessages
     case "zh_tw":
       return (await import("@/i18n/messages/zh-TW.json")).default
     case "ja":
@@ -28,12 +28,12 @@ async function loadMessages(locale: AppLocale): Promise<AbstractIntlMessages> {
       return (await import("@/i18n/messages/ar.json")).default
     case "en":
     default:
-      return enMessages
+      return (await import("@/i18n/messages/en.json")).default
   }
 }
 
 export function getFallbackMessages(): AbstractIntlMessages {
-  return enMessages
+  return zhCnMessages
 }
 
 export async function getMessagesForLocale(

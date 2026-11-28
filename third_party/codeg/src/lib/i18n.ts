@@ -12,7 +12,7 @@ export const APP_LOCALES: readonly AppLocale[] = [
   "pt",
   "ar",
 ]
-const FALLBACK_APP_LOCALE: AppLocale = "en"
+const FALLBACK_APP_LOCALE: AppLocale = "zh_cn"
 export const LANGUAGE_SETTINGS_STORAGE_KEY = "codeg.system_language_settings"
 export const LANGUAGE_MODE_COOKIE_KEY = "codeg.language_mode"
 export const LANGUAGE_COOKIE_KEY = "codeg.locale"

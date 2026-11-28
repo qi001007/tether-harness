@@ -276,10 +276,10 @@ describe("Folder-tabs conversation scope", () => {
     expect(useAppWorkspaceStore.getState().activeFolderId).toBe(3)
   })
 
-  it("allows automatic empty-state drafts only in ordinary mode", () => {
+  it("keeps empty states draft-free across both modes so Agent home takes over", () => {
     expect(shouldSeedConversation(true, true)).toBe(false)
     expect(shouldSeedConversation(true, false)).toBe(false)
-    expect(shouldSeedConversation(false, true)).toBe(true)
+    expect(shouldSeedConversation(false, true)).toBe(false)
     expect(shouldSeedConversation(false, false)).toBe(false)
   })
 

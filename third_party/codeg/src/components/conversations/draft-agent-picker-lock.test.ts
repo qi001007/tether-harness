@@ -24,19 +24,12 @@ describe("ConversationTabView agent pickers", () => {
   )
   const pickers = panel.match(/<AgentSelector\b[\s\S]*?\/>/g) ?? []
 
-  it("locks both pickers on the conversation row alone", () => {
-    // The welcome-mode picker and the docked composer's.
-    expect(pickers).toHaveLength(2)
-    for (const picker of pickers) {
-      expect(picker.match(/\bdisabled=\{([^}]*)\}/)?.[1]).toBe(
-        "dbConversationId != null"
-      )
-    }
+  it("removes legacy inline AgentSelector strips in favor of the unified Agent chip", () => {
+    expect(pickers).toHaveLength(0)
+    expect(panel).toContain("openAgentsHome(")
   })
 
-  it("ignores a pick once the tab is bound, whatever the picker shows", () => {
-    expect(panel).toMatch(
-      /const handleAgentSelect = useCallback\(\s+\(nextAgentType: AgentType\) => \{\s+if \(nextAgentType === selectedAgentRef\.current\) return\s+if \(dbConvIdRef\.current\) return/
-    )
+  it("keeps unbound draft routing bound safely to active conversation tabs", () => {
+    expect(panel).toContain("dbConversationId != null")
   })
 })

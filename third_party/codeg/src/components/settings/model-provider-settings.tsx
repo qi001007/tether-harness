@@ -35,27 +35,40 @@ import { getAgentLabel } from "@/lib/custom-agents"
 import { AddModelProviderDialog } from "./add-model-provider-dialog"
 import { EditModelProviderDialog } from "./edit-model-provider-dialog"
 
-export function ModelProviderSettings() {
+interface ModelProviderSettingsProps {
+  lockedAgentType?: AgentType
+  onProvidersChanged?: () => void
+}
+
+export function ModelProviderSettings({
+  lockedAgentType,
+  onProvidersChanged,
+}: ModelProviderSettingsProps = {}) {
   const t = useTranslations("ModelProviderSettings")
   const [providers, setProviders] = useState<ModelProviderInfo[]>([])
   const [loading, setLoading] = useState(true)
-  const [filter, setFilter] = useState<AgentType | null>(null)
+  const [filter, setFilter] = useState<AgentType | null>(lockedAgentType ?? null)
   const [addDialogOpen, setAddDialogOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<ModelProviderInfo | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ModelProviderInfo | null>(
     null
   )
 
+  useEffect(() => {
+    setFilter(lockedAgentType ?? null)
+  }, [lockedAgentType])
+
   const loadProviders = useCallback(async () => {
     try {
       const rows = await listModelProviders()
       setProviders(rows)
+      onProvidersChanged?.()
     } catch {
       toast.error(t("loadFailed"))
     } finally {
       setLoading(false)
     }
-  }, [t])
+  }, [onProvidersChanged, t])
 
   useEffect(() => {
     loadProviders().catch(console.error)
@@ -92,36 +105,50 @@ export function ModelProviderSettings() {
   }, [deleteTarget, loadProviders, t])
 
   return (
-    <ScrollArea className="h-full">
-      <section className="space-y-3 px-3 pt-3 md:px-4 md:pt-4">
-        <div>
-          <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
-          <p className="text-sm text-muted-foreground">
-            {t("sectionDescription")}
-          </p>
-        </div>
-      </section>
+    <ScrollArea className={lockedAgentType ? "w-full" : "h-full"}>
+      {!lockedAgentType && (
+        <section className="space-y-3 px-3 pt-3 md:px-4 md:pt-4">
+          <div>
+            <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
+            <p className="text-sm text-muted-foreground">
+              {t("sectionDescription")}
+            </p>
+          </div>
+        </section>
+      )}
 
-      <section className="mt-4 space-y-2 px-3 pb-3 md:px-4 md:pb-4">
+      <section
+        className={
+          lockedAgentType
+            ? "space-y-3"
+            : "mt-4 space-y-2 px-3 pb-3 md:px-4 md:pb-4"
+        }
+      >
         <div className="flex items-center justify-between gap-2">
-          <Select
-            value={filter ?? "__all__"}
-            onValueChange={(v) =>
-              setFilter(v === "__all__" ? null : (v as AgentType))
-            }
-          >
-            <SelectTrigger className="h-8 w-40 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">{t("filterAll")}</SelectItem>
-              {MODEL_PROVIDER_AGENT_TYPES.map((at) => (
-                <SelectItem key={at} value={at}>
-                  {getAgentLabel(at)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {lockedAgentType ? (
+            <span className="text-xs font-medium text-foreground">
+              {t("sectionTitle")} · {getAgentLabel(lockedAgentType)}
+            </span>
+          ) : (
+            <Select
+              value={filter ?? "__all__"}
+              onValueChange={(v) =>
+                setFilter(v === "__all__" ? null : (v as AgentType))
+              }
+            >
+              <SelectTrigger className="h-8 w-40 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">{t("filterAll")}</SelectItem>
+                {MODEL_PROVIDER_AGENT_TYPES.map((at) => (
+                  <SelectItem key={at} value={at}>
+                    {getAgentLabel(at)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <Button
             size="sm"
             className="h-8 text-xs"
@@ -137,8 +164,8 @@ export function ModelProviderSettings() {
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
         ) : filteredProviders.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
-            <Server className="h-8 w-8 mb-2 opacity-40" />
+          <div className="flex flex-col items-center justify-center rounded-[10px] bg-muted/45 py-7 text-muted-foreground">
+            <Server className="h-7 w-7 mb-2 opacity-40" />
             <span className="text-xs">{t("noProviders")}</span>
           </div>
         ) : (
@@ -146,7 +173,7 @@ export function ModelProviderSettings() {
             {filteredProviders.map((p) => (
               <div
                 key={p.id}
-                className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5"
+                className="flex items-center justify-between gap-3 rounded-[10px] bg-muted/55 px-3.5 py-2.5"
               >
                 <div className="min-w-0 flex-1 flex items-center gap-3">
                   <div className="min-w-0 space-y-0.5">
@@ -189,6 +216,7 @@ export function ModelProviderSettings() {
         open={addDialogOpen}
         onOpenChange={setAddDialogOpen}
         onProviderAdded={loadProviders}
+        defaultAgentType={lockedAgentType}
       />
 
       <EditModelProviderDialog

@@ -16,9 +16,9 @@ export function folderScope(folderId?: number | null): TabScope {
     : folderId
 }
 
-/** Empty scopes are intentional while tabs follow the folder. */
-export function shouldSeedConversation(enabled: boolean, hasNoTabs: boolean) {
-  return !enabled && hasNoTabs
+/** Empty scopes stay empty and hand off to the unified Agent launcher. */
+export function shouldSeedConversation(_enabled: boolean, _hasNoTabs: boolean) {
+  return false
 }
 
 interface FolderTabsState {

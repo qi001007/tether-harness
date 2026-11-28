@@ -95,7 +95,7 @@ interface AppI18nProviderProps {
 
 export function AppI18nProvider({
   children,
-  initialLocale = "en",
+  initialLocale = "zh-CN",
   initialMessages,
 }: AppI18nProviderProps) {
   const initialAppLocale = fromIntlLocale(initialLocale)
@@ -109,7 +109,7 @@ export function AppI18nProvider({
     initialMessages ?? getFallbackMessages()
   )
   const [messagesLocale, setMessagesLocale] = useState<AppLocale>(
-    initialMessages ? initialAppLocale : "en"
+    initialMessages ? initialAppLocale : "zh_cn"
   )
 
   const systemLocaleSnapshot = useSyncExternalStore(

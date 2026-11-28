@@ -103,13 +103,13 @@ describe("a failed turn's line", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "配置 DeepSeek Key" }))
     expect(mockOpenAgentsHome).toHaveBeenCalledWith({
-      agentType: "deepseek_harness",
+      agentType: "deepseek",
       configTab: "agent",
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "模型供应商" }))
+    fireEvent.click(screen.getByRole("button", { name: "模型配置" }))
     expect(mockOpenAgentsHome).toHaveBeenCalledWith({
-      agentType: "deepseek_harness",
+      agentType: "deepseek",
       configTab: "providers",
     })
   })

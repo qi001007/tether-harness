@@ -211,10 +211,8 @@ export function TabProvider({ children }: TabProviderProps) {
   }, [agentsFresh, tabsHydrated, foldersHydrated])
 
   // Once tabs AND folders are in: drop restored drafts whose folder is gone
-  // (hydration is deliberately folder-blind), then — only if that leaves nothing
-  // at all — recover a draft so the workspace is never blank. Order matters: an
-  // orphaned draft must not suppress recovery. State is re-read after the prune
-  // because the closure's `rawTabs` predates it.
+  // (hydration is deliberately folder-blind). Empty tab sets intentionally
+  // remain empty so the workspace hands off to the unified Agent home page.
   useEffect(() => {
     if (!tabsHydrated || !foldersHydrated) return
     pruneOrphanDraftsOnce()

@@ -8,7 +8,7 @@ import {
 } from "@/lib/i18n"
 import type { AppLocale, LanguageMode } from "@/lib/types"
 
-const FALLBACK_LOCALE: AppLocale = "en"
+const FALLBACK_LOCALE: AppLocale = "zh_cn"
 
 function parseLanguageModeCookie(value: string | undefined): LanguageMode {
   return value === "manual" ? "manual" : "system"

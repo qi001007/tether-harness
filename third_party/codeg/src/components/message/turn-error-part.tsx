@@ -33,7 +33,7 @@ export function TurnErrorPart({ message }: { message: string }) {
             type="button"
             onClick={() =>
               workbenchRoute.openAgentsHome({
-                agentType: "deepseek_harness",
+                agentType: "deepseek",
                 configTab: "agent",
               })
             }
@@ -46,14 +46,14 @@ export function TurnErrorPart({ message }: { message: string }) {
             type="button"
             onClick={() =>
               workbenchRoute.openAgentsHome({
-                agentType: "deepseek_harness",
+                agentType: "deepseek",
                 configTab: "providers",
               })
             }
             className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-foreground/90 transition-colors hover:bg-muted"
           >
             <SlidersHorizontal className="size-3" />
-            模型供应商
+            模型配置
           </button>
         </div>
       )}

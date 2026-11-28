@@ -45,13 +45,20 @@ interface AddModelProviderDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onProviderAdded: () => void
+  defaultAgentType?: AgentType
 }
 
 export function AddModelProviderDialog({
   open,
   onOpenChange,
   onProviderAdded,
+  defaultAgentType,
 }: AddModelProviderDialogProps) {
+  const resolvedDefaultAgentType =
+    defaultAgentType &&
+    (MODEL_PROVIDER_AGENT_TYPES as readonly AgentType[]).includes(defaultAgentType)
+      ? defaultAgentType
+      : MODEL_PROVIDER_AGENT_TYPES[0]
   const t = useTranslations("ModelProviderSettings")
   const tCatalog = useTranslations(
     "CodexModelEditor.catalogSource"
@@ -62,9 +69,7 @@ export function AddModelProviderDialog({
   const [name, setName] = useState("")
   const [apiUrl, setApiUrl] = useState("")
   const [apiKey, setApiKey] = useState("")
-  const [agentType, setAgentType] = useState<AgentType>(
-    MODEL_PROVIDER_AGENT_TYPES[0]
-  )
+  const [agentType, setAgentType] = useState<AgentType>(resolvedDefaultAgentType)
   const [singleModel, setSingleModel] = useState("")
   const [claudeModel, setClaudeModel] = useState<ClaudeProviderModel>({})
   const [codexModel, setCodexModel] = useState<CodexModelConfig>({
@@ -75,12 +80,12 @@ export function AddModelProviderDialog({
     setName("")
     setApiUrl("")
     setApiKey("")
-    setAgentType(MODEL_PROVIDER_AGENT_TYPES[0])
+    setAgentType(resolvedDefaultAgentType)
     setSingleModel("")
     setClaudeModel({})
     setCodexModel({ customs: [] })
     setError(null)
-  }, [])
+  }, [resolvedDefaultAgentType])
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {

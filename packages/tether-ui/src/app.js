@@ -1905,10 +1905,10 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         --tether-glass-border: rgba(16, 24, 40, 0.10);
         --tether-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.65);
         --tether-glass-shadow: 0 12px 32px rgba(16, 24, 40, 0.16), 0 2px 6px rgba(16, 24, 40, 0.08);
-        --tether-topbar-bg: #efeff0;
-        --tether-activity-bg: #e8e8ea;
-        --tether-explorer-bg: #efeff1;
-        --tether-command-bg: #fafafa;
+        --tether-topbar-bg: #e9ecf1;
+        --tether-activity-bg: #e3e7ed;
+        --tether-explorer-bg: #edf0f4;
+        --tether-command-bg: #f6f7fa;
         --tether-workbench-bg: #ffffff;
         --tether-status-bg: #ececee;
         --tether-status-ink: #52545a;
@@ -1946,11 +1946,11 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         --tether-glass-border: rgba(255, 255, 255, 0.10);
         --tether-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
         --tether-glass-shadow: 0 16px 36px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
-        --tether-topbar-bg: #1B1E24;
-        --tether-activity-bg: #121418;
-        --tether-explorer-bg: #1B1E24;
-        --tether-command-bg: #1B1E24;
-        --tether-workbench-bg: #121418;
+        --tether-topbar-bg: #13161b;
+        --tether-activity-bg: #111317;
+        --tether-explorer-bg: #161920;
+        --tether-command-bg: #1b1f27;
+        --tether-workbench-bg: #1f232c;
         --tether-status-bg: #1B1E24;
         --tether-status-ink: #9CA3AF;
         --tether-tree-selected: #252931;
@@ -8316,7 +8316,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         },
           menuItem('apps', '节点详情', () => { const item = deviceMenu.device; setDeviceMenu(null); setNetworkDetailId(item.device_id) }),
           menuItem('monitor', '打开工作区', () => { const item = deviceMenu.device; setDeviceMenu(null); openDevice(item) }),
-          host && host.kind === 'app' && host.workbench && deviceMenu.device && deviceMenu.device.online
+          host && host.kind === 'app' && host.workbench && deviceMenu.device && deviceMenu.device.online && deviceMenu.device.device_id !== localId
             ? menuItem('monitor', '远程桌面', () => { void openRemoteDesktop(deviceMenu.device.device_id) })
             : null,
           menuItem('pencil', '重命名', () => renameDevice(deviceMenu.device)),
@@ -8752,19 +8752,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               value: deviceId,
               onChange: selectDevice,
               onOpenNetwork: () => selectPanel('network')
-            }),
-            host && host.kind === 'app' && host.workbench && device.online ? h('button', {
-              type: 'button',
-              title: remoteDesktopBusy ? '正在连接远程桌面…' : '远程桌面',
-              'aria-label': '远程桌面',
-              disabled: remoteDesktopBusy,
-              onClick: () => { void openRemoteDesktop(device.device_id) },
-              className: 'tether-hover tether-press',
-              style: { width: 26, height: 26, display: 'grid', placeItems: 'center', border: 0, borderRadius: 7,
-                background: 'transparent', color: C.sub, cursor: remoteDesktopBusy ? 'default' : 'pointer', opacity: remoteDesktopBusy ? 0.65 : 1 }
-            }, remoteDesktopBusy
-              ? h('span', { className: 'tether-spin', style: { display: 'grid', placeItems: 'center' } }, h(Glyph, { name: 'refresh', size: 15 }))
-              : h(Glyph, { name: 'monitor', size: 15 })) : null
+            })
           ) : h('span', { style: { color: C.mute } }, deviceSnapshot
             ? '暂无设备'
             : (stateLoading ? '正在读取设备状态…' : '设备列表暂不可用')),

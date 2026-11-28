@@ -178,31 +178,30 @@ describe("where reopen-last-closed-tab puts the tab back", () => {
     expect(ids()).toEqual([tabId(1), tabId(2), tabId(3), tabId(4)])
   })
 
-  it("rebuilds a closed-all strip ahead of the draft that replaced it", () => {
+  it("leaves tabs empty after closeAllTabs and restores closed tabs back to their slots", () => {
     seedTabs([conversationTab(1), conversationTab(2), conversationTab(3)])
     useTabStore.getState().closeAllTabs()
-    const [draft] = ids()
-    expect(useTabStore.getState().rawTabs[0].conversationId).toBeNull()
+    expect(useTabStore.getState().rawTabs).toHaveLength(0)
 
     reopenLast()
     reopenLast()
     reopenLast()
-    expect(ids()).toEqual([tabId(1), tabId(2), tabId(3), draft])
+    expect(ids()).toEqual([tabId(1), tabId(2), tabId(3)])
   })
 
-  // The replacement draft a close-all spawns IS what a reopened draft entry
-  // resolves to (per-group draft singleton), so it has to take the closed
-  // draft's slot — otherwise the strip comes back with the draft shunted to
-  // the end.
-  it("rebuilds a closed-all strip that held a draft", () => {
+  it("restores a closed-all strip that held a draft", () => {
     seedTabs([conversationTab(1), draftTab("new-1"), conversationTab(3)])
     useTabStore.getState().closeAllTabs()
-    const [draft] = ids()
+    expect(useTabStore.getState().rawTabs).toHaveLength(0)
 
     reopenLast()
     reopenLast()
     reopenLast()
-    expect(ids()).toEqual([tabId(1), draft, tabId(3)])
+    expect(useTabStore.getState().rawTabs.map((t) => t.conversationId)).toEqual([
+      1,
+      null,
+      3,
+    ])
   })
 
   it("restores a closed draft at its slot", () => {

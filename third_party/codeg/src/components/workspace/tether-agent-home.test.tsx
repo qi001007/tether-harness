@@ -68,19 +68,23 @@ vi.mock("@/components/agent-icon", () => ({ AgentIcon: () => null }))
 vi.mock("@/components/workbench/workbench-page-title", () => ({
   WorkbenchPageTitle: () => null,
 }))
-vi.mock("@/components/settings/acp-agent-settings", () => ({
-  AcpAgentSettings: ({ initialAgentType }: { initialAgentType?: string | null }) => (
-    <div data-testid="drawer-acp">{initialAgentType}</div>
-  ),
+vi.mock("@/components/settings/deepseek-config-panel", () => ({
+  DEEPSEEK_DEFAULT_BASE_URL: "https://api.deepseek.com",
+  DeepSeekConfigPanel: () => <div data-testid="inline-deepseek-config" />,
+}))
+vi.mock("@/components/settings/deepseek-model-list-editor", () => ({
+  DeepSeekModelListEditor: () => <div data-testid="inline-deepseek-models" />,
 }))
 vi.mock("@/components/settings/model-provider-settings", () => ({
-  ModelProviderSettings: () => <div data-testid="drawer-providers" />,
+  ModelProviderSettings: ({ lockedAgentType }: { lockedAgentType?: string }) => (
+    <div data-testid="inline-providers">{lockedAgentType ?? "all"}</div>
+  ),
 }))
 vi.mock("@/components/settings/mcp-settings", () => ({
-  McpSettings: () => <div data-testid="drawer-mcp" />,
+  McpSettings: () => <div data-testid="inline-mcp" />,
 }))
 vi.mock("@/components/settings/skills-settings", () => ({
-  SkillsSettings: () => <div data-testid="drawer-skills" />,
+  SkillsSettings: () => <div data-testid="inline-skills" />,
 }))
 vi.mock("@/components/ui/dropdown-menu", async () => {
   return {
@@ -115,7 +119,14 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
   }
 })
 vi.mock("@/lib/api", () => ({
+  acpDetectAgentLocalVersion: vi.fn(),
+  acpDownloadAgentBinary: vi.fn(),
+  acpPreflight: vi.fn(),
+  acpUpdateAgentConfig: vi.fn(),
   acpUpdateAgentPreferences: vi.fn(),
+  acpUpdateSystemAgent: vi.fn(),
+  codexPollDeviceCode: vi.fn(),
+  codexRequestDeviceCode: vi.fn(),
   listModelProviders: mocks.listModelProviders,
   createModelProvider: mocks.createModelProvider,
 }))
@@ -243,21 +254,40 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     expect(mocks.openNewConversationTab).not.toHaveBeenCalled()
   })
 
-  it("opens the Config Drawer and switches between native settings panels", () => {
+  it("switches inline segmented tabs without mounting a nested drawer", () => {
     render(<TetherAgentPage />)
-    fireEvent.click(screen.getByRole("button", { name: "配置" }))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
 
-    expect(screen.getByRole("dialog", { name: "Agent 配置抽屉" })).toBeInTheDocument()
-    expect(screen.getByTestId("drawer-acp")).toHaveTextContent("codex")
+    fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(screen.getByText(/ChatGPT 账号登录/)).toBeInTheDocument()
+    expect(screen.getByTestId("inline-providers")).toHaveTextContent("codex")
 
-    fireEvent.click(screen.getByRole("tab", { name: "模型供应商" }))
-    expect(screen.getByTestId("drawer-providers")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("tab", { name: "MCP 与 Skills" }))
+    expect(screen.getByTestId("inline-mcp")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("tab", { name: "MCP" }))
-    expect(screen.getByTestId("drawer-mcp")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Skills" }))
+    expect(screen.getByTestId("inline-skills")).toBeInTheDocument()
+  })
 
-    fireEvent.click(screen.getByRole("tab", { name: "Skills" }))
-    expect(screen.getByTestId("drawer-skills")).toBeInTheDocument()
+  it("wires canonical deepseek agent to inline DeepSeekConfigPanel and DeepSeekModelListEditor", () => {
+    const prevAgent = mocks.agent
+    mocks.agent = {
+      agent_type: "deepseek",
+      name: "DeepSeek Harness",
+      enabled: true,
+      available: true,
+      env: {},
+      distribution_type: "custom",
+    }
+    try {
+      render(<TetherAgentPage />)
+      fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))
+      expect(screen.getByTestId("inline-deepseek-config")).toBeInTheDocument()
+      expect(screen.getByTestId("inline-deepseek-models")).toBeInTheDocument()
+    } finally {
+      mocks.agent = prevAgent
+    }
   })
 
   it("connects local Magpie gateway once when host reports it running", async () => {

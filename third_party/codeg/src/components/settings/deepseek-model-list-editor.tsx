@@ -396,7 +396,7 @@ export function DeepSeekModelListEditor({
     !draft.some((model) => model.id.trim() === effectiveLaunchModel)
 
   return (
-    <div className="space-y-3 rounded-md border bg-muted/10 p-3">
+    <div className="space-y-3 rounded-[10px] bg-muted/55 p-4">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <label className="text-xs font-medium">{t("title")}</label>

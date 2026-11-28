@@ -42,7 +42,6 @@ import {
   clearMessageInputDraftV2,
   hasLiveComposerContent,
   loadMessageInputDraftV2,
-  moveMessageInputDraft,
   sweepOrphanDraftKeys,
 } from "@/lib/message-input-draft"
 import { discardAskSelectionPrompts } from "@/lib/ask-selection-handoff"
@@ -1483,48 +1482,6 @@ function resolveAgentForFolder(
   })
 }
 
-function makeReplacementDraftTab(preferred?: TabItemInternal): TabItemInternal {
-  const { folders, allFolders } = useAppWorkspaceStore.getState()
-  // A closing chat-mode tab (its hidden chat folder, or the in-memory draft
-  // flag) must not seed the replacement draft — that folder is hidden from
-  // folder lists and has no real project cwd. Fall back to a real folder.
-  // Detection reads `allFolders` (the in-memory draft flag is dropped on reload,
-  // and `folders` excludes chat folders after refetch), while the fallback pool
-  // reads the user-facing `folders`.
-  const preferredIsChat =
-    preferred?.isChat === true ||
-    allFolders.find((f) => f.id === preferred?.folderId)?.kind === "chat"
-  const nonChatFallbackId = folders.find((f) => f.kind !== "chat")?.id ?? 0
-  const folderId = preferredIsChat
-    ? nonChatFallbackId
-    : (preferred?.folderId ?? nonChatFallbackId)
-  const workingDir = preferredIsChat
-    ? (folders.find((f) => f.id === folderId)?.path ?? "")
-    : (preferred?.workingDir ??
-      folders.find((f) => f.id === folderId)?.path ??
-      "")
-  // If we have a preferred (closing) tab, inherit BOTH its agent and its
-  // provisional flag — never silently launder a system best-guess into a
-  // confirmed value just because the source tab was closed.
-  const { agentType, provisional } = preferred?.agentType
-    ? {
-        agentType: preferred.agentType,
-        provisional: preferred.agentTypeProvisional ?? false,
-      }
-    : resolveAgentForFolder(folderId, null)
-  return {
-    id: makeNewConversationTabId(),
-    kind: "conversation",
-    folderId,
-    conversationId: null,
-    agentType,
-    title: runtime.labels.newConversation,
-    isPinned: true,
-    workingDir,
-    agentTypeProvisional: provisional,
-  }
-}
-
 function initialTabState() {
   return {
     rawTabs: [] as TabItemInternal[],
@@ -1681,19 +1638,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       if (useFolderTabsStore.getState().enabled && !next.some(isTabInScope)) {
         set({ rawTabs: next, activeTabId: null })
       } else if (next.length === 0) {
-        if (useAppWorkspaceStore.getState().folders.length === 0) {
-          set({ rawTabs: [], activeTabId: null })
-        } else {
-          const replacementTab = makeReplacementDraftTab(closingTab)
-          set({ rawTabs: [replacementTab], activeTabId: replacementTab.id })
-          if (closingDraftKey) {
-            draftKeyHandedOver = true
-            moveMessageInputDraft(
-              closingDraftKey,
-              buildNewConversationDraftStorageKey(replacementTab.id)
-            )
-          }
-        }
+        set({ rawTabs: [], activeTabId: null })
       } else if (tabId === prevState.activeTabId) {
         // Pick the neighbor within the closed tab's group; when the group
         // emptied, fall to the neighboring group's selected tab. While tabs
@@ -1839,14 +1784,9 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
 
     const prevState = get()
-    const seedTab =
-      prevState.rawTabs.find(
-        (t) =>
-          t.kind === "conversation" && t.conversationId == null && t.workingDir
-      ) ??
-      prevState.rawTabs.find((t) => t.id === prevState.activeTabId) ??
-      prevState.rawTabs[0]
-    const replacementTab = makeReplacementDraftTab(seedTab)
+    if (prevState.rawTabs.length === 0 && prevState.activeTabId == null) {
+      return
+    }
     for (const [tab, slot] of batchCloseSlots(prevState.rawTabs)) {
       if (tab.kind === "terminal") {
         if (tab.terminalId) void terminalKill(tab.terminalId).catch(() => {})
@@ -1854,9 +1794,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         pushClosedTab(snapshotConversationTab(tab, slot))
       }
     }
-    set({ rawTabs: [replacementTab], activeTabId: replacementTab.id })
+    set({ rawTabs: [], activeTabId: null })
     recomputeTabs()
-    runtime.activateConversationPane()
   },
 
   closeTabsByFolder: (folderId) => {
@@ -2513,7 +2452,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       kind: "terminal",
       folderId,
       conversationId: null,
-      agentType: options?.agentType ?? "deepseek_harness",
+      agentType: options?.agentType ?? "deepseek",
       title: options?.title ?? "终端",
       isPinned: true,
       workingDir,
@@ -3544,22 +3483,10 @@ function applyRemoteSnapshot(change: TabsChanged) {
     }
   }
 
-  // Never leave the workspace blank: synthesize a draft when empty.
+  // Leave empty tab sets empty so the workbench hands off to the unified Agent page.
   if (nextTabs.length === 0) {
-    if (folders.length === 0 || useFolderTabsStore.getState().enabled) {
-      lastSavedPayload = diverged ? null : JSON.stringify([])
-      useTabStore.setState({ rawTabs: [], activeTabId: null })
-      recomputeTabs()
-      return
-    }
-    const replacement = makeReplacementDraftTab()
-    lastSavedPayload = diverged
-      ? null
-      : JSON.stringify(buildPersistItems([replacement], replacement.id))
-    useTabStore.setState({
-      rawTabs: [replacement],
-      activeTabId: replacement.id,
-    })
+    lastSavedPayload = diverged ? null : JSON.stringify([])
+    useTabStore.setState({ rawTabs: [], activeTabId: null })
     recomputeTabs()
     return
   }

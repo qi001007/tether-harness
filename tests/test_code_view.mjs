@@ -47,7 +47,7 @@ test('the file workspace uses distinct colour layers without hard pane borders',
   assert.match(source, /className: 'tether-breadcrumbs'/)
   assert.match(source, /className: 'tether-editor-status'/)
   assert.match(source, /--tether-status-bg: #ececee/)
-  assert.match(source, /--tether-explorer-bg: #efeff1/)
+  assert.match(source, /--tether-explorer-bg: #edf0f4/)
   assert.match(source, /--tether-tree-selected: #dedfe2/)
   assert.match(source, /\.tether-activity-button\[data-selected=true\] \{ color: var\(--dsw-alias-state-business-primary, #1570ef\) !important; background: color-mix\(/)
   assert.equal(source.includes('--tether-status-bg: #1f6feb'), false, 'light workbench has no blue status strip')

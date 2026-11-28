@@ -348,7 +348,6 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
   )
 
   const { isConversations } = useWorkbenchRoute()
-  const hasRouteStrip = useHasWorkbenchRouteStrip()
   const { isOpen: sidebarOpen } = useSidebarContext()
   const { isOpen: auxOpen } = useAuxPanelContext()
   const { isMac, isWindows, isLinux } = usePlatform()
@@ -451,7 +450,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                   TOP-edge strips re-create the corner reserves themselves (see
                   SplitStripCornerReserve in conversation-detail-panel). */}
                 {!isConvSplit && (
-                  <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg">
+                  <div className="flex h-10 shrink-0 items-stretch bg-sidebar ws-surface-sidebar ws-transparent-bg">
                     <ChromeReserve width={leftCornerWidth} />
                     <div className="flex min-w-0 flex-1 items-stretch">
                       {showConvStrip ? (
@@ -571,7 +570,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                     hairline bottom border (ws-strip-line) sits under the reserves
                     and inactive tabs, arching over the active tab (the active
                     browser-tab-item's `::after`) — same as the conversation column. */}
-                <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg">
+                <div className="flex h-10 shrink-0 items-stretch bg-sidebar ws-surface-sidebar ws-transparent-bg">
                   {fileHoldsLeft && <ChromeReserve width={leftCornerWidth} />}
                   <div className="flex min-w-0 flex-1 items-stretch">
                     <FileWorkspaceTabBar />
@@ -609,12 +608,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
               it legible over a background image) — which is why its left
               reserve, sliding with the sidebar like the tab strips' do, draws
               no strip hairline of its own. */}
-          <div
-            className={cn(
-              "flex h-10 shrink-0 items-stretch",
-              hasRouteStrip && "border-b border-border/50 ws-chrome-border"
-            )}
-          >
+          <div className="flex h-10 shrink-0 items-stretch">
             <ChromeReserve width={leftCornerWidth} line={false} />
             <WorkbenchRouteStrip />
             <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
@@ -668,7 +662,7 @@ function MobileWorkspaceContent({ children }: { children: React.ReactNode }) {
         // (opaque normally, transparent under a workspace background image).
         <div className="absolute inset-0 z-40 flex flex-col bg-background ws-transparent-bg">
           {hasRouteStrip ? (
-            <div className="flex h-10 shrink-0 items-stretch border-b border-border/50 ws-chrome-border">
+            <div className="flex h-10 shrink-0 items-stretch">
               <WorkbenchRouteStrip />
               <div className="min-w-0 flex-1" />
             </div>

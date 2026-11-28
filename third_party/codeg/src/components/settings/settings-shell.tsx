@@ -176,7 +176,7 @@ export function SettingsShell({ children }: SettingsShellProps) {
       <div className="flex-1 min-h-0 flex">
         {/* Desktop sidebar */}
         {!isMobile && (
-          <aside className="flex min-h-0 w-56 shrink-0 flex-col border-r px-2 py-3">
+          <aside className="flex min-h-0 w-56 shrink-0 flex-col bg-sidebar px-2 py-3">
             {navContent}
           </aside>
         )}

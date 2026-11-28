@@ -106,7 +106,7 @@ export function GroupSplitHandle({
     >
       <div
         className={cn(
-          "bg-border transition-[width,height,background-color] duration-150 ease-out",
+          "bg-transparent transition-[width,height,background-color] duration-150 ease-out",
           verticalLine
             ? cn(
                 "h-full",

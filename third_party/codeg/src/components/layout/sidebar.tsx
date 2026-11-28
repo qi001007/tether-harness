@@ -230,8 +230,8 @@ export function Sidebar() {
           // frosted status bar) to stay legible. Mobile (Drawer): keep the original
           // title padding + a full-strength divider — mobile is unchanged.
           isMobile
-            ? "border-b border-border pl-4"
-            : "border-b border-border/50 ws-chrome-border pl-0"
+            ? "pl-4"
+            : "pl-0"
         )}
       >
         {isMobile ? (

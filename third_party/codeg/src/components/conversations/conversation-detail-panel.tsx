@@ -69,10 +69,10 @@ import { SessionConfigStaleBanner } from "@/components/chat/session-config-stale
 import { PiProjectTrustBanner } from "@/components/chat/pi-project-trust-banner"
 import { FeedbackNotesDisplay } from "@/components/chat/feedback-notes-display"
 import { FeedbackDialog } from "@/components/chat/feedback-dialog"
+import { AgentIcon } from "@/components/agent-icon"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
-import { AgentSelector } from "@/components/chat/agent-selector"
 import { ChatInput } from "@/components/chat/chat-input"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { TileScrollContainer } from "@/components/conversations/tile-scroll-container"
@@ -318,8 +318,6 @@ const ConversationTabView = memo(function ConversationTabView({
     pinTab,
     openNewConversationTab,
     closeTab,
-    confirmDraftAgent,
-    setDraftAgentFromFallback,
   } = useTabActions()
   const {
     appendOptimisticTurn,
@@ -374,8 +372,6 @@ const ConversationTabView = memo(function ConversationTabView({
     getSavedModeId(agentType)
   )
   const [sendSignal, setSendSignal] = useState(0)
-  const [agentsLoaded, setAgentsLoaded] = useState(false)
-  const [usableAgentCount, setUsableAgentCount] = useState(0)
   const [composerDiagnosticsOpen, setComposerDiagnosticsOpen] = useState(false)
   const [agentConnectError, setAgentConnectError] = useState<string | null>(
     null
@@ -643,7 +639,8 @@ const ConversationTabView = memo(function ConversationTabView({
     (hasPersistedConversation ||
       (ownTab?.forceAgentSelection === true
         ? forcedAgentAvailable
-        : agentsLoaded && usableAgentCount > 0)) &&
+        : acpAgentsFresh &&
+          acpAgents.some((agent) => agent.enabled && agent.available))) &&
     !awaitingHistoricalSessionId &&
     // Skip the doomed auto-connect for a not-installed agent ONLY in the draft
     // surfaces, where the persistent install banner explains it instead. A
@@ -1549,40 +1546,6 @@ const ConversationTabView = memo(function ConversationTabView({
   // a late-returning disconnect would dispatch CONNECTION_REMOVED by
   // contextKey and wipe the new connection's frontend state, leaving a
   // backend orphan.
-  const handleAgentSelect = useCallback(
-    (nextAgentType: AgentType) => {
-      if (nextAgentType === selectedAgentRef.current) return
-      if (dbConvIdRef.current) return
-
-      setDraftAgentType(nextAgentType)
-      setModeId(getSavedModeId(nextAgentType))
-      setAgentConnectError(null)
-      // Real user click — clear the provisional flag so TabProvider's
-      // correction effect leaves this tab alone.
-      confirmDraftAgent(tabId, nextAgentType)
-    },
-    [confirmDraftAgent, tabId]
-  )
-
-  // AgentSelector auto-fallback: the requested default agent was missing
-  // or unavailable, so it picked a substitute on its own. Sync local UI
-  // state (so the connection points at the right agent immediately) but
-  // mark the tab as still provisional — TabProvider's correction effect
-  // will re-resolve against the folder's saved default once all three
-  // hydration gates are open, and overwrite this substitute if needed.
-  const handleAgentFallback = useCallback(
-    (nextAgentType: AgentType) => {
-      if (nextAgentType === selectedAgentRef.current) return
-      if (dbConvIdRef.current) return
-
-      setDraftAgentType(nextAgentType)
-      setModeId(getSavedModeId(nextAgentType))
-      setAgentConnectError(null)
-      setDraftAgentFromFallback(tabId, nextAgentType)
-    },
-    [setDraftAgentFromFallback, tabId]
-  )
-
   const handleModeChange = useCallback(
     (newModeId: string) => {
       setModeId(newModeId)
@@ -2428,38 +2391,22 @@ const ConversationTabView = memo(function ConversationTabView({
             <div className="flex-1" />
             <div className="mx-auto flex w-full chat-content-w shrink-0 flex-col gap-4 px-4 py-4">
               <div className="flex justify-center">
-                {ownTab?.forceAgentSelection ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openAgentsHome(
-                        folder ? { projectId: folder.id } : undefined
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  >
-                    <span>{folder?.name ? `${folder.name} · ` : ""}</span>
-                    <span className="font-medium text-foreground">
-                      {getAgentLabel(selectedAgent)}
-                    </span>
-                  </button>
-                ) : (
-                  <AgentSelector
-                    align="center"
-                    defaultAgentType={selectedAgent}
-                    onSelect={handleAgentSelect}
-                    onFallback={handleAgentFallback}
-                    onAgentsLoaded={(agents) => {
-                      setAgentsLoaded(true)
-                      setUsableAgentCount(
-                        agents.filter((agent) => agent.enabled && agent.available)
-                          .length
-                      )
-                    }}
-                    onOpenAgentsSettings={handleOpenAgentsSettings}
-                    disabled={dbConversationId != null}
-                  />
-                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAgentsHome(
+                      folder ? { projectId: folder.id } : undefined
+                    )
+                  }
+                  disabled={dbConversationId != null}
+                  className="inline-flex items-center gap-2 rounded-full bg-muted px-3.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground disabled:pointer-events-none disabled:opacity-75"
+                >
+                  <AgentIcon agentType={selectedAgent} className="size-4 shrink-0" />
+                  {folder?.name ? <span>{folder.name} ·</span> : null}
+                  <span className="font-medium text-foreground">
+                    {getAgentLabel(selectedAgent)}
+                  </span>
+                </button>
               </div>
               {composerBlockedMessage ? (
                 <div className="flex w-full items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
@@ -2523,21 +2470,20 @@ const ConversationTabView = memo(function ConversationTabView({
       ) : showDraftHeader ? (
         <div className="flex h-full min-h-0 flex-col">
           <div className="px-4 pt-3 pb-2">
-            <AgentSelector
-              defaultAgentType={selectedAgent}
-              onSelect={handleAgentSelect}
-              onFallback={handleAgentFallback}
-              onAgentsLoaded={(agents) => {
-                setAgentsLoaded(true)
-                setUsableAgentCount(
-                  agents.filter((agent) => agent.enabled && agent.available)
-                    .length
-                )
-              }}
-              onOpenAgentsSettings={handleOpenAgentsSettings}
-              // Same draft/saved rule as the welcome-mode picker above.
+            <button
+              type="button"
+              onClick={() =>
+                openAgentsHome(folder ? { projectId: folder.id } : undefined)
+              }
               disabled={dbConversationId != null}
-            />
+              className="inline-flex items-center gap-2 rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground disabled:pointer-events-none disabled:opacity-75"
+            >
+              <AgentIcon agentType={selectedAgent} className="size-4 shrink-0" />
+              {folder?.name ? <span>{folder.name} ·</span> : null}
+              <span className="font-medium text-foreground">
+                {getAgentLabel(selectedAgent)}
+              </span>
+            </button>
             {composerBlockedMessage ? (
               <div className="mt-2 flex w-full items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
                 <button
@@ -3194,7 +3140,7 @@ export function ConversationDetailPanel() {
             takes over the unsplit strip's maximize/restore button — the
             column has one, so only one strip may carry it. */}
         {isSplit && (
-          <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg">
+          <div className="flex h-10 shrink-0 items-stretch bg-sidebar ws-surface-sidebar ws-transparent-bg">
             {touchesLeft && <SplitStripCornerReserve side="left" />}
             <TabBar groupId={groupId} maximizeControl={touchesRight} />
             {touchesRight && <SplitStripCornerReserve side="right" />}

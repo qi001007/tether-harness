@@ -155,7 +155,7 @@ export function AuxPanelTabRail({
         // the settings button of the corner overlay above (`pr-3` + half an
         // `h-6 w-6` button, both rem, so they stay lined up at any zoom), and
         // within a pixel of the Windows/Linux close button's centre.
-        "flex w-12 shrink-0 flex-col items-center border-s border-border py-1.5 ws-chrome-border",
+        "flex w-12 shrink-0 flex-col items-center bg-sidebar/55 py-1.5",
         !visible && "hidden"
       )}
     >

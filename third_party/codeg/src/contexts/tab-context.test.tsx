@@ -327,7 +327,7 @@ describe("TabProvider tab state transitions", () => {
     expect(screen.getByTestId("active")).toHaveTextContent("conv-1-codex-1")
   })
 
-  it("creates and activates a replacement draft when closing the last tab with folders available", () => {
+  it("leaves tabs empty when closing the last tab so Agent home takes over", () => {
     renderTabs()
 
     expect(latestContext).not.toBeNull()
@@ -338,9 +338,8 @@ describe("TabProvider tab state transitions", () => {
       latestContext?.closeTab("conv-1-codex-1")
     })
 
-    const tabsText = screen.getByTestId("tabs").textContent ?? ""
-    expect(tabsText).toMatch(/^new-/)
-    expect(screen.getByTestId("active")).toHaveTextContent(tabsText)
+    expect(screen.getByTestId("tabs")).toHaveTextContent("")
+    expect(screen.getByTestId("active")).toHaveTextContent("none")
   })
 
   it("clears the active tab when closing the last tab with no folders available", () => {
@@ -462,7 +461,7 @@ describe("TabProvider tab state transitions", () => {
     expect(draft?.folderId).toBe(0)
   })
 
-  it("seeds a non-chat replacement draft when closing a bound chat tab whose folder is filtered from the open list", () => {
+  it("clears tabs when closing a bound chat tab whose folder is filtered from the open list", () => {
     const chatFolder: FolderDetail = {
       id: 42,
       name: "Chat",
@@ -493,15 +492,11 @@ describe("TabProvider tab state transitions", () => {
       latestContext?.closeTab("conv-42-codex-5")
     })
 
-    const replId = latestContext?.activeTabId ?? ""
-    const repl = latestContext?.tabs.find((t) => t.id === replId)
-    expect(replId).toMatch(/^new-/)
-    expect(repl?.conversationId).toBeNull()
-    expect(repl?.folderId).not.toBe(42)
-    expect(repl?.isChat ?? false).toBe(false)
+    expect(latestContext?.tabs).toEqual([])
+    expect(latestContext?.activeTabId).toBeNull()
   })
 
-  it("retargets the replacement draft when reopening a closed draft for another folder in the same batch", async () => {
+  it("opens a fresh draft for another folder after closing the previous draft in the same batch", async () => {
     renderTabs()
 
     expect(latestContext).not.toBeNull()
@@ -518,13 +513,12 @@ describe("TabProvider tab state transitions", () => {
       latestContext?.openNewConversationTab(2, "/other")
     })
 
-    const replacementTabId = screen.getByTestId("tabs").textContent ?? ""
-    expect(replacementTabId).toMatch(/^new-/)
-    expect(replacementTabId).not.toBe(draftTabId)
-    expect(screen.getByTestId("active")).toHaveTextContent(replacementTabId)
+    const nextTabId = screen.getByTestId("tabs").textContent ?? ""
+    expect(nextTabId).toMatch(/^new-/)
+    expect(nextTabId).not.toBe(draftTabId)
+    expect(screen.getByTestId("active")).toHaveTextContent(nextTabId)
 
     await waitFor(() => {
-      expect(disconnectMock).toHaveBeenCalledWith(replacementTabId)
       expect(screen.getByTestId("active-folder")).toHaveTextContent("2")
     })
   })
@@ -876,7 +870,7 @@ describe("TabProvider cross-client sync", () => {
     expect(tabsText).toContain(draftId ?? "")
   })
 
-  it("synthesizes a replacement draft when a remote snapshot is empty", async () => {
+  it("leaves tabs empty when a remote snapshot is empty", async () => {
     listOpenedTabsMock.mockResolvedValue({ items: [tabItem(1, 1)], version: 1 })
     await renderHydrated()
     expect(screen.getByTestId("tabs")).toHaveTextContent("conv-1-codex-1")
@@ -885,9 +879,8 @@ describe("TabProvider cross-client sync", () => {
       tabsChangedHandler?.({ version: 2, origin: "x", tabs: [] })
     })
 
-    const tabsText = screen.getByTestId("tabs").textContent ?? ""
-    expect(tabsText).toMatch(/^new-/)
-    expect(screen.getByTestId("active")).toHaveTextContent(tabsText)
+    expect(screen.getByTestId("tabs")).toHaveTextContent("")
+    expect(screen.getByTestId("active")).toHaveTextContent("none")
   })
 
   it("drops a remote change at or below the current version", async () => {
@@ -1454,94 +1447,37 @@ describe("TabProvider post-hydration recovery", () => {
     return latestContext?.tabs.find((t) => t.id === latestContext?.activeTabId)
   }
 
-  it("restores a draft on the hinted folder when it still exists", async () => {
+  it("keeps empty hydration free of automatic draft tabs so Agent home takes over", async () => {
     loadLastActiveContextMock.mockReturnValue({
       folderId: 2,
       isChat: false,
     })
     await renderHydrated()
-    await waitFor(() =>
-      expect(screen.getByTestId("active-folder")).toHaveTextContent("2")
-    )
-    expect(activeTab()?.id).toMatch(/^new-/)
-    expect(activeTab()?.conversationId).toBeNull()
+    await act(async () => {})
+    expect(latestContext?.tabs ?? []).toHaveLength(0)
+    expect(screen.getByTestId("active")).toHaveTextContent("none")
   })
 
-  it("falls back to the first folder when the hinted folder is gone", async () => {
-    loadLastActiveContextMock.mockReturnValue({
-      folderId: 999,
-      isChat: false,
-    })
-    await renderHydrated()
-    await waitFor(() =>
-      expect(screen.getByTestId("active-folder")).toHaveTextContent("1")
-    )
-    expect(activeTab()?.conversationId).toBeNull()
-  })
-
-  it("restores chat mode when the hint is a chat draft", async () => {
-    loadLastActiveContextMock.mockReturnValue({
-      folderId: 0,
-      isChat: true,
-    })
-    await renderHydrated()
-    await waitFor(() =>
-      expect(screen.getByTestId("active")).not.toHaveTextContent("none")
-    )
-    expect(activeTab()?.isChat).toBe(true)
-    expect(activeTab()?.folderId).toBe(0)
-    expect(activeTab()?.conversationId).toBeNull()
-  })
-
-  it("synthesizes a first-folder draft when there is no hint", async () => {
-    await renderHydrated()
-    await waitFor(() =>
-      expect(screen.getByTestId("active-folder")).toHaveTextContent("1")
-    )
-    expect(activeTab()?.id).toMatch(/^new-/)
-    expect(activeTab()?.conversationId).toBeNull()
-  })
-
-  it("synthesizes a chat draft when there are no folders (never blank)", async () => {
+  it("does not synthesize drafts when folders list is empty", async () => {
     act(() => {
       useAppWorkspaceStore.setState({ folders: [], allFolders: [] })
     })
     await renderHydrated()
-    await waitFor(() =>
-      expect(screen.getByTestId("active")).not.toHaveTextContent("none")
-    )
-    // An active tab exists → the panel is not blank and the sidebar is enabled.
-    expect(screen.getByTestId("tabs").textContent ?? "").toMatch(/^new-/)
-    expect(activeTab()?.isChat).toBe(true)
+    await act(async () => {})
+    expect(latestContext?.tabs ?? []).toHaveLength(0)
+    expect(screen.getByTestId("active")).toHaveTextContent("none")
   })
 
-  it("recovers only once — a later remote snapshot adds no second draft", async () => {
+  it("persists the active draft context once a draft is opened explicitly", async () => {
     await renderHydrated()
-    await waitFor(() =>
-      expect(screen.getByTestId("active")).not.toHaveTextContent("none")
-    )
-    const draftId = latestContext?.activeTabId
     act(() => {
-      tabsChangedHandler?.({ version: 1, origin: "x", tabs: [tabItem(1, 1)] })
+      latestContext?.openNewConversationTab(1, "/repo")
     })
-    const drafts =
-      latestContext?.tabs.filter((t) => t.conversationId == null) ?? []
-    expect(drafts).toHaveLength(1)
-    expect(drafts[0]?.id).toBe(draftId)
-  })
-
-  it("persists the active draft's context for the next launch", async () => {
-    await renderHydrated()
     await waitFor(() =>
       expect(saveLastActiveContextMock).toHaveBeenCalledWith(
         expect.objectContaining({ folderId: 1, isChat: false })
       )
     )
-  })
-
-  it("clears the hint once a real conversation is focused", async () => {
-    await renderHydrated()
-    await waitFor(() => expect(saveLastActiveContextMock).toHaveBeenCalled())
     clearLastActiveContextMock.mockClear()
     act(() => {
       latestContext?.openTab(1, 1, "codex", true, "First")
