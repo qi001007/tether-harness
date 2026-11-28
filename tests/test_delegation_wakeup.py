@@ -1,8 +1,13 @@
-"""Unit tests for DelegationWakeupWatcher auto-wakeup and guardrails."""
+"""Unit and loopback HTTP integration tests for DelegationWakeupWatcher."""
 
 from __future__ import annotations
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import threading
 import unittest
+import urllib.error
+import urllib.request
 
 from tether.node.delegation_wakeup import DelegationWakeupWatcher
 
@@ -224,6 +229,168 @@ class TestDelegationWakeupWatcher(unittest.TestCase):
         active.clear()
         self.assertEqual(watcher.poll_once(), [])
         self.assertEqual(len(prompts), 1)
+
+
+class TestDelegationWakeupLoopbackHttp(unittest.TestCase):
+    def test_loopback_http_lifecycle_pending_permission_prompting_retry_and_wakeup(self) -> None:
+        clock = _FakeClock(start=200.0)
+        token = "loopback-secret-token"
+        lock = threading.Lock()
+        state = {
+            "status": "connected",
+            "pending_permission": None,
+            "active_delegations": [
+                {
+                    "parent_tool_use_id": "tu-http-1",
+                    "child_connection_id": "child-http-1",
+                    "child_conversation_id": 77,
+                    "agent_type": "codex",
+                }
+            ],
+            "prompt_calls": 0,
+            "prompts": [],
+        }
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                if self.headers.get("Authorization") != f"Bearer {token}":
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length).decode("utf-8") if length else "{}"
+                payload = json.loads(raw or "{}")
+                cmd = self.path.removeprefix("/api/")
+                with lock:
+                    if cmd == "acp_list_connections":
+                        resp = [{"id": "parent-http", "agent_type": "claude", "status": state["status"]}]
+                    elif cmd == "acp_get_session_snapshot":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        body = {
+                            "status": state["status"],
+                            "pending_permission": state["pending_permission"],
+                            "active_delegations": list(state["active_delegations"]),
+                        }
+                        self.wfile.write(json.dumps(body).encode("utf-8"))
+                        return
+                    elif cmd == "acp_prompt":
+                        state["prompt_calls"] += 1
+                        if state["prompt_calls"] == 1:
+                            self.send_response(500)
+                            self.end_headers()
+                            self.wfile.write(b'{"error":"transient"}')
+                            return
+                        state["prompts"].append(payload)
+                        resp = {"ok": True}
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(resp).encode("utf-8"))
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def api_post(command: str, args: dict, timeout: float):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/{command}",
+                data=json.dumps(args or {}).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                text = resp.read().decode("utf-8")
+                return json.loads(text) if text else None
+
+        try:
+            watcher = DelegationWakeupWatcher(
+                api_post,
+                poll_interval=0.1,
+                settle_grace=3.0,
+                max_send_retries=3,
+                clock=clock,
+            )
+            # 1. Track active delegation #1 over real HTTP; parent resumes prompting on its own -> skipped cleanly.
+            self.assertEqual(watcher.poll_once(), [])
+            with lock:
+                state["active_delegations"].clear()
+            self.assertEqual(watcher.poll_once(), [])  # queued as pending
+            with lock:
+                state["status"] = "prompting"
+            self.assertEqual(watcher.poll_once(), [])  # self-resumed -> never double-prompt
+            with lock:
+                state["status"] = "connected"
+            clock.now += 5.0
+            self.assertEqual(watcher.poll_once(), [])
+            with lock:
+                self.assertEqual(state["prompts"], [])
+
+            # 2. Track active delegation #2 -> ends while pending_permission blocks -> unblocks -> HTTP 500 retry -> wakeup succeeds!
+            with lock:
+                state["active_delegations"].append(
+                    {
+                        "parent_tool_use_id": "tu-http-2",
+                        "child_connection_id": "child-http-2",
+                        "child_conversation_id": 78,
+                        "agent_type": "codex",
+                    }
+                )
+            self.assertEqual(watcher.poll_once(), [])
+
+            with lock:
+                state["active_delegations"].clear()
+                state["pending_permission"] = {"request_id": "perm-1"}
+            self.assertEqual(watcher.poll_once(), [])  # queued at clock.now
+            clock.now += 5.0
+            self.assertEqual(watcher.poll_once(), [])  # held by pending_permission
+            with lock:
+                self.assertEqual(state["prompt_calls"], 0)
+
+            # Unblock permission -> settle_grace already elapsed -> first acp_prompt returns HTTP 500 -> backoff queued.
+            with lock:
+                state["pending_permission"] = None
+            self.assertEqual(watcher.poll_once(), [])
+            with lock:
+                self.assertEqual(state["prompt_calls"], 1)
+                self.assertEqual(state["prompts"], [])
+
+            # Before retry backoff elapses (+2s), not sent yet; after +2.5s -> succeeds!
+            clock.now += 1.0
+            self.assertEqual(watcher.poll_once(), [])
+            clock.now += 1.5
+            woken = watcher.poll_once()
+            self.assertEqual(woken, [("parent-http", "tu-http-2")])
+            with lock:
+                self.assertEqual(state["prompt_calls"], 2)
+                self.assertEqual(len(state["prompts"]), 1)
+                prompt_text = state["prompts"][0]["blocks"][0]["text"]
+                self.assertIn("后台协同通知", prompt_text)
+                self.assertIn("codex", prompt_text)
+                self.assertIn("#78", prompt_text)
+                self.assertEqual(state["prompts"][0]["connectionId"], "parent-http")
+
+            # 3. Subsequent idle poll does not duplicate wakeup.
+            clock.now += 5.0
+            self.assertEqual(watcher.poll_once(), [])
+            with lock:
+                self.assertEqual(len(state["prompts"]), 1)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

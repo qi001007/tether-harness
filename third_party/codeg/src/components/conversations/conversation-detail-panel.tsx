@@ -2579,6 +2579,7 @@ const TerminalTabView = memo(function TerminalTabView({
   initialCommand,
   isActive,
   isVisible,
+  onActivate,
 }: {
   terminalId: string
   workingDir: string
@@ -2586,6 +2587,7 @@ const TerminalTabView = memo(function TerminalTabView({
   initialCommand?: string
   isActive: boolean
   isVisible: boolean
+  onActivate?: () => void
 }) {
   const [restartNonce, setRestartNonce] = useState(0)
   const [exited, setExited] = useState(false)
@@ -2600,7 +2602,12 @@ const TerminalTabView = memo(function TerminalTabView({
   }, [])
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div
+      className="flex h-full min-h-0 flex-col bg-background"
+      onPointerDown={() => {
+        if (!isActive) onActivate?.()
+      }}
+    >
       {exited && (
         <div className="flex shrink-0 items-center justify-between gap-2 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
           <span>终端进程已退出</span>
@@ -2623,7 +2630,8 @@ const TerminalTabView = memo(function TerminalTabView({
           attach
           spawnOnMissing
           reuseCompleted
-          isActive={isActive}
+          isActive={isVisible}
+          autoFocus={isActive}
           isVisible={isVisible}
           onProcessRestored={() => setExited(false)}
           onProcessExited={() => setExited(true)}
@@ -2992,6 +3000,7 @@ export function ConversationDetailPanel() {
           initialCommand={tab.terminalInitialCommand}
           isActive={active}
           isVisible={visible}
+          onActivate={() => switchTab(tab.id)}
         />
       ) : (
         <ConversationTabView

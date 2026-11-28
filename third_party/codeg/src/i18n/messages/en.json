@@ -7662,5 +7662,117 @@
         "probeFailed": "The built-in browser couldn't confirm that it reaches the remote host through the tunnel. Try again in a moment."
       }
     }
+  },
+  "TetherAgentHome": {
+    "title": "Agents",
+    "backToSession": "Back to Session",
+    "refreshAgent": "Refresh",
+    "resizeRail": "Resize agents rail",
+    "tablistAria": "Agent view switch",
+    "noEnabledAgents": "No enabled agents",
+    "noAvailableAgents": "No available agents",
+    "status": {
+      "ready": "Ready",
+      "notInstalled": "Not Installed",
+      "notInstalledShort": "Missing",
+      "disabled": "Disabled",
+      "terminalOnly": "CLI Only",
+      "preflightFailed": "Preflight Failed",
+      "needsApiKey": "API Key Needed"
+    },
+    "distribution": {
+      "builtin": "Built-in",
+      "npm": "npm",
+      "system": "System",
+      "custom": "Custom"
+    },
+    "harnessPrefix": "Harness · {kind}",
+    "harnessAcp": "ACP",
+    "harnessNative": "Native",
+    "conn": {
+      "deepseekApi": "DeepSeek API",
+      "apiProviders": "API · {count} providers",
+      "accountProviders": "Account · {count} providers",
+      "customEnv": "Custom Env",
+      "accountCli": "Account · CLI",
+      "goAuth": "Auth & Models"
+    },
+    "tabs": {
+      "launch": "Launch",
+      "auth": "Auth & Models",
+      "extensions": "MCP & Skills"
+    },
+    "modes": {
+      "aria": "Launch mode",
+      "default": "Standard",
+      "plan": "Plan",
+      "debug": "Debug",
+      "subagent": "Subagents"
+    },
+    "actions": {
+      "structured": "Structured",
+      "terminal": "Terminal",
+      "moreTerminals": "More terminal options",
+      "agentTerminal": "Agent Terminal",
+      "blankTerminal": "Blank Terminal",
+      "terminalTab": "Top Terminal Tab",
+      "splitTerminals": "Split Terminals",
+      "detect": "Check",
+      "install": "Install",
+      "update": "Update",
+      "add": "Add",
+      "delete": "Delete",
+      "save": "Save",
+      "saving": "Saving…",
+      "jsonConfig": "JSON Config",
+      "advancedJson": "Advanced JSON",
+      "cancel": "Cancel",
+      "retry": "Retry",
+      "copyCode": "Copy code",
+      "startLogin": "Sign in"
+    },
+    "hints": {
+      "selectProject": "Select or open a project from the left sidebar.",
+      "openCodeV2": "OpenCode 2.x is required for structured sessions",
+      "deepseekNeedKeyBanner": "Configure DEEPSEEK_API_KEY (or a verified Magpie gateway) to send messages and switch models in DeepSeek Harness.",
+      "deepseekAuthBanner": "Enter DEEPSEEK_API_KEY and save to enable DeepSeek Harness chat and model switching.",
+      "runtimeEnv": "Runtime",
+      "preflightReady": "Preflight passed",
+      "preflightReadyVersion": "Ready · {version}",
+      "preflightComplete": "Runtime check complete",
+      "preflightFailed": "Runtime preflight failed",
+      "installDone": "Install / update complete",
+      "agentUpdated": "{name} updated",
+      "loadingProviders": "Loading providers…",
+      "loadingPanel": "Loading panel…",
+      "loadingExtensions": "Loading…",
+      "envAndPrefs": "Environment & Preferences",
+      "defaultEnv": "Using default environment variables.",
+      "jsonError": "Invalid JSON",
+      "saved": "Saved",
+      "extensionsBanner": "Manage local Codeg configs · Cross-agent configs are shown read-only without overwriting external files"
+    },
+    "codex": {
+      "loginTitle": "ChatGPT Sign-In (Device Code)",
+      "requesting": "Requesting device code…",
+      "waitingConfirm": "Waiting for browser confirmation…",
+      "copiedCode": "Code copied",
+      "loginSuccess": "Signed in to ChatGPT",
+      "loginTimeout": "Login timed out, please retry",
+      "authFailed": "Authorization failed",
+      "loginFailed": "Sign-in failed"
+    },
+    "magpie": {
+      "verified": "Magpie Local Gateway Verified",
+      "modelsReachable": "{count} models reachable"
+    },
+    "extensions": {
+      "mcp": "MCP Servers",
+      "skills": "Skills",
+      "overviewTitle": "Cross-Agent Read-Only Overview",
+      "readonly": "Read-only",
+      "mcpCount": "{count} MCP",
+      "skillsCount": "{count} Skills"
+    }
   }
 }

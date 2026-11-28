@@ -231,15 +231,13 @@ describe("StatusBarMcp", () => {
     expect(getCodegMcpServiceStatus).toHaveBeenCalledTimes(2)
   })
 
-  /** Settings must land on the page that actually holds these switches. With
-   * no section the desktop transport falls back to Appearance, which has
-   * nothing to do with the popover the click came from. */
-  it("opens settings on the general page", async () => {
+  /** Settings must land on a real, built route rather than an unbuilt section. */
+  it("opens settings on the agents page when outside workbench", async () => {
     await mount()
     await openPopover()
 
     fireEvent.click(screen.getByRole("button", { name: /Open full settings/ }))
-    expect(openSettingsWindow).toHaveBeenCalledWith("collaboration")
+    expect(openSettingsWindow).toHaveBeenCalledWith("agents")
   })
 
   /** The headline promise of the feature: a dead socket is repairable in place. */

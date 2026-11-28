@@ -595,7 +595,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                           title={tSidebar("statusCancelledBadge")}
                         >
                           <XCircle
-                            className="h-3.5 w-3.5 text-destructive"
+                            className="h-3.5 w-3.5 text-muted-foreground/70"
                             aria-hidden
                           />
                           <span className="sr-only">

@@ -75,6 +75,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   const [installing, setInstalling] = React.useState('')
   const [herdrAvailable, setHerdrAvailable] = React.useState(true)
   const [magpieStatus, setMagpieStatus] = React.useState(null)
+  const [extensionsOverview, setExtensionsOverview] = React.useState(null)
   const [panes, setPanes] = React.useState([])
   const [activePane, setActivePane] = React.useState('')
   const [workspaceOpen, setWorkspaceOpen] = React.useState(false)
@@ -686,6 +687,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
         const result = await getAgentsRuntime(device, true)
         if (!result || !result.running || !result.url) throw new Error('设备网络或应用连接尚未就绪，请恢复后重试。')
         if (result.magpie && typeof result.magpie === 'object') setMagpieStatus(result.magpie)
+        if (result.extensions_overview && typeof result.extensions_overview === 'object') setExtensionsOverview(result.extensions_overview)
         const url = String(result.url)
         if (!alive) return
         setHomeError('')
@@ -714,6 +716,8 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
         const result = await getAgentsRuntime(device, false, true)
         if (result && result.running && result.url && alive) {
           if (result.magpie && typeof result.magpie === 'object') setMagpieStatus(result.magpie)
+          if (result.extensions_overview && typeof result.extensions_overview === 'object') setExtensionsOverview(result.extensions_overview)
+        if (result.extensions_overview && typeof result.extensions_overview === 'object') setExtensionsOverview(result.extensions_overview)
           const nextUrl = String(result.url)
           setHomeError('')
           setPanes((current) => {
@@ -803,6 +807,9 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
       }
       if (runtime && runtime.magpie && typeof runtime.magpie === 'object') {
         setMagpieStatus(runtime.magpie)
+      }
+      if (runtime && runtime.extensions_overview && typeof runtime.extensions_overview === 'object') {
+        setExtensionsOverview(runtime.extensions_overview)
       }
       const guestToken = codegRuntimeToken(runtime)
       setCodegGuestAuth(guestToken
@@ -1089,11 +1096,13 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
     const capPatch = {
       herdrAvailable: !!herdrAvailable,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
+      ...(extensionsOverview ? { extensionsOverview } : {}),
     }
     const postPayload = {
       type: 'tether:host-capabilities',
       herdrAvailable: !!herdrAvailable,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
+      ...(extensionsOverview ? { extensionsOverview } : {}),
     }
     const capabilitiesScript =
       'window.__tetherHostCapabilities=Object.assign({},window.__tetherHostCapabilities,'
@@ -1124,7 +1133,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
       } catch (_) {}
     }
     return undefined
-  }, [herdrAvailable, magpieStatus, device, panes, serviceView && serviceView.endpoint, serviceView && serviceView.openRevision,
+  }, [herdrAvailable, magpieStatus, extensionsOverview, device, panes, serviceView && serviceView.endpoint, serviceView && serviceView.openRevision,
     serviceView && serviceView.targetId, serviceView && serviceView.serviceId])
 
   const installAgent = async (agent) => {
@@ -1211,7 +1220,12 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
         try {
           const frame = runtimeFrame.current
           if (frame && frame.contentWindow) {
-            frame.contentWindow.postMessage({ type: 'tether:host-capabilities', herdrAvailable: !!herdrAvailable }, '*')
+            frame.contentWindow.postMessage({
+              type: 'tether:host-capabilities',
+              herdrAvailable: !!herdrAvailable,
+              ...(magpieStatus ? { magpie: magpieStatus } : {}),
+              ...(extensionsOverview ? { extensionsOverview } : {}),
+            }, '*')
             let theme = 'system'
             let locale = 'zh_cn'
             let themeColor = 'neutral'

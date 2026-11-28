@@ -2,6 +2,7 @@
 
 import {
   Suspense,
+  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -24,9 +25,11 @@ import {
   ExternalLink,
   FolderOpen,
   GitFork,
+  Info,
   KeyRound,
   ListChecks,
   Loader2,
+  Lock,
   MessageSquare,
   Package,
   Plug,
@@ -85,16 +88,32 @@ import {
   type AgentType,
   type FolderDetail,
   type ModelProviderInfo,
+  type PreflightResult,
 } from "@/lib/types"
 import { cn, copyTextToClipboard } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTranslations } from "next-intl"
 import { useShallow } from "zustand/react/shallow"
 
+const QoderConfigPanel = lazy(() =>
+  import("@/components/settings/qoder-config-panel").then((mod) => ({
+    default: mod.QoderConfigPanel,
+  }))
+)
+const AntigravityConfigPanel = lazy(() =>
+  import("@/components/settings/antigravity-config-panel").then((mod) => ({
+    default: mod.AntigravityConfigPanel,
+  }))
+)
+const CursorConfigPanel = lazy(() =>
+  import("@/components/settings/cursor-config-panel").then((mod) => ({
+    default: mod.CursorConfigPanel,
+  }))
+)
+
 /** Vendor CLI used by the Agent terminal tab; ACP-only adapters open a plain shell. */
 const AGENT_CLI: Record<string, string> = {
   codex: "codex",
-  deepseek: "dsh",
   qoder: "qoder",
   gemini: "gemini",
   claude_code: "claude",
@@ -106,6 +125,18 @@ const AGENT_CLI: Record<string, string> = {
   minimax_code: "mcode",
   command_code: "command-code",
   cursor: "cursor-agent",
+}
+
+const ZH_AGENT_DESCRIPTIONS: Partial<Record<string, string>> = {
+  claude_code: "Anthropic Claude 原生智能体运行环境（ACP）",
+  codex: "OpenAI Codex CLI 智能体运行环境（ACP）",
+  deepseek: "DeepSeek Harness 原生智能体（基于 deepseek-acp）",
+  gemini: "Google Gemini CLI 智能体运行环境（ACP）",
+  qoder: "Qoder 智能体运行环境",
+  antigravity: "Google Antigravity 智能体运行环境",
+  cursor: "Cursor Agent 运行环境",
+  open_code: "OpenCode 终端与结构化混合智能体",
+  open_claw: "OpenClaw 开放智能体运行环境",
 }
 
 const SIDEBAR_WIDTH_KEY = "tether:agent-home:sidebar-width"
@@ -128,11 +159,28 @@ type MagpieHostInfo = {
   models?: string[]
 }
 
+export type ExtensionsOverviewSource = {
+  id: string
+  label: string
+  readonly?: boolean
+  config_present?: boolean
+  mcp_count?: number
+  mcp_servers?: Array<{ name: string; transport?: string }>
+  skills_count?: number
+  skills?: string[]
+}
+
+export type ExtensionsOverviewInfo = {
+  readonly?: boolean
+  sources?: ExtensionsOverviewSource[]
+}
+
 declare global {
   interface Window {
     __tetherHostCapabilities?: {
       herdrAvailable?: boolean
       magpie?: MagpieHostInfo
+      extensionsOverview?: ExtensionsOverviewInfo
     }
   }
 }
@@ -144,6 +192,12 @@ export function agentCliCommand(agentType: AgentType): string | undefined {
 function readHostMagpieInfo(): MagpieHostInfo | null {
   if (typeof window === "undefined") return null
   const val = window.__tetherHostCapabilities?.magpie
+  return val && typeof val === "object" ? val : null
+}
+
+function readHostExtensionsOverview(): ExtensionsOverviewInfo | null {
+  if (typeof window === "undefined") return null
+  const val = window.__tetherHostCapabilities?.extensionsOverview
   return val && typeof val === "object" ? val : null
 }
 
@@ -165,6 +219,7 @@ function readPersistedSidebarWidth(): number {
 }
 
 export function TetherAgentPage() {
+  const t = useTranslations("TetherAgentHome")
   const { activeFolder } = useActiveFolder()
   const allFolders = useAppWorkspaceStore(
     useShallow((state) => state.allFolders)
@@ -230,8 +285,8 @@ export function TetherAgentPage() {
       const command =
         isBlank || !agent ? undefined : agentCliCommand(agent.agent_type)
       const title = isBlank
-        ? `终端 · ${selectedProject.name}`
-        : `${agent?.name || "Agent"} 终端`
+        ? `${t("actions.terminal")} · ${selectedProject.name}`
+        : `${agent?.name || "Agent"} ${t("actions.terminal")}`
       openTerminalTab(selectedProject.id, selectedProject.path, {
         agentType: agent?.agent_type ?? "deepseek",
         title,
@@ -240,28 +295,31 @@ export function TetherAgentPage() {
       })
       openConversations()
     },
-    [openConversations, openTerminalTab, requestedTargetGroup, selectedProject]
+    [openConversations, openTerminalTab, requestedTargetGroup, selectedProject, t]
   )
 
   const handleOpenSplitTerminals = useCallback(
     (agent: AcpAgentInfo) => {
       if (!selectedProject) return
       const command = agentCliCommand(agent.agent_type)
+      const termLabel = t("actions.terminal")
       openSplitTerminals(selectedProject.id, selectedProject.path, {
         primary: {
           agentType: agent.agent_type,
-          title: command ? `${agent.name} 终端` : `终端 · ${selectedProject.name}`,
+          title: command
+            ? `${agent.name} ${termLabel}`
+            : `${termLabel} · ${selectedProject.name}`,
           ...(command ? { initialCommand: command } : {}),
         },
         secondary: {
           agentType: agent.agent_type,
-          title: `终端 · ${selectedProject.name}`,
+          title: `${termLabel} · ${selectedProject.name}`,
         },
         ...(requestedTargetGroup ? { targetGroup: requestedTargetGroup } : {}),
       })
       openConversations()
     },
-    [openConversations, openSplitTerminals, requestedTargetGroup, selectedProject]
+    [openConversations, openSplitTerminals, requestedTargetGroup, selectedProject, t]
   )
 
   return (
@@ -279,37 +337,37 @@ export function TetherAgentPage() {
 }
 
 export function TetherAgentPageTitle() {
-  const t = useTranslations("SettingsShell.nav")
+  const t = useTranslations("TetherAgentHome")
   const hasTabs = useTabStore((state) => state.tabs.length > 0)
   if (!hasTabs) {
     return (
       <div className="flex h-10 min-w-0 shrink-0 items-center pl-4">
         <h1 className="truncate text-[0.8125rem] font-semibold leading-none text-foreground">
-          {t("agents")}
+          {t("title")}
         </h1>
       </div>
     )
   }
-  return <WorkbenchPageTitle title={t("agents")} backLabel="返回当前会话" />
+  return <WorkbenchPageTitle title={t("title")} backLabel={t("backToSession")} />
 }
 
 const LAUNCH_MODES = [
-  { id: "default", label: "常规", icon: MessageSquare, preset: "" },
+  { id: "default", labelKey: "modes.default", icon: MessageSquare, preset: "" },
   {
     id: "plan",
-    label: "方案规划",
+    labelKey: "modes.plan",
     icon: ListChecks,
     preset: "先梳理现状、权衡方案与变更清单，确认计划后再修改代码：\n\n",
   },
   {
     id: "debug",
-    label: "系统排错",
+    labelKey: "modes.debug",
     icon: Bug,
     preset: "先通过日志、复现路径与证据定位真实根因，再提出最小化修复：\n\n",
   },
   {
     id: "subagent",
-    label: "并行子代理",
+    labelKey: "modes.subagent",
     icon: GitFork,
     preset: "梳理独立子任务并合理拆分并行验证后再汇总结果：\n\n",
   },
@@ -317,15 +375,19 @@ const LAUNCH_MODES = [
 
 type LaunchModeId = (typeof LAUNCH_MODES)[number]["id"]
 type EnvRow = { key: string; value: string }
+type HomeTranslator = (
+  key: string,
+  values?: Record<string, string | number>
+) => string
 
 const PANEL_TABS: Array<{
   id: AgentPanelTab
-  label: string
+  labelKey: string
   icon: typeof Rocket
 }> = [
-  { id: "launch", label: "启动", icon: Rocket },
-  { id: "auth", label: "认证与模型", icon: KeyRound },
-  { id: "extensions", label: "MCP 与 Skills", icon: Blocks },
+  { id: "launch", labelKey: "tabs.launch", icon: Rocket },
+  { id: "auth", labelKey: "tabs.auth", icon: KeyRound },
+  { id: "extensions", labelKey: "tabs.extensions", icon: Blocks },
 ]
 
 function needsOpenCodeUpgrade(agent: AcpAgentInfo | null) {
@@ -337,24 +399,16 @@ function needsOpenCodeUpgrade(agent: AcpAgentInfo | null) {
   )
 }
 
-function statusLabel(agent: AcpAgentInfo) {
-  return agent.enabled && agent.available
-    ? "可用"
-    : agent.enabled
-      ? "未安装"
-      : "已停用"
-}
-
-function distributionLabel(value: string) {
+function distributionLabel(value: string, t: HomeTranslator) {
   switch (value) {
     case "builtin":
-      return "内置"
+      return t("distribution.builtin")
     case "npm":
-      return "npm"
+      return t("distribution.npm")
     case "system":
-      return "系统"
+      return t("distribution.system")
     case "custom":
-      return "自定义"
+      return t("distribution.custom")
     default:
       return value || "—"
   }
@@ -362,7 +416,9 @@ function distributionLabel(value: string) {
 
 function describeConnectionSource(
   agent: AcpAgentInfo,
-  providers: ModelProviderInfo[]
+  providers: ModelProviderInfo[],
+  magpieVerified: boolean,
+  t: HomeTranslator
 ): { label: string; configured: boolean } {
   const agentProviders = providers.filter(
     (p) => p.agent_type === agent.agent_type
@@ -370,23 +426,38 @@ function describeConnectionSource(
   const deepseekKey = agent.env?.DEEPSEEK_API_KEY?.trim()
   if (agent.agent_type === "deepseek") {
     if (deepseekKey) {
-      return { label: "DeepSeek API", configured: true }
+      return { label: t("conn.deepseekApi"), configured: true }
     }
     if (agentProviders.length > 0) {
-      return { label: `API · ${agentProviders.length} 供应商`, configured: true }
+      return {
+        label: t("conn.apiProviders", { count: agentProviders.length }),
+        configured: true,
+      }
     }
-    return { label: "需配置 API Key", configured: false }
+    if (magpieVerified) {
+      return { label: "Magpie", configured: true }
+    }
+    return { label: t("status.needsApiKey"), configured: false }
   }
   const hasKeyEnv = Object.keys(agent.env || {}).some(
     (k) => /KEY|TOKEN|BASE_URL|MODEL/i.test(k) && Boolean(agent.env?.[k]?.trim())
   )
   if (agentProviders.length > 0 && hasKeyEnv) {
-    return { label: `API · ${agentProviders.length} 供应商`, configured: true }
+    return {
+      label: t("conn.apiProviders", { count: agentProviders.length }),
+      configured: true,
+    }
   }
   if (agentProviders.length > 0) {
-    return { label: `账号 · ${agentProviders.length} 供应商`, configured: true }
+    return {
+      label: t("conn.accountProviders", { count: agentProviders.length }),
+      configured: true,
+    }
   }
-  return { label: hasKeyEnv ? "自定义环境变量" : "账号 · CLI", configured: true }
+  return {
+    label: hasKeyEnv ? t("conn.customEnv") : t("conn.accountCli"),
+    configured: true,
+  }
 }
 
 function mapRequestedTab(
@@ -403,6 +474,12 @@ function mapRequestedTab(
     default:
       return null
   }
+}
+
+function preflightFailureMessage(preflight: PreflightResult | null): string {
+  if (!preflight || preflight.passed) return ""
+  const failedCheck = preflight.checks?.find((item) => item.status !== "pass")
+  return failedCheck?.message || ""
 }
 
 export function TetherAgentHome({
@@ -427,6 +504,8 @@ export function TetherAgentHome({
   ) => void
   onOpenSplitTerminals: (agent: AcpAgentInfo) => void
 }) {
+  const rawT = useTranslations("TetherAgentHome")
+  const t = useMemo(() => rawT as unknown as HomeTranslator, [rawT])
   const { agents, refresh } = useAcpAgents()
   const list = useMemo(() => agents.filter((agent) => agent.enabled), [agents])
   const [launchMode, setLaunchMode] = useState<LaunchModeId>("default")
@@ -440,12 +519,18 @@ export function TetherAgentHome({
   const [magpieInfo, setMagpieInfo] = useState<MagpieHostInfo | null>(
     readHostMagpieInfo
   )
+  const [extensionsOverview, setExtensionsOverview] =
+    useState<ExtensionsOverviewInfo | null>(readHostExtensionsOverview)
   const [sidebarWidth, setSidebarWidth] = useState<number>(
     readPersistedSidebarWidth
   )
   const resizeRafRef = useRef<number | null>(null)
 
   const [preflightBusy, setPreflightBusy] = useState(false)
+  const [preflightByAgent, setPreflightByAgent] = useState<
+    Record<string, PreflightResult | null>
+  >({})
+  const preflightCheckedRef = useRef<Set<string>>(new Set())
   const [installBusy, setInstallBusy] = useState(false)
   const [runtimeMessage, setRuntimeMessage] = useState<string>("")
 
@@ -495,6 +580,16 @@ export function TetherAgentHome({
           }
           setMagpieInfo(data.magpie)
         }
+        if (
+          data.extensionsOverview &&
+          typeof data.extensionsOverview === "object"
+        ) {
+          window.__tetherHostCapabilities = {
+            ...window.__tetherHostCapabilities,
+            extensionsOverview: data.extensionsOverview,
+          }
+          setExtensionsOverview(data.extensionsOverview)
+        }
       }
     }
     window.addEventListener("message", onMessage)
@@ -509,8 +604,33 @@ export function TetherAgentHome({
   const cli = selected ? AGENT_CLI[selected.agent_type] : undefined
   const ready = Boolean(selected?.enabled && selected?.available)
   const upgradeOpenCode = needsOpenCodeUpgrade(selected)
-  const structuredReady = ready && !upgradeOpenCode
+  const selectedPreflight = selected
+    ? (preflightByAgent[selected.agent_type] ?? null)
+    : null
+  const preflightOk = selectedPreflight ? selectedPreflight.passed : true
+  const structuredReady = ready && !upgradeOpenCode && preflightOk
   const version = selected?.installed_version || selected?.registry_version || ""
+
+  // Probe real runtime readiness automatically on agent selection (cached per agent).
+  useEffect(() => {
+    const agentType = selected?.agent_type
+    if (!agentType || !selected?.enabled) return
+    if (typeof acpPreflight !== "function") return
+    if (preflightCheckedRef.current.has(agentType)) return
+    preflightCheckedRef.current.add(agentType)
+    let alive = true
+    void Promise.resolve(acpPreflight(agentType, false))
+      .then((res) => {
+        if (!alive || !res || typeof res !== "object") return
+        setPreflightByAgent((prev) => ({ ...prev, [agentType]: res }))
+      })
+      .catch(() => {
+        // Ignore transient probe errors during initial passive check.
+      })
+    return () => {
+      alive = false
+    }
+  }, [selected?.agent_type, selected?.enabled])
 
   const [envRows, setEnvRows] = useState<EnvRow[]>([])
   const [configText, setConfigText] = useState("")
@@ -598,7 +718,7 @@ export function TetherAgentHome({
       try {
         JSON.parse(config)
       } catch {
-        setNote("JSON 格式错误")
+        setNote(t("hints.jsonError"))
         return
       }
     }
@@ -612,7 +732,7 @@ export function TetherAgentHome({
       })
       await refresh()
       loadProviders()
-      setNote("已保存")
+      setNote(t("hints.saved"))
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error))
     } finally {
@@ -620,7 +740,7 @@ export function TetherAgentHome({
     }
   }
 
-  const handleSaveDeepSeekEnv = useCallback(
+  const handleSaveAgentEnv = useCallback(
     async (env: Record<string, string>, enabled: boolean) => {
       if (!selected) return
       await acpUpdateAgentPreferences(selected.agent_type, {
@@ -656,15 +776,23 @@ export function TetherAgentHome({
       await refresh()
       const detectedVer = verRes.status === "fulfilled" ? verRes.value : null
       const preflight = preRes.status === "fulfilled" ? preRes.value : null
+      if (preflight && typeof preflight === "object") {
+        preflightCheckedRef.current.add(selected.agent_type)
+        setPreflightByAgent((prev) => ({
+          ...prev,
+          [selected.agent_type]: preflight,
+        }))
+      }
       if (preflight && !preflight.passed) {
-        const failedCheck = preflight.checks?.find(
-          (item) => item.status !== "pass"
+        setRuntimeMessage(
+          preflightFailureMessage(preflight) || t("hints.preflightFailed")
         )
-        setRuntimeMessage(failedCheck?.message || "环境预检未通过")
       } else if (detectedVer) {
-        setRuntimeMessage(`已就绪 · ${detectedVer}`)
+        setRuntimeMessage(
+          t("hints.preflightReadyVersion", { version: detectedVer })
+        )
       } else {
-        setRuntimeMessage("环境检测完成")
+        setRuntimeMessage(t("hints.preflightComplete"))
       }
     } catch (error) {
       setRuntimeMessage(
@@ -673,7 +801,7 @@ export function TetherAgentHome({
     } finally {
       setPreflightBusy(false)
     }
-  }, [preflightBusy, refresh, selected])
+  }, [preflightBusy, refresh, selected, t])
 
   const handleInstallOrUpdate = useCallback(async () => {
     if (!selected || installBusy) return
@@ -692,9 +820,10 @@ export function TetherAgentHome({
           selected.registry_version ?? null
         )
       }
+      preflightCheckedRef.current.delete(selected.agent_type)
       await refresh()
-      setRuntimeMessage("安装 / 更新完成")
-      toast.success(`${selected.name} 已更新`)
+      setRuntimeMessage(t("hints.installDone"))
+      toast.success(t("hints.agentUpdated", { name: selected.name }))
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       setRuntimeMessage(msg)
@@ -702,7 +831,7 @@ export function TetherAgentHome({
     } finally {
       setInstallBusy(false)
     }
-  }, [installBusy, refresh, selected])
+  }, [installBusy, refresh, selected, t])
 
   const handleCodexDeviceLogin = useCallback(async () => {
     if (typeof codexRequestDeviceCode !== "function") return
@@ -744,7 +873,7 @@ export function TetherAgentHome({
     const poll = async () => {
       if (!active || codexPollCancelledRef.current) return
       if (Date.now() > deadline) {
-        setCodexLoginError("登录超时，请重试")
+        setCodexLoginError(t("codex.loginTimeout"))
         setCodexLoginStatus("error")
         setCodexDeviceCode(null)
         return
@@ -777,11 +906,11 @@ export function TetherAgentHome({
             await acpUpdateAgentConfig("codex", { codex_auth_json: authJson })
           }
           await refresh()
-          toast.success("Codex ChatGPT 账号登录成功")
+          toast.success(t("codex.loginSuccess"))
           return
         }
         if (result.status === "error") {
-          setCodexLoginError(result.message || "授权失败")
+          setCodexLoginError(result.message || t("codex.authFailed"))
           setCodexLoginStatus("error")
           setCodexDeviceCode(null)
           return
@@ -805,7 +934,7 @@ export function TetherAgentHome({
       active = false
       if (timer) clearTimeout(timer)
     }
-  }, [codexDeviceCode, codexLoginStatus, refresh])
+  }, [codexDeviceCode, codexLoginStatus, refresh, t])
 
   const magpieVerified = Boolean(
     magpieInfo &&
@@ -815,7 +944,7 @@ export function TetherAgentHome({
   )
 
   const connSource = selected
-    ? describeConnectionSource(selected, providers)
+    ? describeConnectionSource(selected, providers, magpieVerified, t)
     : null
 
   const supportsModelProvider = Boolean(
@@ -824,6 +953,30 @@ export function TetherAgentHome({
         selected.agent_type
       )
   )
+
+  const dshNeedsKey = Boolean(
+    selected?.agent_type === "deepseek" && !connSource?.configured
+  )
+  const headerBadgeTone = !selected?.enabled || !selected?.available
+    ? "neutral"
+    : !preflightOk || upgradeOpenCode || dshNeedsKey
+      ? "warn"
+      : "ok"
+  const headerBadgeLabel = !selected
+    ? ""
+    : !selected.enabled
+      ? t("status.disabled")
+      : !selected.available
+        ? t("status.notInstalled")
+        : upgradeOpenCode
+          ? t("status.terminalOnly")
+          : !preflightOk
+            ? t("status.preflightFailed")
+            : dshNeedsKey
+              ? t("status.needsApiKey")
+              : t("status.ready")
+
+  const passiveFailureHint = preflightFailureMessage(selectedPreflight)
 
   return (
     <div className="relative flex h-full min-h-0 w-full bg-background text-foreground">
@@ -835,7 +988,7 @@ export function TetherAgentHome({
         >
           <div className="flex h-11 shrink-0 items-center gap-2 px-3 text-xs font-medium text-muted-foreground">
             <Bot aria-hidden className="size-4" />
-            <span>智能体</span>
+            <span>{t("title")}</span>
             <Badge
               variant="secondary"
               className="ml-auto h-5 rounded-[6px] bg-background/85 px-1.5 text-[11px] tabular-nums"
@@ -846,8 +999,8 @@ export function TetherAgentHome({
               type="button"
               variant="ghost"
               size="icon-xs"
-              title="刷新"
-              aria-label="刷新 Agent"
+              title={t("refreshAgent")}
+              aria-label={t("refreshAgent")}
               onClick={() => void refresh()}
               className="text-muted-foreground hover:bg-background/70 hover:text-foreground"
             >
@@ -858,7 +1011,18 @@ export function TetherAgentHome({
           <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {list.map((agent) => {
               const active = selected?.agent_type === agent.agent_type
-              const available = agent.enabled && agent.available
+              const agentPre = preflightByAgent[agent.agent_type]
+              const agentConn = describeConnectionSource(
+                agent,
+                providers,
+                magpieVerified,
+                t
+              )
+              const installed = agent.enabled && agent.available
+              const needsAuth =
+                (agent.agent_type === "deepseek" && !agentConn.configured) ||
+                agentPre?.passed === false
+              const readyNow = installed && !needsAuth
               return (
                 <button
                   key={agent.agent_type}
@@ -873,7 +1037,7 @@ export function TetherAgentHome({
                     active
                       ? "bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06),0_4px_12px_rgba(15,23,42,0.04)]"
                       : "text-muted-foreground hover:bg-background/60 hover:text-foreground",
-                    !available && "opacity-70"
+                    !installed && "opacity-70"
                   )}
                 >
                   <span
@@ -892,13 +1056,22 @@ export function TetherAgentHome({
                   <span className="min-w-0 flex-1 truncate">{agent.name}</span>
                   {needsOpenCodeUpgrade(agent) ? (
                     <span className="shrink-0 rounded-[6px] bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                      终端
+                      {t("actions.terminal")}
                     </span>
-                  ) : available ? (
+                  ) : readyNow ? (
                     <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
+                  ) : installed && needsAuth ? (
+                    <span
+                      title={
+                        agent.agent_type === "deepseek"
+                          ? t("status.needsApiKey")
+                          : t("status.preflightFailed")
+                      }
+                      className="size-2 shrink-0 rounded-full bg-amber-500"
+                    />
                   ) : (
                     <span className="shrink-0 rounded-[6px] bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                      未装
+                      {t("status.notInstalledShort")}
                     </span>
                   )}
                 </button>
@@ -907,7 +1080,7 @@ export function TetherAgentHome({
             {!list.length ? (
               <div className="flex flex-col items-center justify-center gap-2 px-3 py-10 text-xs text-muted-foreground">
                 <Bot aria-hidden className="size-6 opacity-50" />
-                <span>暂无已启用智能体</span>
+                <span>{t("noEnabledAgents")}</span>
               </div>
             ) : null}
           </div>
@@ -917,7 +1090,7 @@ export function TetherAgentHome({
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="调整智能体列表宽度"
+          aria-label={t("resizeRail")}
           onPointerDown={startSidebarResize}
           className="group relative flex w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-transparent select-none"
         >
@@ -929,7 +1102,7 @@ export function TetherAgentHome({
             <div
               className={
                 panelTab === "extensions"
-                  ? "mx-auto w-full max-w-6xl space-y-5 px-6 py-5"
+                  ? "mx-auto w-full max-w-6xl space-y-4 px-6 py-5"
                   : "mx-auto w-full max-w-3xl space-y-6 px-8 py-6"
               }
             >
@@ -947,21 +1120,36 @@ export function TetherAgentHome({
                       {selected.name}
                     </h2>
                     <Badge
-                      variant={structuredReady ? "secondary" : "outline"}
+                      variant={headerBadgeTone === "ok" ? "secondary" : "outline"}
                       className={cn(
                         "gap-1 rounded-[6px] border-0",
-                        structuredReady
+                        headerBadgeTone === "ok"
                           ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
-                          : "bg-muted text-muted-foreground"
+                          : headerBadgeTone === "warn"
+                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                            : "bg-muted text-muted-foreground"
                       )}
                     >
-                      {structuredReady ? (
+                      {headerBadgeTone === "ok" ? (
                         <CheckCircle2 aria-hidden className="size-3" />
                       ) : (
                         <CircleSlash aria-hidden className="size-3" />
                       )}
-                      {upgradeOpenCode ? "仅终端" : statusLabel(selected)}
+                      {headerBadgeLabel}
                     </Badge>
+                    {dshNeedsKey ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        onClick={() => setPanelTab("auth")}
+                        title={t("conn.goAuth")}
+                        aria-label={t("conn.goAuth")}
+                        className="rounded-[6px] bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
+                      >
+                        <KeyRound aria-hidden className="size-3.5" />
+                      </Button>
+                    ) : null}
                   </div>
 
                   {/* Metadata & direct jump pills */}
@@ -969,7 +1157,11 @@ export function TetherAgentHome({
                     <span className="inline-flex items-center gap-1 rounded-[6px] bg-muted px-2 py-0.5 text-[11px]">
                       <Plug aria-hidden className="size-3 opacity-75" />
                       <span>
-                        Harness · {selected.is_acp_adapter ? "ACP" : "原生"}
+                        {t("harnessPrefix", {
+                          kind: selected.is_acp_adapter
+                            ? t("harnessAcp")
+                            : t("harnessNative"),
+                        })}
                       </span>
                       {version ? (
                         <span className="font-mono tabular-nums opacity-85">
@@ -977,7 +1169,7 @@ export function TetherAgentHome({
                         </span>
                       ) : null}
                     </span>
-                    {connSource && (
+                    {connSource && !(selected.agent_type === "deepseek" && !connSource.configured) && (
                       <button
                         type="button"
                         onClick={() => setPanelTab("auth")}
@@ -987,7 +1179,7 @@ export function TetherAgentHome({
                             ? "bg-muted hover:bg-muted/80 hover:text-foreground"
                             : "bg-amber-500/15 font-medium text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
                         )}
-                        title="前往认证与模型配置"
+                        title={t("conn.goAuth")}
                       >
                         <KeyRound aria-hidden className="size-3 opacity-80" />
                         <span>{connSource.label}</span>
@@ -995,7 +1187,7 @@ export function TetherAgentHome({
                     )}
                     <span className="inline-flex items-center gap-1 rounded-[6px] bg-muted px-2 py-0.5 text-[11px]">
                       <Package aria-hidden className="size-3 opacity-70" />
-                      {distributionLabel(selected.distribution_type)}
+                      {distributionLabel(selected.distribution_type, t)}
                     </span>
                     {cli ? (
                       <span className="inline-flex items-center gap-1 rounded-[6px] bg-muted px-2 py-0.5 font-mono text-[11px]">
@@ -1017,7 +1209,7 @@ export function TetherAgentHome({
               {/* Native inline segmented tabs — NO nested drawers */}
               <div
                 role="tablist"
-                aria-label="智能体视图切换"
+                aria-label={t("tablistAria")}
                 className="inline-flex items-center gap-1 rounded-[10px] bg-muted p-1"
               >
                 {PANEL_TABS.map((tabItem) => {
@@ -1038,7 +1230,7 @@ export function TetherAgentHome({
                       )}
                     >
                       <TabIcon aria-hidden className="size-3.5" />
-                      <span>{tabItem.label}</span>
+                      <span>{t(tabItem.labelKey)}</span>
                     </button>
                   )
                 })}
@@ -1047,25 +1239,6 @@ export function TetherAgentHome({
               {/* TAB 1: LAUNCH */}
               {panelTab === "launch" && (
                 <div className="space-y-4">
-                  {selected.agent_type === "deepseek" &&
-                  !connSource?.configured ? (
-                    <div className="flex flex-wrap items-center gap-3 rounded-[10px] bg-amber-500/12 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
-                      <span className="min-w-0 flex-1 leading-5">
-                        {
-                          "DeepSeek Harness 需先配置 DEEPSEEK_API_KEY（或接入 Magpie 本地网关）后方可发送消息与切换模型"
-                        }
-                      </span>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        className="shrink-0 rounded-[6px] bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
-                        onClick={() => setPanelTab("auth")}
-                      >
-                        前往认证与模型
-                      </Button>
-                    </div>
-                  ) : null}
                   <div className="space-y-4 rounded-[10px] bg-muted/65 p-4">
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
@@ -1084,7 +1257,7 @@ export function TetherAgentHome({
                         }}
                       >
                         <MessageSquare aria-hidden className="size-4" />
-                        结构化
+                        {t("actions.structured")}
                       </Button>
 
                       {/* Agent Terminal Tab + Blank Terminal dropdown */}
@@ -1098,12 +1271,14 @@ export function TetherAgentHome({
                             onOpenTerminalTab(selected, { blank: false })
                           }
                           title={
-                            cli ? `${cli}（顶部标签页）` : "顶部终端标签页"
+                            cli
+                              ? `${cli} (${t("actions.terminalTab")})`
+                              : t("actions.terminalTab")
                           }
                           className="rounded-l-[6px] rounded-r-none bg-background hover:bg-background/85"
                         >
                           <TerminalSquare aria-hidden className="size-4" />
-                          终端
+                          {t("actions.terminal")}
                         </Button>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
@@ -1112,7 +1287,7 @@ export function TetherAgentHome({
                               variant="secondary"
                               size="icon-sm"
                               disabled={!selectedProject}
-                              aria-label="更多终端选项"
+                              aria-label={t("actions.moreTerminals")}
                               className="w-7 rounded-l-none rounded-r-[6px] bg-background hover:bg-background/85"
                             >
                               <ChevronDown aria-hidden className="size-3.5" />
@@ -1125,7 +1300,8 @@ export function TetherAgentHome({
                               }
                             >
                               <TerminalSquare className="size-4" />
-                              Agent 终端{cli ? ` (${cli})` : ""}
+                              {t("actions.agentTerminal")}
+                              {cli ? ` (${cli})` : ""}
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               onSelect={() =>
@@ -1133,7 +1309,7 @@ export function TetherAgentHome({
                               }
                             >
                               <Terminal className="size-4" />
-                              空白终端
+                              {t("actions.blankTerminal")}
                             </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
@@ -1148,7 +1324,7 @@ export function TetherAgentHome({
                         className="rounded-[6px] bg-background hover:bg-background/85"
                       >
                         <Columns2 aria-hidden className="size-4" />
-                        分屏终端
+                        {t("actions.splitTerminals")}
                       </Button>
 
                       {selectedProject ? (
@@ -1166,7 +1342,7 @@ export function TetherAgentHome({
 
                     <div
                       role="radiogroup"
-                      aria-label="启动模式"
+                      aria-label={t("modes.aria")}
                       className="inline-flex flex-wrap items-center gap-1 rounded-[10px] bg-background/60 p-1"
                     >
                       {LAUNCH_MODES.map((item) => {
@@ -1187,7 +1363,7 @@ export function TetherAgentHome({
                             )}
                           >
                             <ModeIcon aria-hidden className="size-3.5" />
-                            <span>{item.label}</span>
+                            <span>{t(item.labelKey)}</span>
                           </button>
                         )
                       })}
@@ -1196,12 +1372,12 @@ export function TetherAgentHome({
                     {!selectedProject ? (
                       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                         <FolderOpen aria-hidden className="size-3.5 shrink-0" />
-                        <span>从左侧选择或打开一个项目。</span>
+                        <span>{t("hints.selectProject")}</span>
                       </div>
                     ) : null}
                     {upgradeOpenCode ? (
                       <div className="text-xs text-amber-700 dark:text-amber-300">
-                        OpenCode 需 2.x 才支持结构化会话
+                        {t("hints.openCodeV2")}
                       </div>
                     ) : null}
                   </div>
@@ -1211,20 +1387,23 @@ export function TetherAgentHome({
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-2 font-medium text-foreground">
                         <ShieldCheck aria-hidden className="size-3.5 text-muted-foreground" />
-                        <span>运行环境</span>
+                        <span>{t("hints.runtimeEnv")}</span>
                         {version ? (
                           <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
                             {version}
                           </span>
                         ) : null}
                       </div>
-                      {runtimeMessage ? (
+                      {runtimeMessage || passiveFailureHint ? (
                         <p className="truncate text-[11px] text-muted-foreground">
-                          {runtimeMessage}
+                          {runtimeMessage || passiveFailureHint}
                         </p>
                       ) : selected.description ? (
                         <p className="truncate text-[11px] text-muted-foreground/80">
-                          {selected.description}
+                          {t("hints.runtimeEnv") === "运行环境"
+                            ? (ZH_AGENT_DESCRIPTIONS[selected.agent_type] ??
+                              selected.description)
+                            : selected.description}
                         </p>
                       ) : null}
                     </div>
@@ -1242,7 +1421,7 @@ export function TetherAgentHome({
                         ) : (
                           <RotateCw className="size-3" />
                         )}
-                        检测
+                        {t("actions.detect")}
                       </Button>
                       {(!ready || upgradeOpenCode) && (
                         <Button
@@ -1257,7 +1436,7 @@ export function TetherAgentHome({
                           ) : (
                             <Download className="size-3" />
                           )}
-                          {ready ? "更新" : "安装"}
+                          {ready ? t("actions.update") : t("actions.install")}
                         </Button>
                       )}
                     </div>
@@ -1272,13 +1451,13 @@ export function TetherAgentHome({
                     <>
                       {connSource && !connSource.configured && (
                         <div className="rounded-[10px] bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300">
-                          填写 DEEPSEEK_API_KEY 并保存即可启用 DeepSeek Harness 对话与模型切换。
+                          {t("hints.deepseekAuthBanner")}
                         </div>
                       )}
                       <DeepSeekConfigPanel
                         agent={selected}
                         saving={saving}
-                        onSaveEnv={handleSaveDeepSeekEnv}
+                        onSaveEnv={handleSaveAgentEnv}
                       />
                       <DeepSeekModelListEditor
                         launchModel={selected.env?.DEEPSEEK_ACP_MODEL}
@@ -1297,7 +1476,7 @@ export function TetherAgentHome({
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-xs font-medium text-foreground">
                           <KeyRound aria-hidden className="size-3.5 text-muted-foreground" />
-                          <span>ChatGPT 账号登录（Device Code）</span>
+                          <span>{t("codex.loginTitle")}</span>
                         </div>
                         {codexLoginStatus === "idle" && (
                           <Button
@@ -1307,7 +1486,7 @@ export function TetherAgentHome({
                             className="rounded-[6px] bg-background hover:bg-background/85"
                             onClick={() => void handleCodexDeviceLogin()}
                           >
-                            发起登录
+                            {t("actions.startLogin")}
                           </Button>
                         )}
                       </div>
@@ -1315,7 +1494,7 @@ export function TetherAgentHome({
                       {codexLoginStatus === "requesting" && (
                         <div className="flex items-center gap-2 text-xs text-muted-foreground">
                           <Loader2 className="size-3.5 animate-spin" />
-                          <span>正在申请授权码…</span>
+                          <span>{t("codex.requesting")}</span>
                         </div>
                       )}
 
@@ -1337,7 +1516,7 @@ export function TetherAgentHome({
                               variant="ghost"
                               onClick={cancelCodexDeviceLogin}
                             >
-                              取消
+                              {t("actions.cancel")}
                             </Button>
                           </div>
                           <div className="flex items-center gap-2">
@@ -1348,19 +1527,19 @@ export function TetherAgentHome({
                               type="button"
                               size="icon-xs"
                               variant="ghost"
-                              aria-label="复制授权码"
+                              aria-label={t("actions.copyCode")}
                               onClick={async () => {
                                 const ok = await copyTextToClipboard(
                                   codexDeviceCode.userCode
                                 )
-                                if (ok) toast.success("已复制授权码")
+                                if (ok) toast.success(t("codex.copiedCode"))
                               }}
                             >
                               <Copy className="size-3.5" />
                             </Button>
                             <span className="ml-auto flex items-center gap-1.5 text-muted-foreground">
                               <Loader2 className="size-3 animate-spin" />
-                              等待浏览器确认…
+                              {t("codex.waitingConfirm")}
                             </span>
                           </div>
                         </div>
@@ -1369,14 +1548,14 @@ export function TetherAgentHome({
                       {codexLoginStatus === "success" && (
                         <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
                           <CheckCircle2 className="size-3.5" />
-                          <span>已登录 ChatGPT 订阅账号</span>
+                          <span>{t("codex.loginSuccess")}</span>
                         </div>
                       )}
 
                       {codexLoginStatus === "error" && (
                         <div className="flex items-center justify-between gap-2 text-xs text-destructive">
                           <span className="truncate">
-                            {codexLoginError || "登录失败"}
+                            {codexLoginError || t("codex.loginFailed")}
                           </span>
                           <Button
                             type="button"
@@ -1384,10 +1563,69 @@ export function TetherAgentHome({
                             variant="secondary"
                             onClick={() => void handleCodexDeviceLogin()}
                           >
-                            重试
+                            {t("actions.retry")}
                           </Button>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {selected.agent_type === "qoder" && (
+                    <div className="rounded-[10px] bg-muted/45 p-4">
+                      <Suspense
+                        fallback={
+                          <div className="py-4 text-xs text-muted-foreground">
+                            {t("hints.loadingPanel")}
+                          </div>
+                        }
+                      >
+                        <QoderConfigPanel
+                          agent={selected}
+                          saving={saving}
+                          onSaveEnv={handleSaveAgentEnv}
+                          onSaved={() => void refresh()}
+                          onAffectedSessions={() => {}}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+
+                  {selected.agent_type === "antigravity" && (
+                    <div className="rounded-[10px] bg-muted/45 p-4">
+                      <Suspense
+                        fallback={
+                          <div className="py-4 text-xs text-muted-foreground">
+                            {t("hints.loadingPanel")}
+                          </div>
+                        }
+                      >
+                        <AntigravityConfigPanel
+                          agent={selected}
+                          saving={saving}
+                          onSaveEnv={handleSaveAgentEnv}
+                          onSaved={() => void refresh()}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+
+                  {selected.agent_type === "cursor" && (
+                    <div className="rounded-[10px] bg-muted/45 p-4">
+                      <Suspense
+                        fallback={
+                          <div className="py-4 text-xs text-muted-foreground">
+                            {t("hints.loadingPanel")}
+                          </div>
+                        }
+                      >
+                        <CursorConfigPanel
+                          agent={selected}
+                          saving={saving}
+                          onSaveEnv={handleSaveAgentEnv}
+                          onSaved={() => void refresh()}
+                          onAffectedSessions={() => {}}
+                        />
+                      </Suspense>
                     </div>
                   )}
 
@@ -1396,7 +1634,7 @@ export function TetherAgentHome({
                       <div className="flex items-center gap-2">
                         <Server aria-hidden className="size-3.5 text-emerald-600 dark:text-emerald-400" />
                         <span className="font-medium text-foreground">
-                          Magpie 本地网关已验证
+                          {t("magpie.verified")}
                         </span>
                         <span className="font-mono text-[11px] text-muted-foreground">
                           {magpieInfo?.openai_base_url ||
@@ -1405,7 +1643,9 @@ export function TetherAgentHome({
                       </div>
                       {magpieInfo?.models?.length ? (
                         <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                          {magpieInfo.models.length} 个模型可达
+                          {t("magpie.modelsReachable", {
+                            count: magpieInfo.models.length,
+                          })}
                         </span>
                       ) : null}
                     </div>
@@ -1416,7 +1656,7 @@ export function TetherAgentHome({
                       <Suspense
                         fallback={
                           <div className="py-4 text-xs text-muted-foreground">
-                            正在加载供应商…
+                            {t("hints.loadingProviders")}
                           </div>
                         }
                       >
@@ -1433,7 +1673,7 @@ export function TetherAgentHome({
                     <div className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
                       <span className="inline-flex items-center gap-1.5">
                         <KeyRound aria-hidden className="size-3.5" />
-                        环境变量与偏好
+                        {t("hints.envAndPrefs")}
                       </span>
                       <Button
                         type="button"
@@ -1448,7 +1688,7 @@ export function TetherAgentHome({
                         className="text-muted-foreground hover:text-foreground"
                       >
                         <Plus aria-hidden className="size-3.5" />
-                        添加
+                        {t("actions.add")}
                       </Button>
                     </div>
 
@@ -1479,8 +1719,8 @@ export function TetherAgentHome({
                                 type="button"
                                 variant="ghost"
                                 size="icon-xs"
-                                title="删除"
-                                aria-label="删除环境变量"
+                                title={t("actions.delete")}
+                                aria-label={t("actions.delete")}
                                 onClick={() =>
                                   setEnvRows((rows) =>
                                     rows.filter((_, i) => i !== index)
@@ -1495,7 +1735,7 @@ export function TetherAgentHome({
                         </div>
                       ) : (
                         <span className="block text-xs text-muted-foreground/75">
-                          使用默认环境变量。
+                          {t("hints.defaultEnv")}
                         </span>
                       )}
 
@@ -1508,7 +1748,7 @@ export function TetherAgentHome({
                           onClick={() => void save()}
                         >
                           <Save aria-hidden className="size-3.5" />
-                          {saving ? "保存中…" : "保存"}
+                          {saving ? t("actions.saving") : t("actions.save")}
                         </Button>
                         <Button
                           type="button"
@@ -1518,7 +1758,9 @@ export function TetherAgentHome({
                           className="text-muted-foreground hover:text-foreground"
                         >
                           <Code2 aria-hidden className="size-3.5" />
-                          {selected.config_json ? "JSON 配置" : "高级 JSON"}
+                          {selected.config_json
+                            ? t("actions.jsonConfig")
+                            : t("actions.advancedJson")}
                           <ChevronDown
                             aria-hidden
                             className={cn(
@@ -1531,7 +1773,7 @@ export function TetherAgentHome({
                           <span
                             className={cn(
                               "text-xs",
-                              note.startsWith("已保存")
+                              note === t("hints.saved")
                                 ? "text-emerald-700 dark:text-emerald-400"
                                 : "text-destructive"
                             )}
@@ -1559,46 +1801,125 @@ export function TetherAgentHome({
 
               {/* TAB 3: MCP & SKILLS */}
               {panelTab === "extensions" && (
-                <div className="space-y-3">
-                  <div className="truncate rounded-[8px] bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">
-                    {
-                      "管理本机原生配置 · 若已安装 Magpie，建议优先通过 Magpie Library 统一跨代理同步"
-                    }
-                  </div>
-                  <div className="inline-flex items-center gap-1 rounded-[10px] bg-muted p-1">
-                    <button
-                      type="button"
-                      onClick={() => setExtSubTab("mcp")}
-                      className={cn(
-                        "inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1 text-xs transition-colors",
-                        extSubTab === "mcp"
-                          ? "bg-background font-medium text-foreground shadow-2xs"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      <Blocks aria-hidden className="size-3.5" />
-                      MCP 服务
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setExtSubTab("skills")}
-                      className={cn(
-                        "inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1 text-xs transition-colors",
-                        extSubTab === "skills"
-                          ? "bg-background font-medium text-foreground shadow-2xs"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      <BookOpenText aria-hidden className="size-3.5" />
-                      Skills
-                    </button>
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-muted/55 px-3 py-2 text-xs text-muted-foreground">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 rounded-[6px] bg-background/85 px-2 py-0.5 text-[11px] font-medium text-foreground">
+                        {extSubTab === "mcp"
+                          ? t("hints.runtimeEnv") === "运行环境"
+                            ? "本机全局 MCP"
+                            : "Local Global MCP"
+                          : t("hints.runtimeEnv") === "运行环境"
+                            ? "按智能体筛选"
+                            : "Per-Agent Skills"}
+                      </span>
+                      <span
+                        title={t("hints.extensionsBanner")}
+                        aria-label={t("hints.extensionsBanner")}
+                        className="inline-flex size-5 items-center justify-center rounded-full text-muted-foreground/80 hover:text-foreground"
+                      >
+                        <Info aria-hidden className="size-3.5" />
+                      </span>
+                    </div>
+                    <div className="inline-flex shrink-0 items-center gap-1 rounded-[8px] bg-background/70 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setExtSubTab("mcp")}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs transition-colors",
+                          extSubTab === "mcp"
+                            ? "bg-muted font-medium text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        <Blocks aria-hidden className="size-3.5" />
+                        {t("extensions.mcp")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExtSubTab("skills")}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs transition-colors",
+                          extSubTab === "skills"
+                            ? "bg-muted font-medium text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        <BookOpenText aria-hidden className="size-3.5" />
+                        {t("extensions.skills")}
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="min-h-[420px] overflow-hidden rounded-[10px] bg-muted/35 p-3">
+                  {extensionsOverview?.sources?.length ? (
+                    <div
+                      data-testid="extensions-readonly-overview"
+                      className="space-y-2 rounded-[10px] bg-muted/40 p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
+                        <span className="inline-flex items-center gap-1.5">
+                          <ShieldCheck aria-hidden className="size-3.5" />
+                          {t("extensions.overviewTitle")}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-[6px] bg-background/80 px-2 py-0.5 text-[11px]">
+                          <Lock aria-hidden className="size-3" />
+                          {t("extensions.readonly")}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                        {extensionsOverview.sources.map((src) => (
+                          <div
+                            key={src.id}
+                            className="flex flex-col gap-1.5 rounded-[10px] bg-background/85 p-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-xs font-medium text-foreground">
+                                {src.label}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+                                <span className="rounded-[6px] bg-muted px-1.5 py-0.5">
+                                  {t("extensions.mcpCount", {
+                                    count:
+                                      src.mcp_count ??
+                                      (Array.isArray(src.mcp_servers)
+                                        ? src.mcp_servers.length
+                                        : 0),
+                                  })}
+                                </span>
+                                <span className="rounded-[6px] bg-muted px-1.5 py-0.5">
+                                  {t("extensions.skillsCount", {
+                                    count:
+                                      src.skills_count ??
+                                      (Array.isArray(src.skills)
+                                        ? src.skills.length
+                                        : 0),
+                                  })}
+                                </span>
+                              </div>
+                            </div>
+                            {src.mcp_servers?.length ? (
+                              <div className="flex flex-wrap gap-1">
+                                {src.mcp_servers.slice(0, 6).map((srv) => (
+                                  <span
+                                    key={`${src.id}-${srv.name}`}
+                                    className="rounded-[6px] bg-muted/75 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                                  >
+                                    {srv.name}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="h-[640px] min-h-[460px] overflow-hidden rounded-[10px] bg-muted/35 p-2">
                     <Suspense
                       fallback={
                         <div className="flex h-32 items-center justify-center text-xs text-muted-foreground">
-                          正在加载…
+                          {t("hints.loadingExtensions")}
                         </div>
                       }
                     >
@@ -1611,7 +1932,7 @@ export function TetherAgentHome({
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
               <Bot aria-hidden className="size-6 opacity-50" />
-              <span>暂无可用智能体</span>
+              <span>{t("noAvailableAgents")}</span>
             </div>
           )}
         </section>

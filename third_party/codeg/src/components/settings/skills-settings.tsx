@@ -739,8 +739,8 @@ export function SkillsSettings() {
   }
 
   return (
-    <div className="h-full min-w-0 flex flex-col p-3 md:p-4">
-      <div className="flex items-center justify-between gap-3 pb-4">
+    <div className="h-full min-w-0 flex flex-col p-1">
+      <div className="flex items-center justify-between gap-3 pb-3">
         <div>
           <h2 className="text-base font-semibold">{t("title")}</h2>
           <p className="text-xs text-muted-foreground mt-1">
@@ -770,8 +770,8 @@ export function SkillsSettings() {
               minSize={leftMinSize}
               maxSize={leftMaxSize}
             >
-              <div className="min-h-0 h-full min-w-0 rounded-[10px] bg-muted/40 border-0 flex flex-col overflow-hidden lg:rounded-r-none">
-                <div className="border-b p-3 space-y-2.5">
+              <div className="min-h-0 h-full min-w-0 rounded-[10px] bg-muted/45 border-0 flex flex-col overflow-hidden">
+                <div className="p-3 space-y-2.5">
                   <div className="text-xs font-medium text-muted-foreground">
                     {t("managedTarget")}
                   </div>
@@ -883,7 +883,7 @@ export function SkillsSettings() {
                   )}
                 </div>
 
-                <div className="border-b px-3 py-2 text-xs font-medium text-muted-foreground flex items-center justify-between gap-2">
+                <div className="px-3 py-2 text-xs font-medium text-muted-foreground flex items-center justify-between gap-2">
                   <span>{t("skillsList")}</span>
                   <span>{filteredSkills.length}</span>
                 </div>
@@ -1029,7 +1029,7 @@ export function SkillsSettings() {
                     })}
                 </div>
 
-                <div className="border-t p-2 flex items-center gap-2">
+                <div className="p-2 flex items-center gap-2">
                   <Button
                     size="sm"
                     variant="outline"
@@ -1068,14 +1068,14 @@ export function SkillsSettings() {
               </div>
             </ResizablePanel>
 
-            <ResizableHandle withHandle />
+            <ResizableHandle className="bg-transparent" />
 
             <ResizablePanel defaultSize={64} minSize={rightMinSize}>
-              <div className="h-full flex-1 min-h-0 min-w-0 rounded-[10px] bg-muted/40 border-0 overflow-hidden lg:rounded-l-none">
+              <div className="h-full flex-1 min-h-0 min-w-0 rounded-[10px] bg-muted/45 border-0 overflow-hidden">
                 {selectedAgent ? (
                   selectedSkillId || isDrafting ? (
                     <div className="h-full flex flex-col">
-                      <div className="border-b px-4 py-3 flex items-center justify-between gap-3">
+                      <div className="px-4 py-3 flex items-center justify-between gap-3">
                         <div className="min-w-0 flex items-center gap-2">
                           <h3 className="text-sm font-semibold truncate">
                             {skillDraftId.trim() || t("newSkillTitle")}

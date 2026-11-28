@@ -172747,6 +172747,7 @@ function createConnectionPanel(React2) {
 
 // src/floating-window.js
 var floatingWindowZSeed = 50;
+var floatingWindowOpenCount = 0;
 function createFloatingWindow(React2) {
   const h3 = React2.createElement;
   function windowControlIcon(kind) {
@@ -172793,7 +172794,18 @@ function createFloatingWindow(React2) {
       floatingWindowZSeed += 1;
       return floatingWindowZSeed;
     });
-    const [offset, setOffset] = React2.useState({ x: 0, y: 0 });
+    const [offset, setOffset] = React2.useState(() => {
+      if (standalone2) return { x: 0, y: 0 };
+      const slot = floatingWindowOpenCount;
+      floatingWindowOpenCount += 1;
+      return { x: slot % 5 * 28, y: slot % 5 * 24 };
+    });
+    React2.useEffect(() => {
+      if (standalone2) return void 0;
+      return () => {
+        floatingWindowOpenCount = Math.max(0, floatingWindowOpenCount - 1);
+      };
+    }, [standalone2]);
     const [size, setSize] = React2.useState(null);
     const [dragging, setDragging] = React2.useState(false);
     const [resizing, setResizing] = React2.useState(false);
@@ -180974,6 +180986,7 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
   const [installing, setInstalling] = React2.useState("");
   const [herdrAvailable, setHerdrAvailable] = React2.useState(true);
   const [magpieStatus, setMagpieStatus] = React2.useState(null);
+  const [extensionsOverview, setExtensionsOverview] = React2.useState(null);
   const [panes, setPanes] = React2.useState([]);
   const [activePane, setActivePane] = React2.useState("");
   const [workspaceOpen, setWorkspaceOpen] = React2.useState(false);
@@ -181634,6 +181647,7 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
         const result = await getAgentsRuntime(device, true);
         if (!result || !result.running || !result.url) throw new Error("\u8BBE\u5907\u7F51\u7EDC\u6216\u5E94\u7528\u8FDE\u63A5\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u6062\u590D\u540E\u91CD\u8BD5\u3002");
         if (result.magpie && typeof result.magpie === "object") setMagpieStatus(result.magpie);
+        if (result.extensions_overview && typeof result.extensions_overview === "object") setExtensionsOverview(result.extensions_overview);
         const url = String(result.url);
         if (!alive) return;
         setHomeError("");
@@ -181661,6 +181675,8 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
         const result = await getAgentsRuntime(device, false, true);
         if (result && result.running && result.url && alive) {
           if (result.magpie && typeof result.magpie === "object") setMagpieStatus(result.magpie);
+          if (result.extensions_overview && typeof result.extensions_overview === "object") setExtensionsOverview(result.extensions_overview);
+          if (result.extensions_overview && typeof result.extensions_overview === "object") setExtensionsOverview(result.extensions_overview);
           const nextUrl = String(result.url);
           setHomeError("");
           setPanes((current) => {
@@ -181748,6 +181764,9 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
       }
       if (runtime && runtime.magpie && typeof runtime.magpie === "object") {
         setMagpieStatus(runtime.magpie);
+      }
+      if (runtime && runtime.extensions_overview && typeof runtime.extensions_overview === "object") {
+        setExtensionsOverview(runtime.extensions_overview);
       }
       const guestToken = codegRuntimeToken(runtime);
       setCodegGuestAuth(guestToken ? { targetId: device, origin: new URL(service.endpoint).origin, token: guestToken } : null);
@@ -182009,12 +182028,14 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
   React2.useEffect(() => {
     const capPatch = {
       herdrAvailable: !!herdrAvailable,
-      ...magpieStatus ? { magpie: magpieStatus } : {}
+      ...magpieStatus ? { magpie: magpieStatus } : {},
+      ...extensionsOverview ? { extensionsOverview } : {}
     };
     const postPayload = {
       type: "tether:host-capabilities",
       herdrAvailable: !!herdrAvailable,
-      ...magpieStatus ? { magpie: magpieStatus } : {}
+      ...magpieStatus ? { magpie: magpieStatus } : {},
+      ...extensionsOverview ? { extensionsOverview } : {}
     };
     const capabilitiesScript = "window.__tetherHostCapabilities=Object.assign({},window.__tetherHostCapabilities," + JSON.stringify(capPatch) + ");window.postMessage(" + JSON.stringify(postPayload) + ',"*")';
     const guest = serviceWebviewRef.current;
@@ -182049,6 +182070,7 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
   }, [
     herdrAvailable,
     magpieStatus,
+    extensionsOverview,
     device,
     panes,
     serviceView && serviceView.endpoint,
@@ -182154,7 +182176,12 @@ function AgentTargetPage({ React: React2, Glyph, post, api: api2, C: C2, host, i
       try {
         const frame = runtimeFrame.current;
         if (frame && frame.contentWindow) {
-          frame.contentWindow.postMessage({ type: "tether:host-capabilities", herdrAvailable: !!herdrAvailable }, "*");
+          frame.contentWindow.postMessage({
+            type: "tether:host-capabilities",
+            herdrAvailable: !!herdrAvailable,
+            ...magpieStatus ? { magpie: magpieStatus } : {},
+            ...extensionsOverview ? { extensionsOverview } : {}
+          }, "*");
           let theme = "system";
           let locale = "zh_cn";
           let themeColor = "neutral";
@@ -183535,14 +183562,14 @@ function createSpreadsheetEditor(React2) {
           tbBtn("\u64A4\u9500 (Ctrl+Z)", undo, !historyPast.length, "\u21B6"),
           tbBtn("\u91CD\u505A (Ctrl+Y)", redo, !historyFuture.length, "\u21B7"),
           h3("span", { style: { width: 1, height: 14, background: C2.line } }),
-          tbBtn("\u5FEB\u901F\u6C42\u548C (Alt+=)", handleAutoSum, false, h3("span", { style: { fontWeight: 600 } }, "\u03A3 \u6C42\u548C")),
+          tbBtn("\u5FEB\u901F\u6C42\u548C (Alt+=)", handleAutoSum, false, h3("span", { style: { fontWeight: 600 } }, "\u03A3")),
           tbBtn("\u5F53\u524D\u5217\u5347\u5E8F", () => sortActiveColumn("asc"), false, "A\u2193"),
           tbBtn("\u5F53\u524D\u5217\u964D\u5E8F", () => sortActiveColumn("desc"), false, "Z\u2193"),
           h3("span", { style: { width: 1, height: 14, background: C2.line } }),
-          tbBtn("\u63D2\u5165\u884C", insertRow, false, "+\u884C"),
-          tbBtn("\u5220\u9664\u884C", deleteRow, rowCount <= 1, "-\u884C"),
-          tbBtn("\u63D2\u5165\u5217", insertCol, false, "+\u5217"),
-          tbBtn("\u5220\u9664\u5217", deleteCol, colCount <= 1, "-\u5217"),
+          tbBtn("\u63D2\u5165\u884C", insertRow, false, "+R"),
+          tbBtn("\u5220\u9664\u884C", deleteRow, rowCount <= 1, "-R"),
+          tbBtn("\u63D2\u5165\u5217", insertCol, false, "+C"),
+          tbBtn("\u5220\u9664\u5217", deleteCol, colCount <= 1, "-C"),
           h3("span", { style: { width: 1, height: 14, background: C2.line } })
         ) : null,
         h3("span", {
@@ -185791,13 +185818,45 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     return "other";
   }
   const DEVICE_OS_THEME = {
-    windows: { color: "#2563eb", soft: "#e8f0fe", label: "Windows" },
-    linux: { color: "#d97706", soft: "#fff4e5", label: "Linux" },
-    mac: { color: "#7c3aed", soft: "#f4ecff", label: "macOS" },
-    other: { color: "#98a2b3", soft: "#f2f4f7", label: "\u5176\u4ED6" }
+    windows: { color: "#2563eb", soft: C2.panel, label: "Windows" },
+    linux: { color: "#667085", soft: C2.panel, label: "Linux" },
+    mac: { color: "#667085", soft: C2.panel, label: "macOS" },
+    other: { color: "#98a2b3", soft: C2.panel, label: "\u5176\u4ED6" }
   };
   function deviceOsTheme(device) {
     return DEVICE_OS_THEME[deviceOsKind(device)] || DEVICE_OS_THEME.other;
+  }
+  function deviceOsBadge(device, size = 13) {
+    const kind = deviceOsKind(device);
+    const label = DEVICE_OS_THEME[kind]?.label || "\u5176\u4ED6";
+    if (kind === "windows") {
+      return h3(
+        "svg",
+        { width: size, height: size, viewBox: "0 0 16 16", fill: "currentColor", "aria-label": label, style: { flex: "0 0 auto", color: C2.sub, opacity: 0.85 } },
+        h3("rect", { x: 2, y: 2, width: 5.5, height: 5.5, rx: 0.8 }),
+        h3("rect", { x: 8.5, y: 2, width: 5.5, height: 5.5, rx: 0.8 }),
+        h3("rect", { x: 2, y: 8.5, width: 5.5, height: 5.5, rx: 0.8 }),
+        h3("rect", { x: 8.5, y: 8.5, width: 5.5, height: 5.5, rx: 0.8 })
+      );
+    }
+    if (kind === "linux") {
+      return h3(
+        "svg",
+        { width: size, height: size, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round", strokeLinejoin: "round", "aria-label": label, style: { flex: "0 0 auto", color: C2.sub, opacity: 0.85 } },
+        h3("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 2 }),
+        h3("path", { d: "M5 6.5l2.2 2L5 10.5" }),
+        h3("path", { d: "M8.5 10.5H11" })
+      );
+    }
+    if (kind === "mac") {
+      return h3(
+        "svg",
+        { width: size, height: size, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round", strokeLinejoin: "round", "aria-label": label, style: { flex: "0 0 auto", color: C2.sub, opacity: 0.85 } },
+        h3("rect", { x: 2.5, y: 3, width: 11, height: 8, rx: 1.6 }),
+        h3("path", { d: "M1.5 13h13" })
+      );
+    }
+    return h3(Glyph, { name: "monitor", size });
   }
   function DeviceSwitcher({ devices, value, onChange, onOpenNetwork }) {
     const [open, setOpen] = React2.useState(false);
@@ -186510,9 +186569,9 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       .tether-spin { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
       .tether-spin > svg { display: block; transform-box: view-box; transform-origin: 50% 50%; animation: tether-refresh-rotate .8s linear infinite; }
       @keyframes tether-refresh-rotate { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-      @keyframes tether-view-enter { from { opacity: 0; transform: translate3d(0, 6px, 0); filter: blur(2px); } to { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0px); } }
+      @keyframes tether-view-enter { from { opacity: 0; transform: translate3d(0, 6px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
       .tether-view-enter { animation: tether-view-enter 180ms var(--tether-ease) both; }
-      @keyframes tether-pane-enter { from { opacity: 0; transform: translate3d(0, 4px, 0); filter: blur(1.5px); } to { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0px); } }
+      @keyframes tether-pane-enter { from { opacity: 0; transform: translate3d(0, 4px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
       .tether-pane-enter { animation: tether-pane-enter 170ms var(--tether-ease) both; }
       @keyframes tether-dock-enter { from { opacity: 0; transform: translate3d(0, 14px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
       .tether-dock-enter { animation: tether-dock-enter 200ms var(--tether-ease) both; }
@@ -186831,7 +186890,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     const key = networkEdgeKey(left, right);
     return (edges || []).some((edge) => edge && networkEdgeKey(edge.from, edge.to) === key);
   }
-  function NetworkGraph({ devices, edges = [], localId, selectedId, onSelect, onOpen, onOpenDetails, onToggleEdge, onContextMenu }) {
+  function NetworkGraph({ devices, edges = [], localId, selectedId, connectRequest = null, onSelect, onOpen, onOpenDetails, onToggleEdge, onContextMenu }) {
     const stage = React2.useRef(null);
     const nodesRef = React2.useRef([]);
     const dragRef = React2.useRef(null);
@@ -186842,6 +186901,12 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     const [connectMode, setConnectMode] = React2.useState(false);
     const [connectFrom, setConnectFrom] = React2.useState("");
     const [selectedEdgeKey, setSelectedEdgeKey] = React2.useState("");
+    const [dragLine, setDragLine] = React2.useState(null);
+    React2.useEffect(() => {
+      if (!connectRequest || !connectRequest.deviceId) return;
+      setConnectMode(true);
+      setConnectFrom(connectRequest.deviceId);
+    }, [connectRequest]);
     React2.useEffect(() => {
       if (!connectMode) return void 0;
       const onKey = (event) => {
@@ -187007,7 +187072,24 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
         return;
       }
       const node = nodesRef.current.find((candidate) => candidate.id === item.device_id);
+      if (event.shiftKey) {
+        const fromPos = node ? screen(node) : { x: 50, y: 50 };
+        dragRef.current = {
+          kind: "connect",
+          id: item.device_id,
+          item,
+          fromX: fromPos.x,
+          fromY: fromPos.y,
+          toX: fromPos.x,
+          toY: fromPos.y,
+          moved: false
+        };
+        setDragLine({ fromId: item.device_id, x1: fromPos.x, y1: fromPos.y, x2: fromPos.x, y2: fromPos.y });
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        return;
+      }
       dragRef.current = {
+        kind: "move",
         id: item.device_id,
         item,
         lastX: node ? node.x : 50,
@@ -187026,6 +187108,15 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       if (!drag || !stage.current) return;
       const rect = stage.current.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
+      if (drag.kind === "connect") {
+        const px = clamp2((event.clientX - rect.left) / rect.width * 100, 2, 98);
+        const py = clamp2((event.clientY - rect.top) / rect.height * 100, 3, 97);
+        drag.toX = px;
+        drag.toY = py;
+        drag.moved = true;
+        setDragLine({ fromId: drag.id, x1: drag.fromX, y1: drag.fromY, x2: px, y2: py });
+        return;
+      }
       const x = clamp2(50 + ((event.clientX - rect.left) / rect.width * 100 - 50) / posZoom, 4, 96);
       const y = clamp2(50 + ((event.clientY - rect.top) / rect.height * 100 - 50) / posZoom, 7, 93);
       if (Math.hypot(x - drag.startX, y - drag.startY) > 0.8) drag.moved = true;
@@ -187040,6 +187131,25 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       const drag = dragRef.current;
       if (!drag) return;
       dragRef.current = null;
+      if (drag.kind === "connect") {
+        setDragLine(null);
+        let targetNode = null;
+        let bestDist = 7.5;
+        for (const node of nodesRef.current) {
+          if (node.id === drag.id) continue;
+          const p = screen(node);
+          const dist = Math.hypot(p.x - drag.toX, p.y - drag.toY);
+          if (dist < bestDist) {
+            bestDist = dist;
+            targetNode = node;
+          }
+        }
+        if (targetNode && onToggleEdge) {
+          const exists = networkEdgeConnected(edges, drag.id, targetNode.id);
+          onToggleEdge({ from: drag.id, to: targetNode.id }, !exists);
+        }
+        return;
+      }
       if (!drag.moved && drag.item) {
         if (onSelect) onSelect(drag.item);
         if (onOpenDetails) onOpenDetails(drag.item);
@@ -187142,19 +187252,18 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           right: 12,
           top: 12,
           zIndex: 5,
-          display: "flex",
-          alignItems: "center",
-          gap: 5,
+          display: "grid",
+          placeItems: "center",
+          width: 28,
           height: 28,
-          padding: "0 10px",
+          padding: 0,
           border: "1px solid " + (connectMode ? C2.blue : C2.line),
           borderRadius: 999,
           background: connectMode ? C2.soft : C2.layer1,
           color: connectMode ? C2.blue : C2.sub,
-          fontSize: 11.5,
           cursor: "pointer"
         }
-      }, h3(Glyph, { name: "link", size: 13 }), connectMode ? "\u53D6\u6D88" : "\u8FDE\u63A5"),
+      }, h3(Glyph, { name: "link", size: 13 })),
       h3(
         "svg",
         { viewBox: "0 0 100 100", preserveAspectRatio: "none", style: { position: "absolute", inset: 0, width: "100%", height: "100%" } },
@@ -187187,7 +187296,19 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
               style: { pointerEvents: "none" }
             })
           );
-        })
+        }),
+        dragLine ? h3("line", {
+          x1: dragLine.x1,
+          y1: dragLine.y1,
+          x2: dragLine.x2,
+          y2: dragLine.y2,
+          stroke: C2.blue,
+          strokeWidth: 1.8,
+          strokeDasharray: "4 4",
+          vectorEffect: "non-scaling-stroke",
+          opacity: 0.85,
+          style: { pointerEvents: "none" }
+        }) : null
       ),
       edgePairs.filter((pair) => pair.key === selectedEdgeKey).map((pair) => {
         const left = screen(pair.from);
@@ -187274,11 +187395,11 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
               gap: 6,
               padding: isCenter ? "8px 12px" : "6px 9px",
               borderRadius: 999,
-              background: isCenter ? C2.ink : deviceOsTheme(item).soft,
+              background: isCenter ? C2.ink : C2.layer1,
               color: isCenter ? C2.onPrimary : C2.ink,
               fontSize: isCenter ? 12 : 11,
-              boxShadow: isCenter ? C2.shadow : selected ? "0 0 0 2px color-mix(in srgb, " + C2.blue + " 55%, transparent), 0 2px 6px rgba(16,24,40,0.12)" : "0 1px 2px rgba(16,24,40,0.06)",
-              transition: "background-color 160ms ease, box-shadow 160ms ease",
+              boxShadow: selected ? isCenter ? C2.shadow + ", 0 0 0 2px color-mix(in srgb, " + C2.blue + " 42%, transparent), 0 0 18px color-mix(in srgb, " + C2.blue + " 26%, transparent)" : "0 0 0 2px color-mix(in srgb, " + C2.blue + " 45%, transparent), 0 0 16px color-mix(in srgb, " + C2.blue + " 26%, transparent), 0 2px 6px rgba(16,24,40,0.12)" : isCenter ? C2.shadow : "0 1px 2px rgba(16,24,40,0.06)",
+              transition: "background-color 160ms ease, box-shadow 200ms var(--tether-ease)",
               cursor: connectMode ? "crosshair" : "grab",
               whiteSpace: "nowrap",
               opacity: item.online ? 1 : 0.55,
@@ -187292,12 +187413,12 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
             "data-center": isCenter ? "true" : void 0,
             "data-selected": selected ? "true" : void 0,
             style: {
-              background: isCenter ? C2.ink : deviceOsTheme(item).color,
+              background: isCenter ? C2.ink : selected ? C2.blue : C2.sub,
               borderRadius: "50%",
               cornerShape: "round",
               pointerEvents: "none"
             }
-          }) : h3("span", { style: { width: 7, height: 7, borderRadius: 4, background: deviceOsTheme(item).color, display: "inline-block", flex: "0 0 auto" } }),
+          }) : isCenter ? h3("span", { style: { width: 7, height: 7, borderRadius: 4, background: item.online ? C2.green : C2.mute, display: "inline-block", flex: "0 0 auto" } }) : deviceOsBadge(item, 12),
           compact ? null : item.name || item.device_id
         );
       }),
@@ -189886,6 +190007,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     const [networkPage, setNetworkPage] = React2.useState(1);
     const [networkOwnershipFilter, setNetworkOwnershipFilter] = React2.useState("all");
     const [networkDetailId, setNetworkDetailId] = React2.useState("");
+    const [networkConnectRequest, setNetworkConnectRequest] = React2.useState(null);
     const [showNetworkLinks, setShowNetworkLinks] = React2.useState(false);
     const [relayDialog, setRelayDialog] = React2.useState(null);
     const [networkRefreshing, setNetworkRefreshing] = React2.useState(false);
@@ -193176,6 +193298,8 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     loadDirRef.current = loadDir;
     React2.useEffect(() => {
       if (view !== "files" || !deviceId || !path || file) return void 0;
+      const isRemoteTarget = !!(appLocalDevice && deviceId !== appLocalDevice);
+      const pollMs = isRemoteTarget ? 15e3 : 4e3;
       const syncDir = () => {
         if (typeof document !== "undefined" && document.hidden) return;
         if (dirLoadingRef.current || !pathRef.current) return;
@@ -193190,11 +193314,13 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
       };
       window.addEventListener("focus", syncDir);
       if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+      const timer = window.setInterval(syncDir, pollMs);
       return () => {
+        window.clearInterval(timer);
         window.removeEventListener("focus", syncDir);
         if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
       };
-    }, [view, deviceId, path, file]);
+    }, [view, deviceId, appLocalDevice, path, file]);
     const explorerKeysRef = React2.useRef(null);
     React2.useEffect(() => {
       if (view !== "files" || file || ask || pathEditing || contextMenu || showSettings) return void 0;
@@ -193631,6 +193757,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
         className: "tether-hover tether-viewtoggle-btn"
       }, h3(Glyph, { name: icon, size: 13 }), h3("span", null, label));
       const isWorkbookFile = !!(file && file.workbook && Array.isArray(file.workbook.sheets));
+      const workbookReadOnly = !file || !editableFile || file.writable === false || !!file.truncated || !!(file.workbook && file.workbook.read_only_reason);
       const tableCanEdit = !!(file && tablePreview && tableFormatOf(file) && !file.truncated && !tablePreview.truncatedRows && !tablePreview.truncatedColumns);
       const codeEditorFile = !!(file && file.kind === "text" && CODE_FILE.test(String(file.name || file.path || "")));
       const markdownCanToggle = !!(file && file.kind === "markdown" && editableFile);
@@ -193651,7 +193778,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           h3("span", { className: "tether-file-badge", "aria-hidden": true }, fileTypeMark(file.name || file.path, file.format, file.kind)),
           h3("span", { className: "tether-tab-title" }, file.name || pathBasename(file.path)),
           dirty ? h3("span", { className: "tether-tab-dirty", title: "\u672A\u4FDD\u5B58", style: { width: 6, height: 6, borderRadius: "50%", background: "var(--tether-chrome-ink)", flex: "0 0 auto" } }) : null,
-          file.writable ? null : pill("\u53EA\u8BFB", C2.amber),
+          (isWorkbookFile ? !workbookReadOnly : file.writable !== false) ? null : pill("\u53EA\u8BFB", C2.amber),
           h3("button", {
             title: "\u5173\u95ED\u6587\u4EF6",
             "aria-label": "\u5173\u95ED\u6587\u4EF6",
@@ -193718,8 +193845,8 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
             colors: C2,
             Glyph,
             workbook: workbookDraft || file.workbook,
-            readOnly: !file.editable || !!file.truncated || !!file.workbook.read_only_reason,
-            readOnlyReason: file.workbook.read_only_reason || (file.editable === false ? "\u5F53\u524D\u4E3A\u53EA\u8BFB\u6A21\u5F0F" : ""),
+            readOnly: workbookReadOnly,
+            readOnlyReason: file.workbook && file.workbook.read_only_reason || (file.editable === false || file.writable === false ? "\u5F53\u524D\u4E3A\u53EA\u8BFB\u6A21\u5F0F" : ""),
             dirty,
             busy,
             onChange: (nextWorkbook) => {
@@ -194076,43 +194203,28 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
     const canManageRelay = host?.kind === "app" && host.sftpRelay && relayOwners.some((item) => item.device_id === appLocalDevice);
     const relayNetworks = canManageRelay ? privateNetworks.filter((item) => item.scope_kind === "personal" && item.scope_id === relayUserId && Array.isArray(item.devices) && item.devices.some((member) => member.device_id === appLocalDevice)).map((item) => ({ ...item, id: item.network_id || item.id })).filter((item) => item.id) : [];
     const openIndependentPanel = React2.useCallback((kind, opts = {}) => {
-      if (host && host.panelWindows && typeof host.panelWindows.open === "function" && !standaloneWindowKind) {
+      const openInlineModal = () => {
+        if (kind === "settings") {
+          if (opts.section) setSettingsSection(opts.section);
+          setShowAppSettings(true);
+        } else if (kind === "permissions") {
+          void openSettings();
+        } else if (kind === "network-links") {
+          setShowNetworkLinks(true);
+        } else if (kind === "sftp-relay") {
+          setRelayDialog(opts.initialPair || {});
+        }
+      };
+      if (host && host.panelWindows && typeof host.panelWindows.open === "function" && standaloneWindowKind !== kind) {
         void host.panelWindows.open({ kind, ...opts }).then((result) => {
           if (result && result.ok === true) return;
-          if (kind === "settings") {
-            if (opts.section) setSettingsSection(opts.section);
-            setShowAppSettings(true);
-          } else if (kind === "permissions") {
-            void openSettings();
-          } else if (kind === "network-links") {
-            setShowNetworkLinks(true);
-          } else if (kind === "sftp-relay") {
-            setRelayDialog(opts.initialPair || {});
-          }
+          openInlineModal();
         }).catch(() => {
-          if (kind === "settings") {
-            if (opts.section) setSettingsSection(opts.section);
-            setShowAppSettings(true);
-          } else if (kind === "permissions") {
-            void openSettings();
-          } else if (kind === "network-links") {
-            setShowNetworkLinks(true);
-          } else if (kind === "sftp-relay") {
-            setRelayDialog(opts.initialPair || {});
-          }
+          openInlineModal();
         });
         return;
       }
-      if (kind === "settings") {
-        if (opts.section) setSettingsSection(opts.section);
-        setShowAppSettings(true);
-      } else if (kind === "permissions") {
-        void openSettings();
-      } else if (kind === "network-links") {
-        setShowNetworkLinks(true);
-      } else if (kind === "sftp-relay") {
-        setRelayDialog(opts.initialPair || {});
-      }
+      openInlineModal();
     }, [host, standaloneWindowKind]);
     const openTransferRelay = async (source, executor) => {
       await loadPrivateNetworks();
@@ -194202,6 +194314,12 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           setDeviceMenu(null);
           setNetworkDetailId(item.device_id);
         }),
+        menuItem("link", "\u8FDE\u63A5\u8BBE\u5907", () => {
+          const item = deviceMenu.device;
+          setDeviceMenu(null);
+          selectDevice(item.device_id);
+          setNetworkConnectRequest({ deviceId: item.device_id, ts: Date.now() });
+        }),
         menuItem("monitor", "\u6253\u5F00\u5DE5\u4F5C\u533A", () => {
           const item = deviceMenu.device;
           setDeviceMenu(null);
@@ -194230,7 +194348,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           onContextMenu: (event) => openDeviceMenu(event, item),
           title: item.capabilities && item.capabilities.surface_protocol === 1 ? "\u53CC\u51FB\u6253\u5F00\u539F\u751F\u5DE5\u4F5C\u533A" : "\u63D2\u4EF6\u7248\u672C\u8FC7\u65E7\uFF0C\u53CC\u51FB\u67E5\u770B\u8BE6\u60C5",
           style: {
-            background: item.device_id === deviceId ? C2.soft : deviceOsTheme(item).soft,
+            background: item.device_id === deviceId ? C2.soft : C2.panel,
             borderRadius: 10,
             padding: "10px 12px",
             cursor: "pointer",
@@ -194244,6 +194362,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           "div",
           { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 } },
           dot(item.online),
+          deviceOsBadge(item, 13),
           h3("span", { style: { fontWeight: "var(--tether-strong, 600)", fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, item.name || item.device_id),
           item.device_id === localId ? pill("\u672C\u673A", C2.mute) : null,
           h3("span", { style: { marginLeft: "auto", fontSize: 10.5, color: item.online ? C2.green : C2.mute } }, item.online ? "\u5728\u7EBF" : "\u79BB\u7EBF")
@@ -194273,8 +194392,11 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           "div",
           { style: { display: "flex", alignItems: "center", gap: 8, padding: "14px 18px 10px", flex: "0 0 auto" } },
           h3("div", { style: { fontSize: 18, fontWeight: "var(--tether-strong, 600)" } }, "\u4E92\u8054"),
-          pill(online.length + " / " + devices.length + " \u5728\u7EBF", online.length ? C2.green : C2.mute),
-          pill(edges.length + " \u6761\u8FDE\u63A5", C2.mute),
+          h3("span", {
+            className: "tether-num",
+            title: online.length + " / " + devices.length + " \u5728\u7EBF \xB7 " + edges.length + " \u6761\u8FDE\u63A5",
+            style: { fontSize: 11.5, color: C2.mute }
+          }, online.length + "/" + devices.length),
           h3(
             "span",
             { style: { marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 } },
@@ -194327,6 +194449,7 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
               edges,
               localId,
               selectedId: deviceId,
+              connectRequest: networkConnectRequest,
               onSelect: (item) => selectDevice(item.device_id),
               onOpen: openDevice,
               onOpenDetails: (item) => setNetworkDetailId(item.device_id),
@@ -194492,9 +194615,40 @@ function createTetherPanel({ React: React2, Native, host, EditorRuntime }) {
           ].map(([value, title, desc]) => {
             const selected2 = mode === value || value === "custom" && mode === "readonly";
             return h3(
-              "label",
-              { key: value, title: desc, style: { border: 0, borderRadius: 8, padding: "8px 10px", cursor: "pointer", background: selected2 ? C2.soft : C2.panel } },
-              h3("div", { style: { display: "flex", alignItems: "center", gap: 6 } }, h3("input", { type: "radio", checked: selected2, onChange: () => setMode(value) }), h3("strong", { style: { fontSize: 13 } }, title))
+              "div",
+              {
+                key: value,
+                role: "radio",
+                "aria-checked": selected2,
+                tabIndex: 0,
+                title: desc,
+                onClick: () => setMode(value),
+                onKeyDown: (event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setMode(value);
+                  }
+                },
+                style: { border: 0, borderRadius: 8, padding: "8px 10px", cursor: "pointer", background: selected2 ? C2.soft : C2.panel }
+              },
+              h3(
+                "div",
+                { style: { display: "flex", alignItems: "center", gap: 8 } },
+                h3("span", {
+                  "aria-hidden": "true",
+                  style: {
+                    width: 14,
+                    height: 14,
+                    borderRadius: 999,
+                    flex: "0 0 auto",
+                    display: "grid",
+                    placeItems: "center",
+                    border: "1.5px solid " + (selected2 ? C2.blue : C2.mute),
+                    transition: "border-color 150ms var(--tether-ease)"
+                  }
+                }, selected2 ? h3("span", { style: { width: 6, height: 6, borderRadius: 999, background: C2.blue } }) : null),
+                h3("strong", { style: { fontSize: 13 } }, title)
+              )
             );
           })
         ),

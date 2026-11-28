@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Check,
   Globe,
+  Info,
   Loader2,
   Plus,
   RefreshCw,
@@ -168,12 +169,17 @@ function readString(spec: Record<string, unknown>, key: string): string | null {
   return trimmed ? trimmed : null
 }
 
-function specSummary(spec: Record<string, unknown>, t: McpTranslator): string {
-  const typ = readString(spec, "type") ?? "stdio"
+export function specSummary(
+  spec: Record<string, unknown>,
+  t: McpTranslator
+): string {
+  const safeSpec = redactMcpSpecForDisplay(spec)
+  const redacted = isObject(safeSpec) ? safeSpec : spec
+  const typ = readString(redacted, "type") ?? "stdio"
 
   if (typ === "stdio") {
-    const command = readString(spec, "command") ?? t("summary.missingCommand")
-    const rawArgs = spec.args
+    const command = readString(redacted, "command") ?? t("summary.missingCommand")
+    const rawArgs = redacted.args
     const args = Array.isArray(rawArgs)
       ? rawArgs
           .map((item) => (typeof item === "string" ? item.trim() : ""))
@@ -182,7 +188,7 @@ function specSummary(spec: Record<string, unknown>, t: McpTranslator): string {
     return args.length > 0 ? `${command} ${args.join(" ")}` : command
   }
 
-  const url = readString(spec, "url") ?? t("summary.missingUrl")
+  const url = readString(redacted, "url") ?? t("summary.missingUrl")
   return `${typ}: ${url}`
 }
 
@@ -359,6 +365,318 @@ function detectEnvOnRemote(text: string): boolean {
   const env = parsed.env
   if (!isObject(env)) return false
   return Object.keys(env).length > 0
+}
+
+const MCP_SECRET_PLACEHOLDER = "••••••••"
+const SENSITIVE_KEY_RE =
+  /secret|token|password|passwd|api[_-]?key|apikey|access[_-]?key|auth|credential|private[_-]?key/i
+const SECRET_VALUE_RE =
+  /^(?:Bearer\s+\S+|Basic\s+\S+|sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|xox[baprs]-[A-Za-z0-9-]{8,})/i
+const URL_SECRET_PARAM_RE =
+  /^(?:secret|token|password|passwd|api[_-]?key|apikey|access[_-]?token|access[_-]?key|auth|credential|session|sig|signature|key)$/i
+const CLI_FLAG_INLINE_RE =
+  /^(--?(?:[a-z0-9-]*?(?:secret|token|password|passwd|api[_-]?key|apikey|auth|credential|key)))=([\s\S]+)$/i
+const CLI_FLAG_NAME_RE =
+  /^--?(?:[a-z0-9-]*?(?:secret|token|password|passwd|api[_-]?key|apikey|auth|credential|key))$/i
+
+function splitUrlHeadQueryHash(raw: string): [string, string, string] {
+  const hashIdx = raw.indexOf("#")
+  const headAndQuery = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw
+  const hash = hashIdx >= 0 ? raw.slice(hashIdx) : ""
+  const qIdx = headAndQuery.indexOf("?")
+  if (qIdx < 0) return [headAndQuery, "", hash]
+  return [headAndQuery.slice(0, qIdx + 1), headAndQuery.slice(qIdx + 1), hash]
+}
+
+function redactUrlString(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return raw
+  const [head, query, hash] = splitUrlHeadQueryHash(trimmed)
+  const safeHead = head.replace(
+    /^(https?:\/\/|wss?:\/\/)([^/@\s]+):([^/@\s]+)@/i,
+    (_full: string, proto: string, user: string) =>
+      `${proto}${user}:${MCP_SECRET_PLACEHOLDER}@`
+  )
+  if (!query) return `${safeHead}${hash}`
+  const safeQuery = query
+    .split("&")
+    .map((part) => {
+      const eq = part.indexOf("=")
+      if (eq <= 0) return part
+      const name = part.slice(0, eq)
+      const val = part.slice(eq + 1)
+      if (URL_SECRET_PARAM_RE.test(name) && val !== "") {
+        return `${name}=${MCP_SECRET_PLACEHOLDER}`
+      }
+      return part
+    })
+    .join("&")
+  return `${safeHead}${safeQuery}${hash}`
+}
+
+function restoreUrlSecrets(edited: string, original: string): string {
+  if (urlOriginPathKey(edited) !== urlOriginPathKey(original)) {
+    return edited
+  }
+  const [editHead, editQuery, editHash] = splitUrlHeadQueryHash(edited)
+  const origAuth = original
+    .trim()
+    .match(/^(?:https?:\/\/|wss?:\/\/)([^/@\s]+):([^/@\s]+)@/i)
+  let restoredHead = editHead
+  if (origAuth) {
+    const originalPass = origAuth[2]
+    restoredHead = editHead.replace(
+      new RegExp(
+        `^(https?:\\/\\/|wss?:\\/\\/)([^/@\\s]+):${MCP_SECRET_PLACEHOLDER}@`,
+        "i"
+      ),
+      (_full: string, proto: string, user: string) =>
+        `${proto}${user}:${originalPass}@`
+    )
+  }
+  const origParams = new Map<string, string[]>()
+  const [, origQuery] = splitUrlHeadQueryHash(original)
+  if (origQuery) {
+    for (const part of origQuery.split("&")) {
+      const eq = part.indexOf("=")
+      if (eq > 0) {
+        const key = part.slice(0, eq)
+        const val = part.slice(eq + 1)
+        const list = origParams.get(key)
+        if (list) list.push(val)
+        else origParams.set(key, [val])
+      }
+    }
+  }
+  if (!editQuery) return `${restoredHead}${editHash}`
+  const restoredQuery = editQuery
+    .split("&")
+    .map((part) => {
+      const eq = part.indexOf("=")
+      if (eq <= 0) return part
+      const name = part.slice(0, eq)
+      const val = part.slice(eq + 1)
+      const queue = origParams.get(name)
+      const origVal = queue && queue.length > 0 ? queue.shift() : undefined
+      if (val === MCP_SECRET_PLACEHOLDER && origVal !== undefined) {
+        return `${name}=${origVal}`
+      }
+      return part
+    })
+    .join("&")
+  return `${restoredHead}${restoredQuery}${editHash}`
+}
+
+function urlOriginPathKey(raw: string): string {
+  const [head] = splitUrlHeadQueryHash(raw.trim())
+  return head.replace(/^((?:https?|wss?):\/\/[^/@\s]+):([^/@\s]+)@/i, "$1@").replace(/\?$/, "")
+}
+
+function restoreCliArgs(editedArgs: unknown[], originalArgs: unknown[]): unknown[] {
+  const flagValueQueues = new Map<string, string[]>()
+  const inlineFlagQueues = new Map<string, string[]>()
+  const urlQueuesByExactMask = new Map<string, string[]>()
+  const standaloneSecrets: string[] = []
+
+  let expectFlagName: string | null = null
+  for (const item of originalArgs) {
+    if (typeof item !== "string") {
+      expectFlagName = null
+      continue
+    }
+    const trimmed = item.trim()
+    if (expectFlagName) {
+      if (trimmed) {
+        const q = flagValueQueues.get(expectFlagName)
+        if (q) q.push(item)
+        else flagValueQueues.set(expectFlagName, [item])
+      }
+      expectFlagName = null
+      continue
+    }
+    if (CLI_FLAG_NAME_RE.test(trimmed)) {
+      expectFlagName = trimmed
+      continue
+    }
+    const inline = trimmed.match(CLI_FLAG_INLINE_RE)
+    if (inline) {
+      const q = inlineFlagQueues.get(inline[1])
+      if (q) q.push(item)
+      else inlineFlagQueues.set(inline[1], [item])
+      continue
+    }
+    if (/^(https?|wss?):\/\//i.test(trimmed)) {
+      const masked = redactUrlString(trimmed)
+      const q = urlQueuesByExactMask.get(masked)
+      if (q) q.push(item)
+      else urlQueuesByExactMask.set(masked, [item])
+      continue
+    }
+    if (SECRET_VALUE_RE.test(trimmed)) {
+      standaloneSecrets.push(item)
+    }
+  }
+
+  let pendingFlag: string | null = null
+  return editedArgs.map((item, idx) => {
+    if (typeof item !== "string") {
+      pendingFlag = null
+      return restoreRedactedMcpSpec(item, originalArgs[idx], "args")
+    }
+    const trimmed = item.trim()
+    if (pendingFlag) {
+      const flagName = pendingFlag
+      pendingFlag = null
+      const q = flagValueQueues.get(flagName)
+      const origVal = q && q.length > 0 ? q.shift() : undefined
+      if (trimmed === MCP_SECRET_PLACEHOLDER && origVal !== undefined) {
+        return origVal
+      }
+      return item
+    }
+    if (CLI_FLAG_NAME_RE.test(trimmed)) {
+      pendingFlag = trimmed
+      return item
+    }
+    const inline = trimmed.match(CLI_FLAG_INLINE_RE)
+    if (inline) {
+      const q = inlineFlagQueues.get(inline[1])
+      const origVal = q && q.length > 0 ? q.shift() : undefined
+      if (inline[2] === MCP_SECRET_PLACEHOLDER && origVal !== undefined) {
+        return origVal
+      }
+      return item
+    }
+    if (/^(https?|wss?):\/\//i.test(trimmed)) {
+      const q = urlQueuesByExactMask.get(redactUrlString(trimmed))
+      const matchedOrig = q && q.length > 0 ? q.shift() : undefined
+      if (trimmed.includes(MCP_SECRET_PLACEHOLDER) && matchedOrig !== undefined) {
+        return restoreUrlSecrets(item, matchedOrig)
+      }
+      return item
+    }
+    if (trimmed === MCP_SECRET_PLACEHOLDER && standaloneSecrets.length > 0) {
+      return standaloneSecrets.shift()!
+    }
+    return item
+  })
+}
+
+function redactArgString(raw: string): string {
+  const trimmed = raw.trim()
+  const inline = trimmed.match(CLI_FLAG_INLINE_RE)
+  if (inline) {
+    return `${inline[1]}=${MCP_SECRET_PLACEHOLDER}`
+  }
+  if (/^(https?|wss?):\/\//i.test(trimmed)) {
+    return redactUrlString(raw)
+  }
+  if (SECRET_VALUE_RE.test(trimmed)) {
+    return MCP_SECRET_PLACEHOLDER
+  }
+  return raw
+}
+
+function redactCliArgs(args: unknown[]): unknown[] {
+  const out: unknown[] = []
+  let maskNext = false
+  for (const item of args) {
+    if (maskNext && typeof item === "string") {
+      out.push(item.trim() ? MCP_SECRET_PLACEHOLDER : item)
+      maskNext = false
+      continue
+    }
+    maskNext = false
+    if (typeof item === "string") {
+      if (CLI_FLAG_NAME_RE.test(item.trim())) {
+        out.push(item)
+        maskNext = true
+        continue
+      }
+      out.push(redactArgString(item))
+    } else {
+      out.push(redactMcpSpecForDisplay(item, "args", false))
+    }
+  }
+  return out
+}
+
+/** Mask sensitive env, header, URL query/auth, and CLI arg credentials before display. */
+export function redactMcpSpecForDisplay(
+  value: unknown,
+  parentKey = "",
+  inSecretContainer = false
+): unknown {
+  if (typeof value === "string") {
+    if (
+      (inSecretContainer || SENSITIVE_KEY_RE.test(parentKey)) &&
+      value.trim() !== ""
+    ) {
+      return MCP_SECRET_PLACEHOLDER
+    }
+    if (parentKey === "url" || /^(https?|wss?):\/\//i.test(value.trim())) {
+      return redactUrlString(value)
+    }
+    if (SECRET_VALUE_RE.test(value.trim())) {
+      return MCP_SECRET_PLACEHOLDER
+    }
+    return value
+  }
+  if (Array.isArray(value)) {
+    if (parentKey === "args") {
+      return redactCliArgs(value)
+    }
+    return value.map((item) => redactMcpSpecForDisplay(item, parentKey, false))
+  }
+  if (isObject(value)) {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) {
+      const nextSecretContainer =
+        inSecretContainer || k === "env" || k === "headers"
+      out[k] = redactMcpSpecForDisplay(v, k, nextSecretContainer)
+    }
+    return out
+  }
+  return value
+}
+
+/** Restore untouched masked secret placeholders from the original spec on save. */
+export function restoreRedactedMcpSpec(
+  edited: unknown,
+  original: unknown,
+  parentKey = ""
+): unknown {
+  if (edited === MCP_SECRET_PLACEHOLDER && typeof original === "string") {
+    return original
+  }
+  if (
+    typeof edited === "string" &&
+    edited.includes(MCP_SECRET_PLACEHOLDER) &&
+    typeof original === "string"
+  ) {
+    if (/^(https?|wss?):\/\//i.test(original.trim()) || parentKey === "url") {
+      return restoreUrlSecrets(edited, original)
+    }
+    if (parentKey === "args" && redactArgString(original) === edited) {
+      return original
+    }
+  }
+  if (Array.isArray(edited) && Array.isArray(original)) {
+    if (parentKey === "args") {
+      return restoreCliArgs(edited, original)
+    }
+    return edited.map((item, idx) =>
+      restoreRedactedMcpSpec(item, original[idx], parentKey)
+    )
+  }
+  if (isObject(edited) && isObject(original)) {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(edited)) {
+      out[k] = restoreRedactedMcpSpec(v, original[k], k)
+    }
+    return out
+  }
+  return edited
 }
 
 /**
@@ -545,6 +863,7 @@ export function McpSettings() {
   >(appsToDraft(APP_OPTIONS.map((x) => x.value)))
 
   const [runningAction, setRunningAction] = useState<string | null>(null)
+  const [confirmUninstallId, setConfirmUninstallId] = useState<string | null>(null)
 
   const selectedLocal = useMemo(() => {
     if (selection?.kind !== "local") return null
@@ -656,7 +975,11 @@ export function McpSettings() {
 
   useEffect(() => {
     if (!selectedLocal) return
-    const nextSpec = JSON.stringify(selectedLocal.spec, null, 2)
+    const nextSpec = JSON.stringify(
+      redactMcpSpecForDisplay(selectedLocal.spec),
+      null,
+      2
+    )
     setLocalSpecText(nextSpec)
     setLocalAppsDraft(appsToDraft(selectedLocal.apps))
   }, [selectedLocal])
@@ -826,9 +1149,13 @@ export function McpSettings() {
     setRunningAction(action)
 
     try {
+      const specToSave = restoreRedactedMcpSpec(
+        parsedSpec,
+        selectedLocal.spec
+      ) as Record<string, unknown>
       await mcpUpsertLocalServer({
         serverId: selectedLocal.id,
-        spec: parsedSpec,
+        spec: specToSave,
         apps,
         // What the editor was loaded with — it is reset from this spec
         // whenever the selection or the scan changes — so the backend can
@@ -841,7 +1168,9 @@ export function McpSettings() {
       const updated = next.find((item) => item.id === selectedLocal.id)
       if (updated) {
         setSelection({ kind: "local", id: updated.id })
-        setLocalSpecText(JSON.stringify(updated.spec, null, 2))
+        setLocalSpecText(
+          JSON.stringify(redactMcpSpecForDisplay(updated.spec), null, 2)
+        )
         setLocalAppsDraft(appsToDraft(updated.apps))
       }
     } catch (err) {
@@ -1252,8 +1581,8 @@ export function McpSettings() {
         </DialogContent>
       </Dialog>
 
-      <div className="h-full min-h-0 grid grid-cols-1 gap-4 p-3 md:p-4 lg:grid-cols-[22.5rem_1fr]">
-        <section className="min-h-0 rounded-[10px] bg-muted/40 border-0 p-3">
+      <div className="h-full min-h-0 grid grid-cols-1 gap-4 p-1 lg:grid-cols-[20rem_1fr]">
+        <section className="min-h-0 rounded-[10px] bg-muted/45 border-0 p-3">
           <Tabs
             value={leftTab}
             onValueChange={(value) => setLeftTab(value as LeftTab)}
@@ -1303,7 +1632,7 @@ export function McpSettings() {
 
               <div className="flex-1 min-h-0 overflow-auto space-y-1">
                 {filteredLocalServers.length === 0 ? (
-                  <div className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+                  <div className="rounded-[10px] bg-background/60 p-3 text-xs text-muted-foreground">
                     {t("local.empty")}
                   </div>
                 ) : (
@@ -1354,7 +1683,7 @@ export function McpSettings() {
                 )}
               </div>
 
-              <div className="border-t pt-2 mt-2 flex items-center gap-2">
+              <div className="pt-2 mt-2 flex items-center gap-2">
                 <Button
                   size="sm"
                   variant="outline"
@@ -1453,14 +1782,14 @@ export function McpSettings() {
                 </div>
               ) : null}
 
-              <div className="min-h-0 flex-1 overflow-auto space-y-1">
+              <div className="min-h-0 flex-1 overflow-auto space-y-1.5">
                 {searching ? (
-                  <div className="h-full min-h-24 rounded-md border border-dashed flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                  <div className="h-full min-h-24 rounded-[10px] bg-background/60 flex items-center justify-center gap-2 text-xs text-muted-foreground">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     {t("market.loadingList")}
                   </div>
                 ) : searchResults.length === 0 ? (
-                  <div className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+                  <div className="rounded-[10px] bg-background/60 p-3 text-xs text-muted-foreground">
                     {t("market.empty")}
                   </div>
                 ) : (
@@ -1557,13 +1886,17 @@ export function McpSettings() {
         <section className="min-h-0 rounded-[10px] bg-muted/40 border-0 p-4 overflow-auto">
           {selection?.kind === "draft" ? (
             <div className="space-y-4">
-              <div>
+              <div className="flex items-center gap-1.5">
                 <h2 className="text-base font-semibold">
                   {t("local.draftTitle")}
                 </h2>
-                <p className="text-xs text-muted-foreground mt-1">
-                  {t("local.draftDescription")}
-                </p>
+                <span
+                  title={t("local.draftDescription")}
+                  aria-label={t("local.draftDescription")}
+                  className="inline-flex size-5 items-center justify-center rounded-full text-muted-foreground/80 hover:text-foreground"
+                >
+                  <Info aria-hidden className="size-3.5" />
+                </span>
               </div>
 
               <div className="space-y-2">
@@ -1631,12 +1964,16 @@ export function McpSettings() {
               </div>
 
               <div className="space-y-2">
-                <div className="text-xs text-muted-foreground">
-                  {t("local.configJson")}
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>{t("local.configJson")}</span>
+                  <span
+                    title={t("local.typeHint")}
+                    aria-label={t("local.typeHint")}
+                    className="inline-flex size-4 items-center justify-center rounded-full text-muted-foreground/80 hover:text-foreground"
+                  >
+                    <Info aria-hidden className="size-3" />
+                  </span>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  {t("local.typeHint")}
-                </p>
                 <Textarea
                   value={draftSpecText}
                   onChange={(event) => setDraftSpecText(event.target.value)}
@@ -1699,33 +2036,17 @@ export function McpSettings() {
 
           {selection?.kind === "local" && selectedLocal ? (
             <div className="space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-semibold break-all">
-                    {selectedLocal.id}
-                  </h2>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    {t("local.description")}
-                  </p>
-                </div>
-                <Button
-                  variant="destructive"
-                  onClick={() => {
-                    uninstallServer(selectedLocal.id).catch((err) => {
-                      console.error("[Settings] uninstall MCP failed:", err)
-                    })
-                  }}
-                  disabled={runningAction === `uninstall:${selectedLocal.id}`}
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold break-all">
+                  {selectedLocal.id}
+                </h2>
+                <span
+                  title={t("local.description")}
+                  aria-label={t("local.description")}
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground/80 hover:text-foreground"
                 >
-                  {runningAction === `uninstall:${selectedLocal.id}` ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      {t("actions.uninstalling")}
-                    </>
-                  ) : (
-                    t("actions.uninstall")
-                  )}
-                </Button>
+                  <Info aria-hidden className="size-3.5" />
+                </span>
               </div>
 
               <div className="space-y-2">
@@ -1750,12 +2071,16 @@ export function McpSettings() {
               </div>
 
               <div className="space-y-2">
-                <div className="text-xs text-muted-foreground">
-                  {t("local.configJson")}
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>{t("local.configJson")}</span>
+                  <span
+                    title={t("local.typeHint")}
+                    aria-label={t("local.typeHint")}
+                    className="inline-flex size-4 items-center justify-center rounded-full text-muted-foreground/80 hover:text-foreground"
+                  >
+                    <Info aria-hidden className="size-3" />
+                  </span>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  {t("local.typeHint")}
-                </p>
                 <Textarea
                   value={localSpecText}
                   onChange={(event) => setLocalSpecText(event.target.value)}
@@ -1787,7 +2112,50 @@ export function McpSettings() {
                 </div>
               ) : null}
 
-              <div className="flex justify-end">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div className="flex items-center gap-2">
+                  {confirmUninstallId === selectedLocal.id ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() => {
+                          setConfirmUninstallId(null)
+                          uninstallServer(selectedLocal.id).catch((err) => {
+                            console.error("[Settings] uninstall MCP failed:", err)
+                          })
+                        }}
+                        disabled={runningAction === `uninstall:${selectedLocal.id}`}
+                      >
+                        {runningAction === `uninstall:${selectedLocal.id}` ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            {t("actions.uninstalling")}
+                          </>
+                        ) : (
+                          `${t("actions.uninstall")}?`
+                        )}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setConfirmUninstallId(null)}
+                      >
+                        ✕
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-muted-foreground hover:text-destructive"
+                      onClick={() => setConfirmUninstallId(selectedLocal.id)}
+                      disabled={runningAction === `uninstall:${selectedLocal.id}`}
+                    >
+                      {t("actions.uninstall")}
+                    </Button>
+                  )}
+                </div>
                 <Button
                   onClick={() => {
                     saveLocalServer().catch((err) => {

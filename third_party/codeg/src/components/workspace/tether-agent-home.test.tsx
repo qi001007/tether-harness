@@ -1,5 +1,8 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import zhMessages from "@/i18n/messages/zh-CN.json"
+import enMessages from "@/i18n/messages/en.json"
 
 const mocks = vi.hoisted(() => ({
   project: { id: 7, kind: "project", name: "Selected", path: "D:/work/selected" },
@@ -23,11 +26,17 @@ const mocks = vi.hoisted(() => ({
   clearRequestedConfigTab: vi.fn(),
   listModelProviders: vi.fn(async () => []),
   createModelProvider: vi.fn(async () => ({ id: 99 })),
+  acpPreflight: vi.fn(async () => ({
+    agent_type: "codex",
+    agent_name: "Codex",
+    passed: true,
+    checks: [],
+    adapter: null,
+  })),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
 }))
 
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 vi.mock("sonner", () => ({
   toast: { error: mocks.toastError, success: mocks.toastSuccess },
 }))
@@ -77,6 +86,15 @@ vi.mock("@/components/settings/deepseek-config-panel", () => ({
 vi.mock("@/components/settings/deepseek-model-list-editor", () => ({
   DeepSeekModelListEditor: () => <div data-testid="inline-deepseek-models" />,
 }))
+vi.mock("@/components/settings/qoder-config-panel", () => ({
+  QoderConfigPanel: () => <div data-testid="inline-qoder-config" />,
+}))
+vi.mock("@/components/settings/antigravity-config-panel", () => ({
+  AntigravityConfigPanel: () => <div data-testid="inline-antigravity-config" />,
+}))
+vi.mock("@/components/settings/cursor-config-panel", () => ({
+  CursorConfigPanel: () => <div data-testid="inline-cursor-config" />,
+}))
 vi.mock("@/components/settings/model-provider-settings", () => ({
   ModelProviderSettings: ({ lockedAgentType }: { lockedAgentType?: string }) => (
     <div data-testid="inline-providers">{lockedAgentType ?? "all"}</div>
@@ -123,7 +141,7 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 vi.mock("@/lib/api", () => ({
   acpDetectAgentLocalVersion: vi.fn(),
   acpDownloadAgentBinary: vi.fn(),
-  acpPreflight: vi.fn(),
+  acpPreflight: mocks.acpPreflight,
   acpUpdateAgentConfig: vi.fn(),
   acpUpdateAgentPreferences: vi.fn(),
   acpUpdateSystemAgent: vi.fn(),
@@ -134,6 +152,17 @@ vi.mock("@/lib/api", () => ({
 }))
 
 import { TetherAgentPage } from "./tether-agent-home"
+
+function renderHome(locale: "zh-CN" | "en" = "zh-CN") {
+  return render(
+    <NextIntlClientProvider
+      locale={locale}
+      messages={locale === "en" ? enMessages : zhMessages}
+    >
+      <TetherAgentPage />
+    </NextIntlClientProvider>
+  )
+}
 
 afterEach(() => {
   cleanup()
@@ -148,6 +177,14 @@ afterEach(() => {
   mocks.listModelProviders.mockReset()
   mocks.listModelProviders.mockResolvedValue([])
   mocks.createModelProvider.mockClear()
+  mocks.acpPreflight.mockReset()
+  mocks.acpPreflight.mockResolvedValue({
+    agent_type: "codex",
+    agent_name: "Codex",
+    passed: true,
+    checks: [],
+    adapter: null,
+  })
   mocks.toastError.mockReset()
   mocks.toastSuccess.mockReset()
   mocks.allFolders = [mocks.project, mocks.otherProject]
@@ -165,7 +202,7 @@ beforeEach(() => {
 
 describe("TetherAgentPage terminal tab & launch bridge", () => {
   it("opens a first-class Codeg Agent terminal tab on primary 终端 click", () => {
-    render(<TetherAgentPage />)
+    renderHome()
     fireEvent.click(screen.getByRole("button", { name: "终端" }))
 
     expect(mocks.openTerminalTab).toHaveBeenCalledWith(
@@ -183,7 +220,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
 
   it("opens Blank terminal tab and native 分屏终端 without emitting Herdr hashes even when herdrAvailable is false", () => {
     window.__tetherHostCapabilities = { herdrAvailable: false }
-    render(<TetherAgentPage />)
+    renderHome()
     fireEvent.click(screen.getByRole("menuitem", { name: /空白终端/ }))
 
     expect(mocks.openTerminalTab).toHaveBeenCalledWith(
@@ -217,7 +254,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
 
   it("uses the native sidebar's requested project for every launch mode including split terminals", () => {
     mocks.requestedProjectId = mocks.otherProject.id
-    render(<TetherAgentPage />)
+    renderHome()
 
     fireEvent.click(screen.getByRole("button", { name: "终端" }))
     expect(mocks.openTerminalTab).toHaveBeenCalledWith(
@@ -249,7 +286,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
   it("keeps all launch modes disabled until a native project is selected", () => {
     mocks.activeFolder = null
     mocks.requestedProjectId = null
-    render(<TetherAgentPage />)
+    renderHome()
 
     expect(screen.getByText("从左侧选择或打开一个项目。")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "终端" })).toBeDisabled()
@@ -259,8 +296,23 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     expect(mocks.openSplitTerminals).not.toHaveBeenCalled()
   })
 
-  it("switches inline segmented tabs without mounting a nested drawer", () => {
-    render(<TetherAgentPage />)
+  it("switches inline segmented tabs without mounting a nested drawer and renders read-only extensions overview", () => {
+    window.__tetherHostCapabilities = {
+      extensionsOverview: {
+        readonly: true,
+        sources: [
+          {
+            id: "codex",
+            label: "Codex CLI",
+            readonly: true,
+            mcp_count: 2,
+            mcp_servers: [{ name: "github", transport: "stdio" }],
+            skills_count: 10,
+          },
+        ],
+      },
+    }
+    renderHome()
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))
@@ -269,13 +321,49 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     expect(screen.getByTestId("inline-providers")).toHaveTextContent("codex")
 
     fireEvent.click(screen.getByRole("tab", { name: "MCP 与 Skills" }))
+    expect(screen.getByTestId("extensions-readonly-overview")).toBeInTheDocument()
+    expect(screen.getByText("Codex CLI")).toBeInTheDocument()
+    expect(screen.getByText("github")).toBeInTheDocument()
     expect(screen.getByTestId("inline-mcp")).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Skills" }))
     expect(screen.getByTestId("inline-skills")).toBeInTheDocument()
   })
 
-  it("wires canonical deepseek agent to inline DeepSeekConfigPanel and still allows structured launch for backend-configured keys", () => {
+  it("wires canonical deepseek agent to inline DeepSeekConfigPanel, flags missing API key, and updates status from real acpPreflight", async () => {
+    const prevAgent = mocks.agent
+    mocks.agent = {
+      agent_type: "deepseek",
+      name: "DeepSeek Harness",
+      enabled: true,
+      available: true,
+      env: {},
+      distribution_type: "custom",
+    }
+    mocks.acpPreflight.mockResolvedValueOnce({
+      agent_type: "deepseek",
+      agent_name: "DeepSeek Harness",
+      passed: false,
+      checks: [{ check_id: "node", label: "Node", status: "fail", message: "Node missing", fixes: [] }],
+      adapter: null,
+    })
+    try {
+      renderHome()
+      await waitFor(() => {
+        expect(screen.getByText("预检未通过")).toBeInTheDocument()
+      })
+      expect(screen.getByRole("button", { name: "结构化" })).toBeDisabled()
+      expect(screen.getByText("Node missing")).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))
+      expect(screen.getByTestId("inline-deepseek-config")).toBeInTheDocument()
+      expect(screen.getByTestId("inline-deepseek-models")).toBeInTheDocument()
+    } finally {
+      mocks.agent = prevAgent
+    }
+  })
+
+  it("allows deepseek structured launch when acpPreflight passes even for backend-configured keys", async () => {
     const prevAgent = mocks.agent
     mocks.agent = {
       agent_type: "deepseek",
@@ -286,20 +374,47 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       distribution_type: "custom",
     }
     try {
-      render(<TetherAgentPage />)
+      renderHome()
+      await waitFor(() => {
+        expect(mocks.acpPreflight).toHaveBeenCalledWith("deepseek", false)
+      })
+      expect(screen.getAllByText("需配置 API Key").length).toBeGreaterThanOrEqual(1)
       fireEvent.click(screen.getByRole("button", { name: "结构化" }))
       expect(mocks.openNewConversationTab).toHaveBeenCalledWith(
         mocks.project.id,
         mocks.project.path,
         { forceAgent: "deepseek" }
       )
-
-      fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))
-      expect(screen.getByTestId("inline-deepseek-config")).toBeInTheDocument()
-      expect(screen.getByTestId("inline-deepseek-models")).toBeInTheDocument()
     } finally {
       mocks.agent = prevAgent
     }
+  })
+
+  it("renders inline QoderConfigPanel when qoder agent is selected", async () => {
+    const prevAgent = mocks.agent
+    mocks.agent = {
+      agent_type: "qoder",
+      name: "Qoder",
+      enabled: true,
+      available: true,
+      env: {},
+      distribution_type: "system",
+    }
+    try {
+      renderHome()
+      fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))
+      expect(await screen.findByTestId("inline-qoder-config")).toBeInTheDocument()
+    } finally {
+      mocks.agent = prevAgent
+    }
+  })
+
+  it("renders English labels cleanly when locale switches to en", () => {
+    renderHome("en")
+    expect(screen.getByRole("button", { name: "Structured" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Terminal" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Split Terminals" })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: "Auth & Models" })).toBeInTheDocument()
   })
 
   it("surfaces verified local Magpie status read-only inside auth without one-click DSH patch writes", () => {
@@ -314,7 +429,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
         models: ["gpt-6.2-sol"],
       },
     }
-    render(<TetherAgentPage />)
+    renderHome()
 
     expect(screen.queryByRole("button", { name: "接入 Magpie" })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))

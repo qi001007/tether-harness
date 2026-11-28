@@ -20,6 +20,7 @@ from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from .delegation_wakeup import DelegationWakeupWatcher
+from .extensions_inventory import extensions_overview
 from .magpie_gateway import magpie_status
 
 NO_WINDOW = 0x08000000
@@ -636,6 +637,10 @@ class AgentsRuntime:
                 magpie_info = magpie_status()
             except Exception:
                 magpie_info = None
+            try:
+                ext_overview = extensions_overview()
+            except Exception:
+                ext_overview = None
             return {"engine": "agents", "available": bool(self._binary()) and bool(self._web_dir()),
                     "installed": bool(self._binary()) and bool(self._web_dir()),
                     "installing": getattr(self, "installing", False),
@@ -643,7 +648,8 @@ class AgentsRuntime:
                     "running": running, "port": self.port if running else 0,
                     "token": self.token if running else "",
                     "url": "http://127.0.0.1:%d/" % self.port if running else "",
-                    **({"magpie": magpie_info} if magpie_info is not None else {})}
+                    **({"magpie": magpie_info} if magpie_info is not None else {}),
+                    **({"extensions_overview": ext_overview} if ext_overview is not None else {})}
 
     def _api_post(self, command: str, args: dict[str, Any], port: int, token: str,
                   timeout: float) -> Any:

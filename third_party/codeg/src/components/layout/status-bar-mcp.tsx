@@ -19,6 +19,7 @@ import {
   type CodegMcpServiceState,
   type CodegMcpServiceStatus,
 } from "@/lib/api"
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import {
   AGENT_TOOLS_NAMESPACE,
   AGENT_TOOL_GROUPS,
@@ -85,6 +86,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 export function StatusBarMcp() {
   const t = useTranslations("Folder.statusBar.mcp")
   const tools = useTranslations(AGENT_TOOLS_NAMESPACE)
+  const workbenchRoute = useOptionalWorkbenchRoute()
   const [open, setOpen] = useState(false)
   const [status, setStatus] = useState<CodegMcpServiceStatus | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -350,10 +352,12 @@ export function StatusBarMcp() {
           variant="outline"
           className="w-full"
           onClick={() => {
-            // The Collaboration page is where these same switches live in
-            // full, with the depth limit and the per-agent defaults beside
-            // them.
-            openSettingsWindow("collaboration").catch((err) => {
+            if (workbenchRoute) {
+              setOpen(false)
+              workbenchRoute.openAgentsHome({ configTab: "mcp" })
+              return
+            }
+            openSettingsWindow("agents").catch((err) => {
               console.error("[StatusBarMcp] failed to open settings:", err)
             })
           }}

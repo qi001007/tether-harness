@@ -237,3 +237,4 @@ Agents 当前源码入口为 `tether/node/agents_runtime.py`、`tether/node/agen
 4. **上游预编译二进制边界（Phase 2 明确路线）**：
    - 随包 Rust 服务端二进制（`codeg-server.exe`、`codeg-mcp.exe`、`codeg-cli.exe`）由上游预编译提供，当前版本 `terminal_spawn` 尚不支持按终端注入独立 `env`（严禁把凭据拼入 `initialCommand`），且 `codeg-mcp` 委派目标当前限定为 ACP 会话、未直接绑定任意交互式 TUI。
    - `deepseek-acp@0.11.0` 仅支持官方 API Key 或 OpenAI 兼容网关路由（暂不支持 DSH Desktop 闭源 `deepseek-account-platform` OAuth），且 `lib/config/options.js` 仅在多路由时提供模型下拉。Phase 2 将面向上述能力推动上游/托管运行时演进。
+    - 上游 Rust 最小补丁规格（`terminal_spawn` 隔离 `env` 与 `codeg-mcp` 原生 `terminal` 委派目标）见 [UPSTREAM_CODEG_PATCH_PLAN.md](UPSTREAM_CODEG_PATCH_PLAN.md)。

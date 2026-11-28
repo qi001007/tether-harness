@@ -84,6 +84,8 @@ interface TerminalViewProps {
   initialCommand?: string
   isActive: boolean
   isVisible: boolean
+  /** When true (default), becoming active & visible focuses xterm automatically. */
+  autoFocus?: boolean
   /**
    * 移动端虚拟键栏可见性。父级基于 `useIsMobile()` + 折叠开关判定；桌面端
    * 永远为 false。
@@ -122,6 +124,7 @@ export function TerminalView({
   initialCommand,
   isActive,
   isVisible,
+  autoFocus = true,
   keybarVisible = false,
   attach = false,
   spawnOnMissing: spawnOnMissingProp = true,
@@ -140,6 +143,8 @@ export function TerminalView({
   const replayGateRef = useRef<{ pending: number } | null>(null)
   const isActiveRef = useRef(isActive)
   const isVisibleRef = useRef(isVisible)
+  const autoFocusRef = useRef(autoFocus)
+  autoFocusRef.current = autoFocus
   const onProcessExitedRef = useRef(onProcessExited)
   const onSpawnedRef = useRef(onSpawned)
   const onProcessRestoredRef = useRef(onProcessRestored)
@@ -822,7 +827,7 @@ export function TerminalView({
     }
   }, [terminalId, workingDir, shell, initialCommand, attach])
 
-  // Refit and focus when becoming active or panel becomes visible
+  // Refit when becoming visible/active, and focus only when autoFocus allows
   useEffect(() => {
     if (isActive && isVisible) {
       requestAnimationFrame(() => {
@@ -835,10 +840,20 @@ export function TerminalView({
         ) {
           fitAddonRef.current?.fit()
         }
-        termRef.current?.focus()
+        if (autoFocusRef.current) {
+          termRef.current?.focus()
+        }
       })
     }
   }, [isActive, isVisible])
+
+  useEffect(() => {
+    if (isActive && isVisible && autoFocus) {
+      requestAnimationFrame(() => {
+        termRef.current?.focus()
+      })
+    }
+  }, [isActive, isVisible, autoFocus])
 
   // React to zoom / font-family / font-size changes. Updates refs synchronously so
   // async init() always reads the latest values, and pushes them to already-mounted

@@ -453,11 +453,12 @@ let serverKnownTabKeys = new Set<string>()
 // debounce used while a split divider is being dragged.
 let lastGroupBlob: string | null = null
 let groupPersistTimer: ReturnType<typeof setTimeout> | null = null
-// Device-local draft tabs read from the blob at store creation, consumed once by
+// Device-local tabs read from the blob at store creation, consumed once by
 // `hydrate` (kept out of store state: they are an input to hydration, not
 // renderable state). Refreshed whenever `initialTabState()` runs.
 let pendingRestoreDrafts: PersistedDraft[] = []
-let pendingRestoreActiveDraft: string | null = null
+let pendingRestoreTerminals: PersistedTerminalTab[] = []
+let pendingRestoreActiveLocalTab: string | null = null
 let orphanDraftPruneRan = false
 // True once a tab snapshot has actually been read from the backend (hydration,
 // a refetch, or a remote change). Until then the open-tab set is UNKNOWN — a
@@ -823,6 +824,19 @@ interface PersistedDraft {
   forceAgentSelection?: boolean
 }
 
+interface PersistedTerminalTab {
+  id: string
+  group: string
+  index: number
+  folderId: number
+  workingDir: string
+  agentType: AgentType
+  title: string
+  previousTerminalId?: string
+  terminalShell?: string
+  terminalInitialCommand?: string
+}
+
 function sanitizeDrafts(value: unknown): PersistedDraft[] {
   if (!Array.isArray(value)) return []
   const out: PersistedDraft[] = []
@@ -854,10 +868,48 @@ function sanitizeDrafts(value: unknown): PersistedDraft[] {
   return out
 }
 
+function sanitizeTerminalTabs(value: unknown): PersistedTerminalTab[] {
+  if (!Array.isArray(value)) return []
+  const out: PersistedTerminalTab[] = []
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) continue
+    const e = entry as Record<string, unknown>
+    if (typeof e.id !== "string" || e.id.length === 0) continue
+    if (typeof e.group !== "string" || e.group.length === 0) continue
+    if (typeof e.folderId !== "number" || !Number.isFinite(e.folderId)) continue
+    if (typeof e.workingDir !== "string" || typeof e.title !== "string") continue
+    if (typeof e.agentType !== "string" || e.agentType.length === 0) continue
+    const index =
+      typeof e.index === "number" && Number.isFinite(e.index) && e.index >= 0
+        ? Math.floor(e.index)
+        : out.length
+    out.push({
+      id: e.id,
+      group: e.group,
+      index,
+      folderId: e.folderId,
+      workingDir: e.workingDir,
+      agentType: e.agentType as AgentType,
+      title: e.title,
+      ...(typeof e.previousTerminalId === "string" &&
+      e.previousTerminalId.length > 0
+        ? { previousTerminalId: e.previousTerminalId }
+        : {}),
+      ...(typeof e.terminalShell === "string"
+        ? { terminalShell: e.terminalShell }
+        : {}),
+      ...(typeof e.terminalInitialCommand === "string"
+        ? { terminalInitialCommand: e.terminalInitialCommand }
+        : {}),
+    })
+  }
+  return out
+}
+
 /** Seed group state from the device-local blob (canonical tab ids — they match
  *  nothing until `hydrate` restores canonical-id tabs; `applyGroupInvariants`
  *  defers pruning until then). Falls back to a single group, seeding its tile
- *  flag from the legacy pre-groups key. The blob's draft entries are parked in
+ *  flag from the legacy pre-groups key. The blob's local tabs are parked in
  *  module scope (not store state) for `hydrate` to splice back in. */
 function readPersistedGroupState(): {
   groupLayout: LayoutNode
@@ -867,7 +919,8 @@ function readPersistedGroupState(): {
   groupViews: Record<string, GroupView>
 } {
   pendingRestoreDrafts = []
-  pendingRestoreActiveDraft = null
+  pendingRestoreTerminals = []
+  pendingRestoreActiveLocalTab = null
   const fallback = () => ({
     groupLayout: singleGroupLayout() as LayoutNode,
     groupOf: {} as Record<string, string>,
@@ -881,10 +934,14 @@ function readPersistedGroupState(): {
     if (raw) {
       const parsed = JSON.parse(raw) as Record<string, unknown>
       if (parsed && isLayoutNode(parsed.layout)) {
-        // Older blobs predate `drafts`/`activeDraft` — both sanitize to empty.
         pendingRestoreDrafts = sanitizeDrafts(parsed.drafts)
-        pendingRestoreActiveDraft =
-          typeof parsed.activeDraft === "string" ? parsed.activeDraft : null
+        pendingRestoreTerminals = sanitizeTerminalTabs(parsed.terminals)
+        pendingRestoreActiveLocalTab =
+          typeof parsed.activeLocalTab === "string"
+            ? parsed.activeLocalTab
+            : typeof parsed.activeDraft === "string"
+              ? parsed.activeDraft
+              : null
         return {
           groupLayout: parsed.layout,
           groupOf: sanitizeStringRecord(parsed.assignments),
@@ -904,9 +961,9 @@ function readPersistedGroupState(): {
   }
 }
 
-/** Write the group blob: conversation tabs re-keyed to canonical tab ids, draft
- *  tabs carried in `drafts` under their own (now restart-stable) ids so a
- *  draft-only group survives a restart. String-diffed no-op gate; never runs
+/** Write the group blob: conversation tabs re-keyed to canonical tab ids, with
+ *  drafts and terminals stored under their own ids so local groups survive a
+ *  restart. String-diffed no-op gate; never runs
  *  before hydration so a transient pre-hydration state can't clobber the good
  *  blob. */
 function persistGroupState() {
@@ -938,13 +995,29 @@ function persistGroupState() {
   }
   const assignments: Record<string, string> = {}
   const drafts: PersistedDraft[] = []
+  const terminals: PersistedTerminalTab[] = []
   st.rawTabs.forEach((tab, index) => {
     const group = groupOfTab(normal.groupOf, normal.layout, tab.id)
     if (tab.conversationId != null) {
       assignments[canonicalId(tab)] = group
       return
     }
-    if (tab.kind === "terminal") return
+    if (tab.kind === "terminal") {
+      if (tab.workingDir === undefined) return
+      terminals.push({
+        id: tab.id,
+        group,
+        index,
+        folderId: tab.folderId,
+        workingDir: tab.workingDir,
+        agentType: tab.agentType,
+        title: tab.title,
+        ...(tab.terminalId ? { previousTerminalId: tab.terminalId } : {}),
+        terminalShell: tab.terminalShell,
+        terminalInitialCommand: tab.terminalInitialCommand,
+      })
+      return
+    }
     drafts.push({
       id: tab.id,
       group,
@@ -992,8 +1065,9 @@ function persistGroupState() {
     selection: canonicalSelection(normal.selection),
     tileByGroup: normal.tileByGroup,
     drafts,
-    // Only a DRAFT focus needs restoring here; conversation focus rides the
-    // synced `opened_tabs.is_active`.
+    terminals,
+    // Bound conversation focus rides the synced `opened_tabs.is_active`.
+    activeLocalTab: activeTab?.conversationId === null ? activeTab.id : null,
     activeDraft:
       activeTab &&
       activeTab.kind === "conversation" &&
@@ -1012,29 +1086,53 @@ function persistGroupState() {
 }
 
 /**
- * Splice the blob's draft tabs back among the freshly-hydrated conversation
+ * Splice the blob's drafts and terminals among the freshly-hydrated conversation
  * tabs, returning the merged list plus the group assignments to seed. Consumed
  * once (the pending list is cleared), so a later refetch/reconnect never
- * resurrects a draft the user closed.
+ * resurrects a local tab the user closed.
  *
  * The agent is re-resolved exactly like any new draft unless the blob carried an
  * explicit (non-provisional) choice; the title comes from the current locale's
  * label rather than the stale persisted one.
  */
-function mergeRestoredDrafts(restored: TabItemInternal[]): {
+function mergeRestoredLocalTabs(
+  restored: TabItemInternal[],
+  conversationActive: string | null = null
+): {
   tabs: TabItemInternal[]
   groupOf: Record<string, string>
+  activeTabId: string | null
 } {
-  const pending = pendingRestoreDrafts
+  const pending = [...pendingRestoreDrafts, ...pendingRestoreTerminals]
+  const localActive = pendingRestoreActiveLocalTab
   pendingRestoreDrafts = []
-  if (pending.length === 0) return { tabs: restored, groupOf: {} }
+  pendingRestoreTerminals = []
+  pendingRestoreActiveLocalTab = null
 
   const tabs = [...restored]
   const groupOf: Record<string, string> = {}
   const seen = new Set(restored.map((tab) => tab.id))
-  for (const draft of [...pending].sort((a, b) => a.index - b.index)) {
-    if (seen.has(draft.id)) continue
-    seen.add(draft.id)
+  pending.sort((a, b) => a.index - b.index)
+  for (const { group, index, ...entry } of pending) {
+    if (seen.has(entry.id)) continue
+    seen.add(entry.id)
+    groupOf[entry.id] = group
+    const position = Math.min(index, tabs.length)
+    if ("title" in entry) {
+      const { previousTerminalId, ...terminalMeta } = entry
+      if (previousTerminalId) {
+        void terminalKill(previousTerminalId).catch(() => {})
+      }
+      tabs.splice(position, 0, {
+        ...terminalMeta,
+        kind: "terminal",
+        conversationId: null,
+        isPinned: true,
+        terminalId: `tether-tab-${randomUUID()}`,
+      })
+      continue
+    }
+    const draft = entry
     const resolved = draft.agentType
       ? { agentType: draft.agentType, provisional: false }
       : resolveAgentForFolder(draft.folderId, null)
@@ -1053,10 +1151,16 @@ function mergeRestoredDrafts(restored: TabItemInternal[]): {
         ? { forceAgentSelection: true }
         : {}),
     }
-    tabs.splice(Math.min(draft.index, tabs.length), 0, tab)
-    groupOf[draft.id] = draft.group
+    tabs.splice(position, 0, tab)
   }
-  return { tabs, groupOf }
+  return {
+    tabs,
+    groupOf,
+    activeTabId:
+      localActive != null && seen.has(localActive)
+        ? localActive
+        : (conversationActive ?? tabs[0]?.id ?? null),
+  }
 }
 
 /** Trailing-debounced persist for divider drags (per-frame ratio writes). */
@@ -2680,67 +2784,54 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         const activeItem = snap.items.find(
           (it) => it.is_active && it.conversation_id != null
         )
-        let restoredActive: string | null = activeItem
+        const conversationActive = activeItem
           ? makeConversationTabId(
               activeItem.folder_id,
               activeItem.agent_type,
               activeItem.conversation_id as number
             )
           : null
-        // Splice the device-local drafts back in (same frame as the conversation
-        // tabs, so the first invariant pass sees complete groups and can't
-        // collapse a draft-only one).
-        const { tabs: withDrafts, groupOf: draftGroups } =
-          mergeRestoredDrafts(restored)
-        if (
-          pendingRestoreActiveDraft != null &&
-          withDrafts.some((tab) => tab.id === pendingRestoreActiveDraft)
-        ) {
-          restoredActive = pendingRestoreActiveDraft
-        }
-        if (!restoredActive && withDrafts.length > 0) {
-          restoredActive = withDrafts[0].id
-        }
+        // Restore local tabs in the same frame as conversations so the first
+        // invariant pass sees every member of the persisted groups.
+        const { tabs, groupOf, activeTabId } = mergeRestoredLocalTabs(
+          restored,
+          conversationActive
+        )
         set({
-          rawTabs: withDrafts,
-          activeTabId: restoredActive,
-          ...(Object.keys(draftGroups).length > 0
-            ? { groupOf: { ...get().groupOf, ...draftGroups } }
+          rawTabs: tabs,
+          activeTabId,
+          ...(Object.keys(groupOf).length > 0
+            ? { groupOf: { ...get().groupOf, ...groupOf } }
             : {}),
         })
         recomputeTabs()
-        // Baseline from the POST-restore state: drafts never enter the payload,
-        // so restoring focus onto a draft simply means no tab carries
+        // Baseline from the post-restore state: local tabs never enter the payload,
+        // so restoring focus onto a local tab means no conversation carries
         // `is_active`. Seeding that as the baseline keeps the restore free of a
         // CAS save (and of the focus broadcast that would follow it).
         lastSavedPayload = JSON.stringify(
-          buildPersistItems(withDrafts, restoredActive)
+          buildPersistItems(tabs, activeTabId)
         )
       } catch (err) {
         console.error("[TabStore] listOpenedTabs failed:", err)
         if (!cancelled) {
-          // The snapshot is the CONVERSATION half only; the drafts are
+          // The snapshot is the conversation half only; drafts and terminals are
           // device-local and still valid, so restore them rather than starting
           // blank. Everything that could destroy on-disk state — the invariant
           // prune, the blob write, the composer-key sweep — stays parked behind
           // `tabsSnapshotLoaded` until a snapshot actually lands (the refetch
           // that follows the subscription usually rescues it seconds later).
-          const { tabs: draftsOnly, groupOf: draftGroups } =
-            mergeRestoredDrafts(get().rawTabs)
-          if (draftsOnly.length > 0) {
-            const focus =
-              pendingRestoreActiveDraft != null &&
-              draftsOnly.some((tab) => tab.id === pendingRestoreActiveDraft)
-                ? pendingRestoreActiveDraft
-                : draftsOnly[0].id
+          const { tabs, groupOf, activeTabId } =
+            mergeRestoredLocalTabs(get().rawTabs)
+          if (tabs.length > 0) {
             set({
-              rawTabs: draftsOnly,
-              activeTabId: focus,
-              groupOf: { ...get().groupOf, ...draftGroups },
+              rawTabs: tabs,
+              activeTabId,
+              groupOf: { ...get().groupOf, ...groupOf },
             })
             recomputeTabs()
           }
-          // Drafts contribute nothing to the payload, so this baseline is the
+          // Local tabs contribute nothing to the payload, so this baseline is the
           // empty list — which stops the save effect from pushing an empty tab
           // set at the server just because the read failed.
           lastSavedPayload = JSON.stringify(
@@ -3502,7 +3593,9 @@ function applyRemoteSnapshot(change: TabsChanged) {
   // in-progress draft.
   const nextTabs = [...remoteTabs, ...unsyncedLocal]
   for (const localDraft of prev.rawTabs) {
-    if (localDraft.conversationId != null) continue
+    if (localDraft.kind !== "conversation" || localDraft.conversationId != null) {
+      continue
+    }
     if (
       localDraft.isChat === true ||
       folders.some((f) => f.id === localDraft.folderId)
@@ -3510,6 +3603,13 @@ function applyRemoteSnapshot(change: TabsChanged) {
       nextTabs.push(localDraft)
     }
   }
+  // Terminal tabs and their PTYs are local, including while folders are
+  // loading. Keep their positions among the reconciled conversation tabs.
+  prev.rawTabs.forEach((tab, index) => {
+    if (tab.kind === "terminal") {
+      nextTabs.splice(Math.min(index, nextTabs.length), 0, tab)
+    }
+  })
 
   // Leave empty tab sets empty so the workbench hands off to the unified Agent page.
   if (nextTabs.length === 0) {

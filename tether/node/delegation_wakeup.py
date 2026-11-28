@@ -67,13 +67,12 @@ class DelegationWakeupWatcher:
             thread.join(timeout=timeout)
 
     def _run_loop(self) -> None:
-        while not self._stop_event.is_set():
+        while not self._stop_event.wait(self.poll_interval):
             try:
                 if self._is_active():
                     self.poll_once()
             except Exception:
                 pass
-            self._stop_event.wait(self.poll_interval)
 
     @staticmethod
     def _has_blocking_interaction(snapshot: dict[str, Any]) -> bool:

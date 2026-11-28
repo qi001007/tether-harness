@@ -1,5 +1,6 @@
 // Non-blocking draggable & resizable floating window shell with standalone OS-window support.
 let floatingWindowZSeed = 50
+let floatingWindowOpenCount = 0
 
 export function createFloatingWindow(React) {
   const h = React.createElement
@@ -40,7 +41,18 @@ export function createFloatingWindow(React) {
       floatingWindowZSeed += 1
       return floatingWindowZSeed
     })
-    const [offset, setOffset] = React.useState({ x: 0, y: 0 })
+    const [offset, setOffset] = React.useState(() => {
+      if (standalone) return { x: 0, y: 0 }
+      const slot = floatingWindowOpenCount
+      floatingWindowOpenCount += 1
+      return { x: (slot % 5) * 28, y: (slot % 5) * 24 }
+    })
+    React.useEffect(() => {
+      if (standalone) return undefined
+      return () => {
+        floatingWindowOpenCount = Math.max(0, floatingWindowOpenCount - 1)
+      }
+    }, [standalone])
     const [size, setSize] = React.useState(null)
     const [dragging, setDragging] = React.useState(false)
     const [resizing, setResizing] = React.useState(false)
