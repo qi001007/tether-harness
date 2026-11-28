@@ -36,6 +36,19 @@ def resolve_magpie_url() -> tuple[str, str, int]:
     return base_url, host, port
 
 
+def _is_verified_models_payload(payload: Any) -> tuple[bool, list[str]]:
+    if not isinstance(payload, dict):
+        return False, []
+    data = payload.get("data")
+    if not isinstance(data, list):
+        return False, []
+    models: list[str] = []
+    for item in data[:32]:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip():
+            models.append(item["id"].strip())
+    return bool(models), models
+
+
 def magpie_status(*, timeout: float = 0.4, use_cache: bool = True) -> dict[str, Any]:
     """Probe whether an optional local Magpie gateway is installed and reachable."""
     global _cached_probe
@@ -51,7 +64,8 @@ def magpie_status(*, timeout: float = 0.4, use_cache: bool = True) -> dict[str, 
                 return dict(_cached_probe[2])
 
     installed = bool(shutil.which("magpie"))
-    running = False
+    reachable = False
+    verified = False
     models: list[str] = []
 
     req = Request(
@@ -62,27 +76,27 @@ def magpie_status(*, timeout: float = 0.4, use_cache: bool = True) -> dict[str, 
     opener = build_opener(ProxyHandler({}))
     try:
         with opener.open(req, timeout=timeout) as resp:
-            running = True
+            reachable = True
             raw_body = resp.read(256 * 1024)
             payload = json.loads(raw_body.decode("utf-8", "replace"))
-            data = payload.get("data") if isinstance(payload, dict) else None
-            if isinstance(data, list):
-                for item in data[:32]:
-                    if isinstance(item, dict) and isinstance(item.get("id"), str):
-                        models.append(item["id"])
+            verified, models = _is_verified_models_payload(payload)
     except HTTPError:
-        # 401/404 still confirms a local HTTP server is bound on this port.
-        running = True
+        # Another local HTTP server (401/404) is reachable, but unverified as Magpie.
+        reachable = True
+        verified = False
     except Exception:
         try:
             with socket.create_connection((host, port), timeout=min(0.2, timeout)):
-                running = True
+                reachable = True
         except OSError:
-            running = False
+            reachable = False
+        verified = False
 
     result = {
         "installed": installed,
-        "running": running,
+        "reachable": reachable,
+        "verified": verified,
+        "running": verified,
         "url": base_url,
         "openai_base_url": f"{base_url}/v1",
         "anthropic_base_url": base_url,

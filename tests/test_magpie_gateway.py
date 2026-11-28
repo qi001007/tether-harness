@@ -1,60 +1,105 @@
-"""Unit tests for optional local Magpie gateway probe helper."""
+"""Unit tests for strict local Magpie gateway verification."""
 
 from __future__ import annotations
 
+import json
 import os
-import socketserver
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler
-from unittest.mock import patch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 from tether.node import magpie_gateway
 
 
-class _FakeMagpieHandler(BaseHTTPRequestHandler):
-    def do_GET(self):  # noqa: N802
-        if self.path == "/v1/models":
-            body = b'{"data":[{"id":"deepseek-chat"},{"id":"gpt-6.2-sol"}]}'
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        self.send_response(404)
-        self.end_headers()
+class _StubHandler(BaseHTTPRequestHandler):
+    status_code = 200
+    body = b"{}"
 
-    def log_message(self, format, *args):  # noqa: A002
+    def do_GET(self) -> None:  # noqa: N802
+        self.send_response(self.status_code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, format: str, *args: object) -> None:
         return
 
 
-class TestMagpieGateway(unittest.TestCase):
-    def setUp(self) -> None:
-        magpie_gateway._cached_probe = None
+def _start_server(status_code: int, payload: object) -> tuple[ThreadingHTTPServer, int]:
+    body = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
 
-    def test_probes_running_loopback_magpie_and_reads_models(self) -> None:
-        server = socketserver.TCPServer(("127.0.0.1", 0), _FakeMagpieHandler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+    class Handler(_StubHandler):
+        pass
+
+    Handler.status_code = status_code
+    Handler.body = body
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, int(server.server_port)
+
+
+class TestMagpieGateway(unittest.TestCase):
+    def test_rejects_non_loopback_env_override(self) -> None:
+        with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": "https://evil.example:9999"}):
+            base_url, host, port = magpie_gateway.resolve_magpie_url()
+        self.assertEqual((base_url, host, port), ("http://127.0.0.1:3425", "127.0.0.1", 3425))
+
+    def test_unverified_404_http_server_is_reachable_not_running(self) -> None:
+        server, port = _start_server(404, {"error": "not found"})
         try:
-            with patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
-                with patch("shutil.which", return_value="C:/bin/magpie.exe"):
+            with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
+                with mock.patch("tether.node.magpie_gateway.shutil.which", return_value=None):
                     status = magpie_gateway.magpie_status(use_cache=False)
-            self.assertTrue(status["installed"])
-            self.assertTrue(status["running"])
-            self.assertEqual(status["url"], f"http://127.0.0.1:{port}")
-            self.assertEqual(status["openai_base_url"], f"http://127.0.0.1:{port}/v1")
-            self.assertEqual(status["models"], ["deepseek-chat", "gpt-6.2-sol"])
+            self.assertFalse(status["installed"])
+            self.assertTrue(status["reachable"])
+            self.assertFalse(status["verified"])
+            self.assertFalse(status["running"])
+            self.assertEqual(status["models"], [])
         finally:
             server.shutdown()
             server.server_close()
 
-    def test_rejects_non_loopback_override(self) -> None:
-        with patch.dict(os.environ, {"TETHER_MAGPIE_URL": "http://example.com:3425"}):
-            base_url, host, port = magpie_gateway.resolve_magpie_url()
-        self.assertEqual((base_url, host, port), ("http://127.0.0.1:3425", "127.0.0.1", 3425))
+    def test_invalid_200_json_without_models_data_is_not_verified(self) -> None:
+        for payload in ({"hello": "world"}, {"object": "list", "data": []}):
+            server, port = _start_server(200, payload)
+            try:
+                with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
+                    status = magpie_gateway.magpie_status(use_cache=False)
+                self.assertTrue(status["reachable"])
+                self.assertFalse(status["verified"])
+                self.assertFalse(status["running"])
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_valid_openai_models_payload_marks_verified_and_running(self) -> None:
+        server, port = _start_server(
+            200,
+            {"object": "list", "data": [{"id": "gpt-6.2-sol"}, {"id": "claude-opus-5-5"}]},
+        )
+        try:
+            with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
+                status = magpie_gateway.magpie_status(use_cache=False)
+            self.assertTrue(status["reachable"])
+            self.assertTrue(status["verified"])
+            self.assertTrue(status["running"])
+            self.assertEqual(status["models"], ["gpt-6.2-sol", "claude-opus-5-5"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_closed_port_reports_unreachable(self) -> None:
+        server, port = _start_server(200, {"data": []})
+        server.shutdown()
+        server.server_close()
+        with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
+            status = magpie_gateway.magpie_status(timeout=0.1, use_cache=False)
+        self.assertFalse(status["reachable"])
+        self.assertFalse(status["verified"])
+        self.assertFalse(status["running"])
 
 
 if __name__ == "__main__":

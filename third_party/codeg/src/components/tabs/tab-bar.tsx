@@ -342,8 +342,8 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         const folderInfo = folderIndex.get(tab.folderId)
         // Drafts are group-bound: no cross-group drag, no move / split-and-move
         // menu items. Within-group sorting (the Reorder.Group itself) is
-        // untouched. See `moveTabToGroup` for why.
-        const isDraft = tab.conversationId == null
+        // untouched. Terminal tabs are pinned first-class panes, never drafts.
+        const isDraft = tab.kind === "conversation" && tab.conversationId == null
         // Neighbours of the active tab inset their workspace-bg baseline so the
         // active tab's transparent reverse-corner foot (which flares over them)
         // doesn't leave a stray line under it (globals.css `data-adjacent-active`).

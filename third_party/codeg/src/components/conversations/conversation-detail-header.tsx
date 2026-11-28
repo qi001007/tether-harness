@@ -24,6 +24,7 @@ import { formatConversationTitle } from "@/lib/conversation-title"
 import { ConversationHeaderFolderPicker } from "@/components/chat/conversation-context-bar"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions } from "@/contexts/tab-context"
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { getRuntimeSession } from "@/stores/conversation-runtime-store"
 import type { ConversationStatus } from "@/lib/types"
 import { STATUS_ORDER } from "@/lib/types"
@@ -107,7 +108,8 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
   const tConv = useTranslations("Folder.conversation")
   const tStatus = useTranslations("Folder.statusLabels")
   const tDetails = useTranslations("Folder.sessionDetails")
-  const { closeTab, openNewConversationTab } = useTabActions()
+  const { closeTab } = useTabActions()
+  const workbenchRoute = useOptionalWorkbenchRoute()
   const updateConversationLocal = useAppWorkspaceStore(
     (s) => s.updateConversationLocal
   )
@@ -185,11 +187,11 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
   }, [conversationId, isPinned, updateConversationLocal])
 
   const handleNewConversation = useCallback(() => {
-    if (!folderPath) return
-    // Keep the active agent when the folder has no pinned default (matches the
-    // panel's right-click "new conversation").
-    openNewConversationTab(folderId, folderPath, { inheritFromActive: true })
-  }, [folderId, folderPath, openNewConversationTab])
+    void folderPath
+    workbenchRoute?.openAgentsHome(
+      folderId > 0 ? { projectId: folderId } : undefined
+    )
+  }, [folderId, folderPath, workbenchRoute])
 
   const handleRenameOpen = useCallback(() => {
     if (conversationId == null) return

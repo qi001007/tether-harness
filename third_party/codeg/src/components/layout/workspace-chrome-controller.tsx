@@ -382,10 +382,15 @@ export function WorkspaceChromeController() {
             .getFolder(closed.folderId)
           const workingDir = closed.workingDir ?? folder?.path
           if (!workingDir) continue
-          openConversations()
-          openNewConversationTab(closed.folderId, workingDir, {
-            index: closed.index,
-          })
+          if (closed.agentType) {
+            openConversations()
+            openNewConversationTab(closed.folderId, workingDir, {
+              index: closed.index,
+              forceAgent: closed.agentType,
+            })
+          } else {
+            openAgentsHome({ projectId: closed.folderId })
+          }
           return
         }
       }

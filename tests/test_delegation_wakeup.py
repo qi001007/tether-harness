@@ -57,12 +57,103 @@ class TestDelegationWakeupWatcher(unittest.TestCase):
         self.assertEqual(watcher.poll_once(), [("parent-1", "tu-1")])
         self.assertEqual(len(prompts), 1)
         self.assertEqual(prompts[0]["connectionId"], "parent-1")
-        self.assertIn("task-abc", prompts[0]["blocks"][0]["text"])
+        wakeup_text = prompts[0]["blocks"][0]["text"]
+        self.assertIn("task-abc", wakeup_text)
+        self.assertIn("get_delegation_status", wakeup_text)
+        self.assertIn("delegate_to_agent", wakeup_text)
+        self.assertNotIn("resume_delegation", wakeup_text)
 
         # Subsequent polls do not re-fire.
         clock.now = 120.0
         self.assertEqual(watcher.poll_once(), [])
         self.assertEqual(len(prompts), 1)
+
+    def test_retries_with_backoff_until_prompt_succeeds_without_double_counting(self) -> None:
+        clock = _FakeClock()
+        attempts = 0
+        state = {
+            "status": "connected",
+            "pending_permission": None,
+            "active_delegations": [{"parent_tool_use_id": "tu-1", "agent_type": "codex", "task_id": "t-1"}],
+        }
+
+        def api_post(command: str, args: dict, timeout: float):
+            nonlocal attempts
+            if command == "acp_list_connections":
+                return [{"id": "parent-1", "agent_type": "claude_code", "status": "connected"}]
+            if command == "acp_get_session_snapshot":
+                return dict(state)
+            if command == "acp_prompt":
+                attempts += 1
+                if attempts == 1:
+                    raise RuntimeError("transient disconnect")
+                return None
+            return None
+
+        watcher = DelegationWakeupWatcher(
+            api_post, settle_grace=0.0, max_wakeups_per_parent=1, max_send_retries=3, clock=clock
+        )
+        watcher.poll_once()
+        state["active_delegations"] = []
+
+        # 1st attempt fails -> stays pending, backoff scheduled, budget NOT consumed.
+        self.assertEqual(watcher.poll_once(), [])
+        self.assertEqual(attempts, 1)
+        self.assertEqual(watcher._wakeup_counts.get("parent-1", 0), 0)
+
+        # Inside 2s backoff window -> does not hammer acp_prompt.
+        clock.now = 101.0
+        self.assertEqual(watcher.poll_once(), [])
+        self.assertEqual(attempts, 1)
+
+        # Past backoff -> 2nd attempt succeeds, budget consumed once.
+        clock.now = 103.0
+        self.assertEqual(watcher.poll_once(), [("parent-1", "tu-1")])
+        self.assertEqual(attempts, 2)
+        self.assertEqual(watcher._wakeup_counts.get("parent-1", 0), 1)
+
+        # Never re-fires afterwards.
+        clock.now = 120.0
+        self.assertEqual(watcher.poll_once(), [])
+        self.assertEqual(attempts, 2)
+
+    def test_stops_retrying_after_max_send_retries(self) -> None:
+        clock = _FakeClock()
+        attempts = 0
+        state = {
+            "status": "connected",
+            "active_delegations": [{"parent_tool_use_id": "tu-1", "agent_type": "codex"}],
+        }
+
+        def api_post(command: str, args: dict, timeout: float):
+            nonlocal attempts
+            if command == "acp_list_connections":
+                return [{"id": "parent-1", "agent_type": "codex", "status": "connected"}]
+            if command == "acp_get_session_snapshot":
+                return dict(state)
+            if command == "acp_prompt":
+                attempts += 1
+                raise RuntimeError("persistent error")
+            return None
+
+        watcher = DelegationWakeupWatcher(
+            api_post, settle_grace=0.0, max_wakeups_per_parent=2, max_send_retries=3, clock=clock
+        )
+        watcher.poll_once()
+        state["active_delegations"] = []
+
+        self.assertEqual(watcher.poll_once(), [])
+        clock.now += 5.0
+        self.assertEqual(watcher.poll_once(), [])
+        clock.now += 10.0
+        self.assertEqual(watcher.poll_once(), [])
+        self.assertEqual(attempts, 3)
+
+        # After 3 failed attempts, entry is dropped without counting as a successful wakeup.
+        clock.now += 60.0
+        self.assertEqual(watcher.poll_once(), [])
+        self.assertEqual(attempts, 3)
+        self.assertEqual(watcher._wakeup_counts.get("parent-1", 0), 0)
 
     def test_skips_when_parent_already_prompting_or_blocked(self) -> None:
         clock = _FakeClock()

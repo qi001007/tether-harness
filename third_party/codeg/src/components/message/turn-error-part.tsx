@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 
 const DEEPSEEK_PROVIDER_ERROR_RE =
-  /deepseek-account|no adapter registered for provider|DEEPSEEK_API_KEY/i
+  /deepseek-account|deepseek-official|no adapter registered for provider|no API key for provider route|DEEPSEEK_API_KEY/i
 
 /**
  * A turn that FAILED, in the agent's own words ("stream disconnected before

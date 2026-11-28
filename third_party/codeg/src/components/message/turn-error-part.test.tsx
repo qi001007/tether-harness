@@ -84,9 +84,9 @@ describe("a failed turn's line", () => {
     expect(isTurnErrorGroup(group([]))).toBe(false)
   })
 
-  it("shows quick DeepSeek API Key / provider actions when deepseek-account fails", () => {
+  it("shows quick DeepSeek API Key / provider actions when deepseek-official or deepseek-account fails", () => {
     mockOpenAgentsHome.mockReset()
-    render(
+    const { rerender } = render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <ContentPartsRenderer
           parts={[
@@ -112,5 +112,24 @@ describe("a failed turn's line", () => {
       agentType: "deepseek",
       configTab: "providers",
     })
+
+    mockOpenAgentsHome.mockReset()
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ContentPartsRenderer
+          parts={[
+            {
+              type: "turn-error",
+              message:
+                'Internal error: turn failed: llm-deepseek: no API key for provider route "deepseek-official"',
+            },
+          ]}
+          role="system"
+        />
+      </NextIntlClientProvider>
+    )
+    expect(
+      screen.getByRole("button", { name: "配置 DeepSeek Key" })
+    ).toBeInTheDocument()
   })
 })

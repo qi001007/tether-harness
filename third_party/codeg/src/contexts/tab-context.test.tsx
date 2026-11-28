@@ -2947,3 +2947,11 @@ it("leaves an empty folder scope empty after the final tab closes", async () => 
   expect(useTabStore.getState().rawTabs).toEqual([])
   expect(useTabStore.getState().activeTabId).toBeNull()
 })
+
+it("recoverActiveContext leaves empty workspaces tabless with zero unforced drafts", () => {
+  seedWorkspaceStore()
+  loadLastActiveContextMock.mockReturnValue({ folderId: 1, isChat: false })
+  useTabStore.getState().recoverActiveContext()
+  expect(useTabStore.getState().rawTabs).toEqual([])
+  expect(useTabStore.getState().activeTabId).toBeNull()
+})

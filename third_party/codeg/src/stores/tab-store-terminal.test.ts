@@ -77,4 +77,47 @@ describe("tab-store first-class terminal tabs", () => {
     expect(peekClosedTab()).toBeNull()
     expect(useTabStore.getState().rawTabs.map((t) => t.id)).toEqual([draft.tabId])
   })
+
+  it("opens native split terminals left/right in the active group, keeps left focus, and closes right PTY independently", () => {
+    const store = useTabStore.getState()
+    const split = store.openSplitTerminals(1, "/repo", {
+      primary: {
+        agentType: "codex",
+        title: "Codex 终端",
+        initialCommand: "codex",
+      },
+      secondary: {
+        agentType: "codex",
+        title: "终端 · repo",
+      },
+    })
+
+    const state = useTabStore.getState()
+    expect(state.groupLayout.type).toBe("split")
+    expect(state.activeTabId).toBe(split.primary.tabId)
+    expect(state.rawTabs.map((t) => t.id)).toEqual([
+      split.primary.tabId,
+      split.secondary.tabId,
+    ])
+    expect(state.groupOf[split.primary.tabId]).not.toBe(
+      state.groupOf[split.secondary.tabId]
+    )
+
+    // Moving another terminal tab between groups works (terminal tabs are not drafts).
+    const third = useTabStore.getState().openTerminalTab(1, "/repo", {
+      agentType: "codex",
+      title: "Shell 3",
+    })
+    const rightGroup = useTabStore.getState().groupOf[split.secondary.tabId]
+    useTabStore.getState().moveTabToGroup(third.tabId, rightGroup)
+    expect(useTabStore.getState().groupOf[third.tabId]).toBe(rightGroup)
+
+    // Closing the right pane kills only the right PTYs and keeps the left Agent CLI alive.
+    useTabStore.getState().closeTab(split.secondary.tabId)
+    expect(mockTerminalKill).toHaveBeenCalledWith(split.secondary.terminalId)
+    expect(mockTerminalKill).not.toHaveBeenCalledWith(split.primary.terminalId)
+    expect(useTabStore.getState().rawTabs.some((t) => t.id === split.primary.tabId)).toBe(
+      true
+    )
+  })
 })

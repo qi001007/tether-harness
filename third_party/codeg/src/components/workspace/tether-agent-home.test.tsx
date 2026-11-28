@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   },
   openNewConversationTab: vi.fn(),
   openTerminalTab: vi.fn(),
+  openSplitTerminals: vi.fn(),
   openConversations: vi.fn(),
   clearRequestedConfigTab: vi.fn(),
   listModelProviders: vi.fn(async () => []),
@@ -37,6 +38,7 @@ vi.mock("@/contexts/tab-context", () => ({
   useTabActions: () => ({
     openNewConversationTab: mocks.openNewConversationTab,
     openTerminalTab: mocks.openTerminalTab,
+    openSplitTerminals: mocks.openSplitTerminals,
   }),
   useTabStore: (selector: (state: unknown) => unknown) =>
     selector({
@@ -140,6 +142,7 @@ afterEach(() => {
   window.history.replaceState({}, "", "/workspace")
   mocks.openNewConversationTab.mockReset()
   mocks.openTerminalTab.mockReset()
+  mocks.openSplitTerminals.mockReset()
   mocks.openConversations.mockReset()
   mocks.clearRequestedConfigTab.mockReset()
   mocks.listModelProviders.mockReset()
@@ -178,14 +181,8 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     expect(mocks.openNewConversationTab).not.toHaveBeenCalled()
   })
 
-  it("opens Blank terminal tab and Herdr (with getRandomValues) from the dropdown", () => {
-    vi.stubGlobal("crypto", {
-      getRandomValues: (bytes: Uint8Array) => bytes.fill(0),
-    })
-
-    expect(typeof crypto.randomUUID).toBe("undefined")
-    expect(typeof crypto.getRandomValues).toBe("function")
-
+  it("opens Blank terminal tab and native 分屏终端 without emitting Herdr hashes even when herdrAvailable is false", () => {
+    window.__tetherHostCapabilities = { herdrAvailable: false }
     render(<TetherAgentPage />)
     fireEvent.click(screen.getByRole("menuitem", { name: /空白终端/ }))
 
@@ -198,16 +195,27 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       }
     )
 
-    fireEvent.click(screen.getByRole("menuitem", { name: /Herdr/ }))
-
-    const herdrParams = new URLSearchParams(window.location.hash.slice(1))
-    expect(herdrParams.get("tether_action")).toBe("open_herdr")
-    expect(herdrParams.get("agent_type")).toBe("codex")
-    expect(herdrParams.get("cwd")).toBe(mocks.project.path)
-    expect(herdrParams.get("request_id")).toBe("00000000-0000-4000-8000-000000000000")
+    fireEvent.click(screen.getByRole("button", { name: "分屏终端" }))
+    expect(mocks.openSplitTerminals).toHaveBeenCalledWith(
+      mocks.project.id,
+      mocks.project.path,
+      {
+        primary: {
+          agentType: "codex",
+          title: "Codex 终端",
+          initialCommand: "codex",
+        },
+        secondary: {
+          agentType: "codex",
+          title: "终端 · Selected",
+        },
+      }
+    )
+    expect(window.location.hash).toBe("")
+    expect(screen.queryByRole("menuitem", { name: /Herdr/ })).not.toBeInTheDocument()
   })
 
-  it("uses the native sidebar's requested project for every launch mode", () => {
+  it("uses the native sidebar's requested project for every launch mode including split terminals", () => {
     mocks.requestedProjectId = mocks.otherProject.id
     render(<TetherAgentPage />)
 
@@ -224,22 +232,18 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       mocks.otherProject.path,
       { forceAgent: "codex" }
     )
-    expect(mocks.openConversations).toHaveBeenCalledTimes(2)
 
-    fireEvent.click(screen.getByRole("menuitem", { name: /Herdr/ }))
-    expect(new URLSearchParams(window.location.hash.slice(1)).get("cwd"))
-      .toBe(mocks.otherProject.path)
-  })
-
-  it("uses the active native folder as fallback and marks Herdr unavailable when host reports false", () => {
-    window.__tetherHostCapabilities = { herdrAvailable: false }
-    render(<TetherAgentPage />)
-
-    expect(screen.queryByRole("button", { name: "Other D:/work/other" }))
-      .not.toBeInTheDocument()
-    const herdrItem = screen.getByRole("menuitem", { name: /Herdr/ })
-    expect(herdrItem).toBeDisabled()
-    expect(herdrItem).toHaveTextContent("未安装")
+    fireEvent.click(screen.getByRole("button", { name: "分屏终端" }))
+    expect(mocks.openSplitTerminals).toHaveBeenCalledWith(
+      mocks.otherProject.id,
+      mocks.otherProject.path,
+      expect.objectContaining({
+        primary: expect.objectContaining({ initialCommand: "codex" }),
+        secondary: expect.objectContaining({ title: "终端 · Other" }),
+      })
+    )
+    expect(mocks.openConversations).toHaveBeenCalledTimes(3)
+    expect(window.location.hash).toBe("")
   })
 
   it("keeps all launch modes disabled until a native project is selected", () => {
@@ -250,8 +254,9 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     expect(screen.getByText("从左侧选择或打开一个项目。")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "终端" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "结构化" })).toBeDisabled()
-    expect(screen.getByRole("menuitem", { name: /Herdr/ })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "分屏终端" })).toBeDisabled()
     expect(mocks.openNewConversationTab).not.toHaveBeenCalled()
+    expect(mocks.openSplitTerminals).not.toHaveBeenCalled()
   })
 
   it("switches inline segmented tabs without mounting a nested drawer", () => {
@@ -270,7 +275,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     expect(screen.getByTestId("inline-skills")).toBeInTheDocument()
   })
 
-  it("wires canonical deepseek agent to inline DeepSeekConfigPanel and DeepSeekModelListEditor", () => {
+  it("wires canonical deepseek agent to inline DeepSeekConfigPanel and still allows structured launch for backend-configured keys", () => {
     const prevAgent = mocks.agent
     mocks.agent = {
       agent_type: "deepseek",
@@ -282,6 +287,13 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     }
     try {
       render(<TetherAgentPage />)
+      fireEvent.click(screen.getByRole("button", { name: "结构化" }))
+      expect(mocks.openNewConversationTab).toHaveBeenCalledWith(
+        mocks.project.id,
+        mocks.project.path,
+        { forceAgent: "deepseek" }
+      )
+
       fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))
       expect(screen.getByTestId("inline-deepseek-config")).toBeInTheDocument()
       expect(screen.getByTestId("inline-deepseek-models")).toBeInTheDocument()
@@ -290,29 +302,24 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     }
   })
 
-  it("connects local Magpie gateway once when host reports it running", async () => {
+  it("surfaces verified local Magpie status read-only inside auth without one-click DSH patch writes", () => {
     window.__tetherHostCapabilities = {
-      herdrAvailable: true,
       magpie: {
         installed: true,
+        reachable: true,
+        verified: true,
         running: true,
         url: "http://127.0.0.1:3425",
         openai_base_url: "http://127.0.0.1:3425/v1",
+        models: ["gpt-6.2-sol"],
       },
     }
     render(<TetherAgentPage />)
 
-    const magpieBtn = screen.getByRole("button", { name: "接入 Magpie" })
-    fireEvent.click(magpieBtn)
-
-    await vi.waitFor(() => {
-      expect(mocks.createModelProvider).toHaveBeenCalledWith({
-        name: "Magpie (Local)",
-        apiUrl: "http://127.0.0.1:3425/v1",
-        apiKey: "magpie-local",
-        agentType: "codex",
-        model: null,
-      })
-    })
+    expect(screen.queryByRole("button", { name: "接入 Magpie" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))
+    expect(screen.getByText("Magpie 本地网关已验证")).toBeInTheDocument()
+    expect(screen.getByText("1 个模型可达")).toBeInTheDocument()
+    expect(mocks.createModelProvider).not.toHaveBeenCalled()
   })
 })

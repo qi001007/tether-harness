@@ -1,9 +1,6 @@
 "use client"
 
-import {
-  shouldSeedConversation,
-  useFolderTabsStore,
-} from "@/stores/folder-tabs-store"
+import { useFolderTabsStore } from "@/stores/folder-tabs-store"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
@@ -47,7 +44,10 @@ import {
 } from "@/stores/tab-store"
 import { computeRects, leafIds } from "@/lib/tab-group-layout"
 import { useTaskContext } from "@/contexts/task-context"
-import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
+import {
+  useOptionalWorkbenchRoute,
+  useWorkbenchRoute,
+} from "@/contexts/workbench-route-context"
 import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
 import { buildAskPrompt, buildQuotedMarkdown } from "@/lib/message-quote"
 import {
@@ -2660,25 +2660,9 @@ export function ConversationDetailPanel() {
   // Narrow: only the drop-TARGET group id (for the shell highlight ring) — the
   // per-frame x/y writes during a drag never re-render the panel.
   const dragOverGroupId = useTabStore((s) => s.tabDrag?.overGroupId ?? null)
-  const {
-    openNewConversationTab,
-    closeTab,
-    switchTab,
-    resizeGroupSplit,
-    onPreviewTabReplaced,
-  } = useTabActions()
-  const newConversation = useMemo(() => {
-    const activeTab = tabs.find((tab) => tab.id === activeTabId)
-    if (
-      !activeTab ||
-      activeTab.kind !== "conversation" ||
-      activeTab.conversationId != null
-    )
-      return null
-    const workingDir = activeTab.workingDir ?? folder?.path
-    if (!workingDir) return null
-    return { workingDir, folderId: activeTab.folderId }
-  }, [tabs, activeTabId, folder?.path])
+  const workbenchRoute = useOptionalWorkbenchRoute()
+  const { closeTab, switchTab, resizeGroupSplit, onPreviewTabReplaced } =
+    useTabActions()
   const { disconnectIfIdle } = useAcpActions()
   const { addTask, updateTask } = useTaskContext()
   const [reloadByTabId, setReloadByTabId] = useState<Record<string, number>>({})
@@ -2781,11 +2765,10 @@ export function ConversationDetailPanel() {
   }, [activeConversationTab])
 
   const handleNewConversation = useCallback(() => {
-    if (!folder) return
-    // Right-click "new conversation" inside a conversation tab: keep the
-    // active agent when the target folder has no pinned default.
-    openNewConversationTab(folder.id, folder.path, { inheritFromActive: true })
-  }, [folder, openNewConversationTab])
+    workbenchRoute?.openAgentsHome(
+      folder && folder.kind !== "chat" ? { projectId: folder.id } : undefined
+    )
+  }, [folder, workbenchRoute])
 
   const handleCloseActiveTab = useCallback(() => {
     if (!activeTabId) return
@@ -2904,25 +2887,7 @@ export function ConversationDetailPanel() {
     }
   }, [getExportData, t, addTask, updateTask])
 
-  // Ensure no-tab state is immediately bridged to a real new-conversation tab.
-  useEffect(() => {
-    if (!folder) return
-
-    if (
-      shouldSeedConversation(useFolderTabsStore.getState().enabled, hasNoTabs)
-    ) {
-      openNewConversationTab(
-        folder.id,
-        newConversation?.workingDir ?? folder.path
-      )
-    }
-  }, [
-    folder,
-    hasNoTabs,
-    newConversation?.workingDir,
-    openNewConversationTab,
-    tabsFollowFolder,
-  ])
+  // Empty workspaces stay tabless and hand off to TetherAgentPage.
 
   // Split-group render model: the layout tree only ever produces PERCENTAGE
   // RECTS — every group shell is an absolutely-positioned SIBLING keyed by its

@@ -23,6 +23,7 @@ class DelegationWakeupWatcher:
         poll_interval: float = 2.0,
         settle_grace: float = 3.0,
         max_wakeups_per_parent: int = 8,
+        max_send_retries: int = 3,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._api_post = api_post
@@ -30,6 +31,7 @@ class DelegationWakeupWatcher:
         self.poll_interval = max(0.2, float(poll_interval))
         self.settle_grace = max(0.0, float(settle_grace))
         self.max_wakeups_per_parent = max(1, int(max_wakeups_per_parent))
+        self.max_send_retries = max(1, int(max_send_retries))
         self._clock = clock
 
         self._lock = threading.Lock()
@@ -98,7 +100,11 @@ class DelegationWakeupWatcher:
         target = "".join(parts)
         return (
             f"[后台协同通知] {target} 已完成执行并交还控制权。"
-            "请检查已回传的结果并继续推进当前任务；若仍需该子代理补充多轮交互，再按需调用 `resume_delegation`。"
+            f"请调用 `get_delegation_status`（传入 task_id: `{task_id}`）读取完整输出并继续推进当前任务；"
+            "如需针对结果继续讨论或追加下一轮分工，请携带上下文发起新的 `delegate_to_agent`。"
+        ) if task_id else (
+            f"[后台协同通知] {target} 已完成执行并交还控制权。"
+            "请检查已回传结果并继续推进当前任务；如需下一轮分工或讨论，请携带上下文发起新的 `delegate_to_agent`。"
         )
 
     def poll_once(self) -> list[tuple[str, str]]:
@@ -182,13 +188,13 @@ class DelegationWakeupWatcher:
             entry = self._pending[key]
             if now - float(entry["completed_at"]) < self.settle_grace:
                 continue
+            next_retry_at = float(entry.get("next_retry_at") or 0.0)
+            if now < next_retry_at:
+                continue
 
-            self._fired.add(key)
-            self._wakeup_counts[parent_conn_id] = self._wakeup_counts.get(parent_conn_id, 0) + 1
-            self._pending.pop(key, None)
-            prompts_to_send.append((key, parent_conn_id, self._format_wakeup_prompt(entry["meta"])))
+            prompts_to_send.append((key, parent_conn_id, entry, self._format_wakeup_prompt(entry["meta"])))
 
-        for key, parent_conn_id, wakeup_text in prompts_to_send:
+        for key, parent_conn_id, entry, wakeup_text in prompts_to_send:
             try:
                 self._api_post(
                     "acp_prompt",
@@ -201,9 +207,17 @@ class DelegationWakeupWatcher:
                     },
                     10.0,
                 )
+                self._fired.add(key)
+                self._wakeup_counts[parent_conn_id] = self._wakeup_counts.get(parent_conn_id, 0) + 1
+                self._pending.pop(key, None)
                 woken.append(key)
             except Exception:
-                # Never retry in a tight loop on TurnBusyError or transient disconnect.
-                pass
+                attempts = int(entry.get("attempts") or 0) + 1
+                entry["attempts"] = attempts
+                if attempts >= self.max_send_retries:
+                    self._fired.add(key)
+                    self._pending.pop(key, None)
+                else:
+                    entry["next_retry_at"] = now + min(30.0, float(2 ** attempts))
 
         return woken

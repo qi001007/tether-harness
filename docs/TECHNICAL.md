@@ -221,3 +221,19 @@ Agents 当前源码入口为 `tether/node/agents_runtime.py`、`tether/node/agen
 - F176：Windows正常electron-updater仍使用公开singleton下载/签名链。下载前检查当前缓存卷足够容纳两份公开size及512MiB余量；安装前重新检查一份及512MiB。失败保留可重试prepared状态且不退出APP/停止Node。NSIS TEMP/TMP沿用安装卷短目录，仅影响安装子进程。
 - D缓存adapter注入方案已否决并未集成：6.8.12自定义AppAdapter会使原HTTP executor为空，不能作为安全下载入口。
 - 此节记录源码候选，未替代发布/正式更新/Node重连的实机验收。
+
+## 2026-11-29 统一核心架构决议（三方架构会审：Antigravity + Claude Opus 5.5 + Codex Astra）
+
+为彻底消除多项目“外部打补丁”导致的风格割裂、链路错位与状态失步，确立**三层统一架构（一个底层核心、一套协作总线、两种平级呈现视图）**：
+
+1. **L0 控制面（`Tether Node`）**：仅负责目标设备身份、工作区路径授权、进程生命周期管理（`codeg-server`、可选的已验证 `magpie` 网关）、跨节点安全传输以及无自定义协议的反应式唤醒守护（`DelegationWakeupWatcher`）。不再在 Tether UI 侧维护第二套 ACP 会话客户端，也不引入独立的 Herdr 通信总线。
+2. **L1 唯一执行与协作核心（`codeg-server` + `codeg-mcp`）**：
+   - `codeg-server` 统一持有 `Folder`、Harness（`Agent`）、账号与路由实体（`ModelProvider` 表与 `agent.model_provider_id`）、双形态会话（ACP 结构化连接 与 原生 PTY 终端），以及唯一多 Agent 委派 broker（`delegate_to_agent` / `get_delegation_status` / `resume_delegation` / `cancel_delegation`）。
+   - **Magpie 定位**：当本地环回 `yetone/magpie` 通过 OpenAI 兼容 `/v1/models`（返回非空模型列表，`verified: true`）校验可达时，作为标准 `ModelProvider` 端点/路由池接入 Codeg 原生供应商体系（实现「账号/订阅与 Harness 分离」，例如通过 Magpie 路由组让 Claude Code Harness 切换到 GPT），不作为外挂 UI 补丁按钮；Windows 无头托管与 Library 单写入者配置同步留作 Phase 2。
+3. **L2 统一双模态工作台（内嵌 Codeg Web）**：
+   - `TetherAgentPage`（`智能体` 页）为唯一启动与配置入口，关闭全部标签或冷启动空工作区时统一回落至此，不再弹出原生「新建任务」空草稿页。
+   - **结构化模式（`conversation` 标签）** 与 **多窗格终端模式（`terminal` 标签，基于 `tab-store` 的 IDEA 式 `groupLayout` / `splitTab` / `toggleGroupTile` / `resizeGroupSplit`）** 为同层兄弟视图，共用同一项目上下文、标签栏、分组分屏与设置同步桥（`tether:sync-settings`）。
+   - `tether-agent-home.tsx` 退役出站 `open_herdr` 跳转（改用 Codeg 原生分屏终端），`agents-page.js` 与 `terminal.py` 的入站兼容逻辑按跨节点兼容契约保留一个稳定发布周期。
+4. **上游预编译二进制边界（Phase 2 明确路线）**：
+   - 随包 Rust 服务端二进制（`codeg-server.exe`、`codeg-mcp.exe`、`codeg-cli.exe`）由上游预编译提供，当前版本 `terminal_spawn` 尚不支持按终端注入独立 `env`（严禁把凭据拼入 `initialCommand`），且 `codeg-mcp` 委派目标当前限定为 ACP 会话、未直接绑定任意交互式 TUI。
+   - `deepseek-acp@0.11.0` 仅支持官方 API Key 或 OpenAI 兼容网关路由（暂不支持 DSH Desktop 闭源 `deepseek-account-platform` OAuth），且 `lib/config/options.js` 仅在多路由时提供模型下拉。Phase 2 将面向上述能力推动上游/托管运行时演进。

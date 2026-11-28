@@ -33,7 +33,6 @@ import {
   type SplitDirection,
 } from "@/lib/tab-group-layout"
 import {
-  loadLastActiveContext,
   saveLastActiveContext,
   clearLastActiveContext,
 } from "@/lib/last-active-context-storage"
@@ -318,6 +317,28 @@ export interface TabStoreState {
       targetGroup?: string
     }
   ) => { tabId: string; terminalId: string }
+  openSplitTerminals: (
+    folderId: number,
+    workingDir: string,
+    options: {
+      primary: {
+        agentType?: AgentType
+        title?: string
+        initialCommand?: string
+        shell?: string
+      }
+      secondary: {
+        agentType?: AgentType
+        title?: string
+        initialCommand?: string
+        shell?: string
+      }
+      targetGroup?: string
+    }
+  ) => {
+    primary: { tabId: string; terminalId: string }
+    secondary: { tabId: string; terminalId: string }
+  }
   setChatDraftWorkingDir: (tabId: string, workingDir: string) => void
   confirmDraftAgent: (tabId: string, agentType: AgentType) => void
   setDraftAgentFromFallback: (tabId: string, agentType: AgentType) => void
@@ -2472,6 +2493,25 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     return { tabId, terminalId }
   },
 
+  openSplitTerminals: (folderId, workingDir, options) => {
+    const primary = get().openTerminalTab(folderId, workingDir, {
+      ...options.primary,
+      ...(options.targetGroup ? { targetGroup: options.targetGroup } : {}),
+    })
+    const sourceGroup = groupOfTab(
+      get().groupOf,
+      get().groupLayout,
+      primary.tabId
+    )
+    const secondary = get().openTerminalTab(folderId, workingDir, {
+      ...options.secondary,
+      targetGroup: sourceGroup,
+    })
+    get().splitTab(secondary.tabId, "right", { move: true })
+    get().switchTab(primary.tabId)
+    return { primary, secondary }
+  },
+
   setChatDraftWorkingDir: (tabId, workingDir) => {
     const prev = get().rawTabs
     const next = prev.map((tab) => {
@@ -2724,7 +2764,10 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
               () =>
                 new Set(
                   get()
-                    .rawTabs.filter((tab) => tab.conversationId == null)
+                    .rawTabs.filter(
+                      (tab) =>
+                        tab.kind === "conversation" && tab.conversationId == null
+                    )
                     .map((tab) => tab.id)
                 )
             )
@@ -3065,25 +3108,9 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   recoverActiveContext: () => {
-    const hint = loadLastActiveContext()
-    if (hint?.isChat) {
-      get().openChatModeTab()
-      return
-    }
-    const folders = useAppWorkspaceStore.getState().folders
-    if (hint) {
-      const f = folders.find((x) => x.id === hint.folderId)
-      if (f) {
-        get().openNewConversationTab(f.id, f.path)
-        return
-      }
-    }
-    const first = folders[0]
-    if (first) {
-      get().openNewConversationTab(first.id, first.path)
-      return
-    }
-    get().openChatModeTab()
+    // Empty workspaces intentionally remain tabless so WorkbenchRouteConversationSync
+    // hands off cleanly to the unified Agent home launcher rather than spawning
+    // a legacy blank conversation draft.
   },
 
   consumePreviewReplaced: () => {
@@ -3311,6 +3338,7 @@ export function useTabActions() {
       openNewConversationTab: s.openNewConversationTab,
       openChatModeTab: s.openChatModeTab,
       openTerminalTab: s.openTerminalTab,
+      openSplitTerminals: s.openSplitTerminals,
       setChatDraftWorkingDir: s.setChatDraftWorkingDir,
       confirmDraftAgent: s.confirmDraftAgent,
       setDraftAgentFromFallback: s.setDraftAgentFromFallback,

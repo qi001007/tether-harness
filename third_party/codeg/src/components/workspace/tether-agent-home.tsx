@@ -10,7 +10,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react"
 import {
-  Activity,
   Blocks,
   BookOpenText,
   Bot,
@@ -19,6 +18,7 @@ import {
   ChevronDown,
   CircleSlash,
   Code2,
+  Columns2,
   Copy,
   Download,
   ExternalLink,
@@ -56,7 +56,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Switch } from "@/components/ui/switch"
@@ -78,7 +77,6 @@ import {
   acpUpdateSystemAgent,
   codexPollDeviceCode,
   codexRequestDeviceCode,
-  createModelProvider,
   listModelProviders,
 } from "@/lib/api"
 import {
@@ -88,7 +86,7 @@ import {
   type FolderDetail,
   type ModelProviderInfo,
 } from "@/lib/types"
-import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
+import { cn, copyTextToClipboard } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTranslations } from "next-intl"
 import { useShallow } from "zustand/react/shallow"
@@ -110,18 +108,6 @@ const AGENT_CLI: Record<string, string> = {
   cursor: "cursor-agent",
 }
 
-/** Herdr supports these registered agent kinds through its pane agent API. */
-const HERDR_AGENT_KIND: Partial<Record<AgentType, string>> = {
-  codex: "codex",
-  claude_code: "claude",
-  gemini: "gemini",
-  open_code: "opencode",
-  cursor: "cursor",
-  kimi_code: "kimi",
-  qwen_code: "qwen",
-  qoder: "qodercli",
-}
-
 const SIDEBAR_WIDTH_KEY = "tether:agent-home:sidebar-width"
 const SIDEBAR_DEFAULT_WIDTH = 240
 const SIDEBAR_MIN_WIDTH = 200
@@ -133,6 +119,8 @@ type CodexLoginStatus = "idle" | "requesting" | "polling" | "success" | "error"
 
 type MagpieHostInfo = {
   installed?: boolean
+  reachable?: boolean
+  verified?: boolean
   running?: boolean
   url?: string
   openai_base_url?: string
@@ -151,12 +139,6 @@ declare global {
 
 export function agentCliCommand(agentType: AgentType): string | undefined {
   return AGENT_CLI[agentType]
-}
-
-function readHostHerdrAvailable(): boolean | null {
-  if (typeof window === "undefined") return null
-  const val = window.__tetherHostCapabilities?.herdrAvailable
-  return typeof val === "boolean" ? val : null
 }
 
 function readHostMagpieInfo(): MagpieHostInfo | null {
@@ -187,7 +169,8 @@ export function TetherAgentPage() {
   const allFolders = useAppWorkspaceStore(
     useShallow((state) => state.allFolders)
   )
-  const { openNewConversationTab, openTerminalTab } = useTabActions()
+  const { openNewConversationTab, openTerminalTab, openSplitTerminals } =
+    useTabActions()
   const {
     openConversations,
     requestedAgentType,
@@ -260,22 +243,25 @@ export function TetherAgentPage() {
     [openConversations, openTerminalTab, requestedTargetGroup, selectedProject]
   )
 
-  const handleOpenHerdr = useCallback(
+  const handleOpenSplitTerminals = useCallback(
     (agent: AcpAgentInfo) => {
-      if (!selectedProject || !HERDR_AGENT_KIND[agent.agent_type]) return
-      if (readHostHerdrAvailable() === false) {
-        toast.error("此节点没有安装 Herdr")
-        return
-      }
-      const action = new URLSearchParams({
-        tether_action: "open_herdr",
-        request_id: randomUUID(),
-        agent_type: agent.agent_type,
-        cwd: selectedProject.path,
+      if (!selectedProject) return
+      const command = agentCliCommand(agent.agent_type)
+      openSplitTerminals(selectedProject.id, selectedProject.path, {
+        primary: {
+          agentType: agent.agent_type,
+          title: command ? `${agent.name} 终端` : `终端 · ${selectedProject.name}`,
+          ...(command ? { initialCommand: command } : {}),
+        },
+        secondary: {
+          agentType: agent.agent_type,
+          title: `终端 · ${selectedProject.name}`,
+        },
+        ...(requestedTargetGroup ? { targetGroup: requestedTargetGroup } : {}),
       })
-      window.location.hash = action.toString()
+      openConversations()
     },
-    [selectedProject]
+    [openConversations, openSplitTerminals, requestedTargetGroup, selectedProject]
   )
 
   return (
@@ -287,7 +273,7 @@ export function TetherAgentPage() {
       selectedProject={selectedProject}
       onOpenStructured={handleOpenStructured}
       onOpenTerminalTab={handleOpenTerminalTab}
-      onOpenHerdr={handleOpenHerdr}
+      onOpenSplitTerminals={handleOpenSplitTerminals}
     />
   )
 }
@@ -378,16 +364,19 @@ function describeConnectionSource(
   agent: AcpAgentInfo,
   providers: ModelProviderInfo[]
 ): { label: string; configured: boolean } {
+  const agentProviders = providers.filter(
+    (p) => p.agent_type === agent.agent_type
+  )
   const deepseekKey = agent.env?.DEEPSEEK_API_KEY?.trim()
   if (agent.agent_type === "deepseek") {
     if (deepseekKey) {
       return { label: "DeepSeek API", configured: true }
     }
+    if (agentProviders.length > 0) {
+      return { label: `API · ${agentProviders.length} 供应商`, configured: true }
+    }
     return { label: "需配置 API Key", configured: false }
   }
-  const agentProviders = providers.filter(
-    (p) => p.agent_type === agent.agent_type
-  )
   const hasKeyEnv = Object.keys(agent.env || {}).some(
     (k) => /KEY|TOKEN|BASE_URL|MODEL/i.test(k) && Boolean(agent.env?.[k]?.trim())
   )
@@ -424,7 +413,7 @@ export function TetherAgentHome({
   selectedProject,
   onOpenStructured,
   onOpenTerminalTab,
-  onOpenHerdr,
+  onOpenSplitTerminals,
 }: {
   initialAgentType?: AgentType
   requestedAgentType?: AgentType
@@ -436,7 +425,7 @@ export function TetherAgentHome({
     agent: AcpAgentInfo | null,
     options?: { blank?: boolean }
   ) => void
-  onOpenHerdr: (agent: AcpAgentInfo) => void
+  onOpenSplitTerminals: (agent: AcpAgentInfo) => void
 }) {
   const { agents, refresh } = useAcpAgents()
   const list = useMemo(() => agents.filter((agent) => agent.enabled), [agents])
@@ -448,13 +437,9 @@ export function TetherAgentHome({
   const [providers, setProviders] = useState<ModelProviderInfo[]>([])
   const [panelTab, setPanelTab] = useState<AgentPanelTab>("launch")
   const [extSubTab, setExtSubTab] = useState<ExtensionSubTab>("mcp")
-  const [herdrAvailable, setHerdrAvailable] = useState<boolean | null>(
-    readHostHerdrAvailable
-  )
   const [magpieInfo, setMagpieInfo] = useState<MagpieHostInfo | null>(
     readHostMagpieInfo
   )
-  const [connectingMagpie, setConnectingMagpie] = useState(false)
   const [sidebarWidth, setSidebarWidth] = useState<number>(
     readPersistedSidebarWidth
   )
@@ -503,13 +488,6 @@ export function TetherAgentHome({
     const onMessage = (event: MessageEvent) => {
       const data = event?.data
       if (data && data.type === "tether:host-capabilities") {
-        if (typeof data.herdrAvailable === "boolean") {
-          window.__tetherHostCapabilities = {
-            ...window.__tetherHostCapabilities,
-            herdrAvailable: data.herdrAvailable,
-          }
-          setHerdrAvailable(data.herdrAvailable)
-        }
         if (data.magpie && typeof data.magpie === "object") {
           window.__tetherHostCapabilities = {
             ...window.__tetherHostCapabilities,
@@ -533,11 +511,6 @@ export function TetherAgentHome({
   const upgradeOpenCode = needsOpenCodeUpgrade(selected)
   const structuredReady = ready && !upgradeOpenCode
   const version = selected?.installed_version || selected?.registry_version || ""
-  const herdrSupported = Boolean(
-    selected && HERDR_AGENT_KIND[selected.agent_type]
-  )
-  const herdrDisabled =
-    !selectedProject || !ready || !herdrSupported || herdrAvailable === false
 
   const [envRows, setEnvRows] = useState<EnvRow[]>([])
   const [configText, setConfigText] = useState("")
@@ -834,85 +807,12 @@ export function TetherAgentHome({
     }
   }, [codexDeviceCode, codexLoginStatus, refresh])
 
-  const magpieRegistered = useMemo(() => {
-    if (!selected) return false
-    if (selected.agent_type === "deepseek") {
-      return /127\.0\.0\.1:3425|localhost:3425/i.test(
-        selected.env?.DEEPSEEK_BASE_URL || ""
-      )
-    }
-    return providers.some(
-      (p) =>
-        p.agent_type === selected.agent_type &&
-        /127\.0\.0\.1:3425|localhost:3425|magpie/i.test(p.api_url || p.name)
-    )
-  }, [providers, selected])
-
-  const showMagpieChip = Boolean(
-    selected &&
-      magpieInfo?.running &&
-      (selected.agent_type === "codex" ||
-        selected.agent_type === "gemini" ||
-        selected.agent_type === "deepseek" ||
-        selected.agent_type === "open_code")
+  const magpieVerified = Boolean(
+    magpieInfo &&
+      (typeof magpieInfo.verified === "boolean"
+        ? magpieInfo.verified
+        : magpieInfo.running)
   )
-
-  const handleConnectMagpie = useCallback(async () => {
-    if (!selected || !magpieInfo || connectingMagpie) return
-    const openAiBase = magpieInfo.openai_base_url || "http://127.0.0.1:3425/v1"
-    if (selected.agent_type === "codex" || selected.agent_type === "gemini") {
-      if (magpieRegistered) {
-        setPanelTab("auth")
-        return
-      }
-      setConnectingMagpie(true)
-      try {
-        await createModelProvider({
-          name: "Magpie (Local)",
-          apiUrl: openAiBase,
-          apiKey: "magpie-local",
-          agentType: selected.agent_type,
-          model: null,
-        })
-        loadProviders()
-        toast.success("已接入 Magpie 本地网关")
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : String(error))
-      } finally {
-        setConnectingMagpie(false)
-      }
-      return
-    }
-    if (selected.agent_type === "deepseek") {
-      if (magpieRegistered) {
-        setPanelTab("auth")
-        return
-      }
-      setConnectingMagpie(true)
-      try {
-        await acpUpdateAgentPreferences("deepseek", {
-          enabled: selected.enabled,
-          env: { ...(selected.env || {}), DEEPSEEK_BASE_URL: openAiBase },
-          config_json: selected.config_json ?? null,
-        })
-        await refresh()
-        toast.success("已为 DSH 写入 Magpie 本地地址")
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : String(error))
-      } finally {
-        setConnectingMagpie(false)
-      }
-      return
-    }
-    setPanelTab("auth")
-  }, [
-    connectingMagpie,
-    loadProviders,
-    magpieInfo,
-    magpieRegistered,
-    refresh,
-    selected,
-  ])
 
   const connSource = selected
     ? describeConnectionSource(selected, providers)
@@ -1103,24 +1003,6 @@ export function TetherAgentHome({
                         {cli}
                       </span>
                     ) : null}
-                    {showMagpieChip && (
-                      <button
-                        type="button"
-                        disabled={connectingMagpie}
-                        onClick={() => void handleConnectMagpie()}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] transition-colors",
-                          magpieRegistered
-                            ? "bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-400"
-                            : "bg-muted hover:bg-muted/80 hover:text-foreground"
-                        )}
-                      >
-                        <Server aria-hidden className="size-3 opacity-75" />
-                        <span>
-                          {magpieRegistered ? "Magpie 已接入" : "接入 Magpie"}
-                        </span>
-                      </button>
-                    )}
                   </div>
                 </div>
 
@@ -1205,7 +1087,7 @@ export function TetherAgentHome({
                         结构化
                       </Button>
 
-                      {/* Agent Terminal Tab + Blank Terminal / Herdr dropdown */}
+                      {/* Agent Terminal Tab + Blank Terminal dropdown */}
                       <div className="inline-flex items-center">
                         <Button
                           type="button"
@@ -1253,22 +1135,21 @@ export function TetherAgentHome({
                               <Terminal className="size-4" />
                               空白终端
                             </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              disabled={herdrDisabled}
-                              onSelect={() => onOpenHerdr(selected)}
-                            >
-                              <Activity className="size-4" />
-                              <span>Herdr 多窗格</span>
-                              {herdrAvailable === false ? (
-                                <span className="ml-auto text-[10px] text-muted-foreground">
-                                  未安装
-                                </span>
-                              ) : null}
-                            </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
+
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={!selectedProject}
+                        onClick={() => onOpenSplitTerminals(selected)}
+                        className="rounded-[6px] bg-background hover:bg-background/85"
+                      >
+                        <Columns2 aria-hidden className="size-4" />
+                        分屏终端
+                      </Button>
 
                       {selectedProject ? (
                         <span
@@ -1510,28 +1391,23 @@ export function TetherAgentHome({
                     </div>
                   )}
 
-                  {showMagpieChip && (
-                    <div className="flex items-center justify-between gap-3 rounded-[10px] bg-muted/55 px-4 py-3 text-xs">
+                  {magpieVerified && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-muted/55 px-4 py-3 text-xs">
                       <div className="flex items-center gap-2">
-                        <Server aria-hidden className="size-3.5 text-muted-foreground" />
+                        <Server aria-hidden className="size-3.5 text-emerald-600 dark:text-emerald-400" />
                         <span className="font-medium text-foreground">
-                          Magpie 本地网关
+                          Magpie 本地网关已验证
                         </span>
                         <span className="font-mono text-[11px] text-muted-foreground">
                           {magpieInfo?.openai_base_url ||
                             "http://127.0.0.1:3425/v1"}
                         </span>
                       </div>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant={magpieRegistered ? "secondary" : "default"}
-                        disabled={connectingMagpie}
-                        onClick={() => void handleConnectMagpie()}
-                        className="rounded-[6px]"
-                      >
-                        {magpieRegistered ? "已接入" : "一键接入"}
-                      </Button>
+                      {magpieInfo?.models?.length ? (
+                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {magpieInfo.models.length} 个模型可达
+                        </span>
+                      ) : null}
                     </div>
                   )}
 
