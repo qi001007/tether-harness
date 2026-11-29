@@ -198,7 +198,7 @@ jobs:
           retention-days: 7
 
       - name: Create or refresh a draft release and upload artifacts
-        if: github.ref_type != 'branch' || !startsWith(github.ref_name, 'release-candidate/')
+        if: ${{ !contains(github.ref_name, '-preview.') }}
         uses: actions/github-script@v9
         with:
           script: |
