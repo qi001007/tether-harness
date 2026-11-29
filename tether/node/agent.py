@@ -35,7 +35,7 @@ from . import console as local_console
 from .dsh_adapter import DshRun
 from .project_sync import start as start_project_sync
 from .fs_service import FsError, FsService
-from .direct_api import DirectApi
+from .direct_api import LAN_PRIVATE, LOOPBACK, MESH, DirectApi
 from .terminal import TerminalService
 from .apps import AppCatalog
 from .acp import AcpService
@@ -330,7 +330,15 @@ class Node:
                             workspaces_root=self.workspaces_root,
                             dsh_home=self.native_dsh_home)
         start_project_sync(self.fs.agents_runtime)
-        self.direct = DirectApi(self.fs.dispatch, stream=self.fs)
+        self.direct = DirectApi(
+            self.fs.dispatch,
+            stream=self.fs,
+            device_id=self.device,
+            allowed=MESH + LOOPBACK + LAN_PRIVATE,
+            bind_lan=True,
+            enable_binary=True,
+            enable_disco=True,
+        )
         self._direct_started = False
         self.fs.direct = self.direct
         self.terminal = TerminalService(self.workspace)

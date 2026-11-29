@@ -29,6 +29,8 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .binary_transfer import PUBLISH_LOCKS, BinaryTransferClient, BinaryTransferError
+from .lan_direct import probe_candidates
 from .route_selection import rank_routes
 from .sftp_relay_client import local_sftp_relay
 from .sftp_service_port import SHARED_PORT_VERSION, SFTP_SERVICE_PORT
@@ -321,13 +323,25 @@ class RcloneJobs:
                 attempts INTEGER NOT NULL DEFAULT 1,
                 write_started INTEGER NOT NULL DEFAULT 0,
                 cleanup_done INTEGER NOT NULL DEFAULT 0,
+                engine TEXT DEFAULT 'rclone',
+                path_kind TEXT,
+                peer_rtt_ms REAL,
+                goodput_bps INTEGER,
+                fallback_reason TEXT,
+                sampled_at REAL,
                 error TEXT, updated_at REAL NOT NULL
             )""")
             columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
             for name, sql_type in (("rc_job_id", "INTEGER"), ("rc_execute_id", "TEXT"),
                                    ("attempts", "INTEGER NOT NULL DEFAULT 1"),
                                    ("write_started", "INTEGER NOT NULL DEFAULT 0"),
-                                   ("cleanup_done", "INTEGER NOT NULL DEFAULT 0")):
+                                   ("cleanup_done", "INTEGER NOT NULL DEFAULT 0"),
+                                   ("engine", "TEXT DEFAULT 'rclone'"),
+                                   ("path_kind", "TEXT"),
+                                   ("peer_rtt_ms", "REAL"),
+                                   ("goodput_bps", "INTEGER"),
+                                   ("fallback_reason", "TEXT"),
+                                   ("sampled_at", "REAL")):
                 if name not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {sql_type}")
 
@@ -336,15 +350,22 @@ class RcloneJobs:
         state = row["state"]
         write_started = bool(row["write_started"])
         cleanup_done = bool(row["cleanup_done"])
-        return {"protocol": 1, "target_id": self.target_id,
-                "operation_id": row["operation_id"], "state": state,
-                "bytes_done": row["bytes_done"], "bytes_total": row["bytes_total"],
-                "files_done": row["files_done"], "files_total": row["files_total"],
-                "rate_bytes_per_second": row["rate"], "error": error,
-                "write_started": write_started,
-                "fallback_safe": bool(state in ("failed", "cancelled")
-                                      and not write_started and cleanup_done),
-                "updated_at": row["updated_at"]}
+        keys = row.keys()
+        snapshot: dict[str, Any] = {
+            "protocol": 1, "target_id": self.target_id,
+            "operation_id": row["operation_id"], "state": state,
+            "bytes_done": row["bytes_done"], "bytes_total": row["bytes_total"],
+            "files_done": row["files_done"], "files_total": row["files_total"],
+            "rate_bytes_per_second": row["rate"], "error": error,
+            "write_started": write_started,
+            "fallback_safe": bool(state in ("failed", "cancelled")
+                                  and not write_started and cleanup_done),
+            "updated_at": row["updated_at"],
+        }
+        for col in ("engine", "path_kind", "peer_rtt_ms", "goodput_bps", "fallback_reason", "sampled_at"):
+            if col in keys and row[col] is not None:
+                snapshot[col] = row[col]
+        return snapshot
 
     def _get(self, operation_id: str) -> dict[str, Any] | None:
         with self._connect() as db:
@@ -414,7 +435,8 @@ class RcloneJobs:
             raise TransferJobError("authorization_changed", "destination preparation was made under a different authorization revision")
         if prepared.get("network_id") != authority.get("network_id"):
             raise TransferJobError("network_changed", "destination preparation was made for another common network")
-        if not self._binary or not Path(self._binary).is_file():
+        direct_offer = grant.get("direct_transfer") if isinstance(grant.get("direct_transfer"), dict) else None
+        if not direct_offer and (not self._binary or not Path(self._binary).is_file()):
             raise TransferJobError("rclone_missing", "rclone is not installed on this Node", retryable=True)
 
         prepared: list[tuple[str, Path, str, str]] = []
@@ -487,7 +509,9 @@ class RcloneJobs:
         timestamp = time.time()
         if previous:
             self._update(operation_id, state="queued", bytes_done=0, bytes_total=0, files_done=0,
-                         files_total=0, rate=0, rc_job_id=None, rc_execute_id=None, error=None, updated_at=timestamp)
+                         files_total=0, rate=0, rc_job_id=None, rc_execute_id=None, error=None,
+                         engine="rclone", path_kind=None, peer_rtt_ms=None, goodput_bps=None,
+                         fallback_reason=None, sampled_at=None, updated_at=timestamp)
             with self._connect() as db:
                 db.execute("UPDATE jobs SET attempts=attempts+1 WHERE operation_id=?", (operation_id,))
         else:
@@ -495,7 +519,7 @@ class RcloneJobs:
                 db.execute("INSERT INTO jobs(operation_id,payload_hash,payload,state,bytes_total,files_total,updated_at) VALUES(?,?,?,?,?,?,?)",
                            (operation_id, payload_hash, payload_json, "queued", bytes_total, 0, timestamp))
         context = copy_context()
-        thread = threading.Thread(target=context.run, args=(self._run, operation_id, prepared, mode, bytes_total, source_root, dest_root, endpoint, self._key_paths(operation_id)[0], payload.get("conflict_policy", "fail"), trusted_file_fingerprints, single_file_stat, sftp_relays), daemon=True,
+        thread = threading.Thread(target=context.run, args=(self._run, operation_id, prepared, mode, bytes_total, source_root, dest_root, endpoint, self._key_paths(operation_id)[0], payload.get("conflict_policy", "fail"), trusted_file_fingerprints, single_file_stat, sftp_relays, direct_offer), daemon=True,
                                   name="rclone-job-" + operation_id[:24])
         thread.start()
         return self._get(operation_id) or {}
@@ -611,11 +635,166 @@ class RcloneJobs:
         with self._connect() as db:
             db.execute(f"UPDATE jobs SET {columns} WHERE operation_id=?", (*values.values(), operation_id))
 
+    @staticmethod
+    def _join_remote_path(source_root: str, relative: str) -> str:
+        rel_parts = relative.split("/")
+        if "\\" in source_root or (len(source_root) >= 2 and source_root[1] == ":"):
+            return str(PureWindowsPath(source_root, *rel_parts))
+        return posixpath.join(source_root.rstrip("/") or "/", *rel_parts)
+
+    def _try_binary_direct(
+        self,
+        operation_id: str,
+        items: list[tuple[str, Path, str, str]],
+        source_root: str,
+        dest_root: Path,
+        conflict_policy: str,
+        trusted_file_fingerprints: dict[str, str] | None,
+        direct_offer: dict[str, Any] | None,
+    ) -> tuple[int, int, int] | None:
+        if not isinstance(direct_offer, dict):
+            return None
+        if not items or any(kind != "file" for _, _, kind, _ in items):
+            self._update(operation_id, fallback_reason="unsupported_directory_direct", sampled_at=time.time())
+            return None
+        candidates = direct_offer.get("candidates")
+        token = str(direct_offer.get("token") or "")
+        source_device_id = str(direct_offer.get("source_device_id") or "")
+        if not isinstance(candidates, list) or not candidates or not token or not source_device_id:
+            self._update(operation_id, fallback_reason="missing_direct_offer", sampled_at=time.time())
+            return None
+
+        probe = probe_candidates(
+            candidates,
+            sender_device_id=self.target_id,
+            target_device_id=source_device_id,
+            auth_key=token,
+            rounds=int(direct_offer.get("probe_rounds") or 3),
+            timeout=float(direct_offer.get("probe_timeout") or 0.35),
+        )
+        if probe.best is None or not probe.best.reachable:
+            self._update(
+                operation_id,
+                fallback_reason=probe.fallback_reason or "lan_unreachable",
+                sampled_at=time.time(),
+            )
+            return None
+
+        best = probe.best
+        binary_port = int(best.advertised_tcp_port or best.candidate.tcp_port or 0)
+        if binary_port <= 0:
+            self._update(operation_id, fallback_reason="missing_binary_port", sampled_at=time.time())
+            return None
+
+        client = BinaryTransferClient(
+            best.candidate.host,
+            binary_port,
+            device_id=self.target_id,
+            target_device_id=source_device_id,
+            token=token,
+            operation_id=operation_id,
+            grant_token=str(direct_offer.get("grant_token") or ""),
+            timeout=float(direct_offer.get("transfer_timeout") or 30.0),
+        )
+        try:
+            try:
+                client.connect()
+                rtt_ms = client.ping_rtt_ms()
+            except (BinaryTransferError, OSError) as exc:
+                self._update(
+                    operation_id,
+                    fallback_reason=f"direct_connect_failed:{getattr(exc, 'code', type(exc).__name__)}",
+                    sampled_at=time.time(),
+                )
+                return None
+
+            with self._lock:
+                if self._get(operation_id)["state"] == "cancelling":
+                    raise TransferJobError("cancelled", "transfer was cancelled")
+                self._update(
+                    operation_id,
+                    state="running",
+                    write_started=1,
+                    engine="tether-xfer/2",
+                    path_kind=best.path_kind,
+                    peer_rtt_ms=round(rtt_ms, 3),
+                    files_total=len(items),
+                    sampled_at=time.time(),
+                )
+
+            stage_root = dest_root / ".tether-incoming" / operation_id
+            self._write_guard(stage_root, "write")
+            stage_root.mkdir(parents=True, exist_ok=True)
+            started_at = time.monotonic()
+            bytes_done = 0
+            files_done = 0
+            staged: list[tuple[str, Path, Path, str]] = []
+            for relative, dst, _kind, expected_version in items:
+                if self._get(operation_id)["state"] == "cancelling":
+                    raise TransferJobError("cancelled", "transfer was cancelled")
+                stage_file = self._resolve(str(stage_root / Path(*relative.split("/"))))
+                if not _inside(stage_file, stage_root):
+                    raise TransferJobError("bad_path", "staging path escapes the destination")
+                self._write_guard(stage_file, "write")
+                remote_path = self._join_remote_path(source_root, relative)
+                expected_sha = trusted_file_fingerprints.get(relative) if trusted_file_fingerprints else None
+                try:
+                    meta = client.get_file(
+                        remote_path,
+                        stage_file,
+                        expected_sha256=expected_sha,
+                        cancel_check=lambda: self._get(operation_id)["state"] == "cancelling",
+                    )
+                except BinaryTransferError as exc:
+                    if exc.code == "cancelled":
+                        raise TransferJobError("cancelled", "transfer was cancelled") from exc
+                    if exc.code == "sha256_mismatch":
+                        raise TransferJobError("verification_failed", str(exc), True) from exc
+                    raise TransferJobError("transfer_failed", str(exc), True) from exc
+                bytes_done += int(meta.get("bytes") or 0)
+                files_done += 1
+                elapsed = max(0.0001, time.monotonic() - started_at)
+                bps = int(bytes_done / elapsed)
+                self._update(
+                    operation_id,
+                    bytes_done=bytes_done,
+                    bytes_total=max(bytes_done, int(self._get(operation_id)["bytes_total"])),
+                    files_done=files_done,
+                    rate=bps,
+                    goodput_bps=bps,
+                    sampled_at=time.time(),
+                )
+                staged.append((relative, stage_file, dst, expected_version))
+
+            self._update(operation_id, state="verifying")
+            for relative, stage_file, dst, expected_version in staged:
+                if self._get(operation_id)["state"] == "cancelling":
+                    raise TransferJobError("cancelled", "transfer was cancelled")
+                if trusted_file_fingerprints and relative in trusted_file_fingerprints:
+                    if _destination_version(stage_file) != trusted_file_fingerprints[relative]:
+                        raise TransferJobError("verification_failed", "staged file does not match authorized fingerprint", True)
+                with PUBLISH_LOCKS.lock(dst):
+                    if dst.exists():
+                        self._write_guard(dst, "write")
+                        if conflict_policy != "overwrite" or not expected_version or _destination_version(dst) != expected_version:
+                            raise TransferJobError("conflict", "destination changed before transfer publication", True)
+                    else:
+                        self._write_guard(dst, "write")
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(stage_file, dst)
+
+            total_elapsed = max(0.0001, time.monotonic() - started_at)
+            final_bps = int(bytes_done / total_elapsed)
+            return bytes_done, files_done, final_bps
+        finally:
+            client.close()
+
     def _run(self, operation_id: str, items: list[tuple[str, Path, str, str]], mode: str, bytes_total: int,
              source_root: str, dest_root: Path, endpoint: dict[str, Any], key_file: Path,
              conflict_policy: str, trusted_file_fingerprints: dict[str, str] | None = None,
              single_file_stat: tuple[int, int] | None = None,
-             sftp_relays: list[SftpRelay] | None = None) -> None:
+             sftp_relays: list[SftpRelay] | None = None,
+             direct_offer: dict[str, Any] | None = None) -> None:
         with self._lock:
             current = self._get(operation_id)
             if current and current["state"] == "cancelling":
@@ -628,6 +807,23 @@ class RcloneJobs:
         terminal_state: str | None = None
         terminal_updates: dict[str, Any] = {}
         try:
+            direct_result = self._try_binary_direct(
+                operation_id, items, source_root, dest_root, conflict_policy, trusted_file_fingerprints, direct_offer
+            )
+            if direct_result is not None:
+                direct_bytes, direct_files, direct_bps = direct_result
+                terminal_state = "completed"
+                terminal_updates = {
+                    "bytes_done": direct_bytes,
+                    "bytes_total": direct_bytes,
+                    "files_done": direct_files,
+                    "rate": 0,
+                    "goodput_bps": direct_bps,
+                    "sampled_at": time.time(),
+                }
+                return
+            if not self._binary or not Path(self._binary).is_file():
+                raise TransferJobError("rclone_missing", "rclone is not installed on this Node", retryable=True)
             config_path = self._write_rclone_config(operation_id, endpoint, key_file)
             file_items = [item for item in items if item[2] == "file"]
             batch_files = file_items

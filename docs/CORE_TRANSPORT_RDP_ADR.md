@@ -47,3 +47,21 @@
 
 - **文件传输接口**：一号线继续调用 `transfer_job_start` / `transfer_job_status(operation_id)`；Track 2 仅增量回传 `engine`、`path_kind`（`lan_direct` / `wan_p2p` / `binary_relay` / `hub_legacy`）、`peer_rtt_ms`、`goodput_bps`、`fallback_reason`、`sampled_at` 可选观测字段。
 - **远程桌面接口**：一号线保留 `tether:workbench-open(targetId, 'desktop')` / `workbench-view` / `workbench-close`，仅通过能力协商升级 `desktop.stream.v1`（返回独立流媒体宿主页面 `surfaceKind` 与权限状态事件），UI 不碰底层 UDP/编码细节。
+
+---
+
+## 五、Rust Sidecar 演进路线（`rust-anything` 索引、底层传输与编辑器边界）
+
+> 本节汇总 **Codex（`gpt-6.2-astra`）** 与 **`claude-architect`（Claude Opus 5.5）** 面向本机无 `rustc`/`cargo` 约束下的联合架构评估。
+
+1. **核心定调：「前端视图留给 Web/Electron 守住统一审美，I/O 密集与实时数据面下沉单一 Rust Sidecar（`tether-core`）」**：
+   - 将目录扫描/监听、P2P/QUIC 传输与边传边验、硬件远控管线收敛进静态 Rust 二进制，避免本机装数 GB MSVC+Rust 工具链。
+2. **资源管理器加速（借鉴 `rust-anything`）**：
+   - **默认免提权主通道**：在文件所在节点以普通用户启动 Rust Sidecar，先用 `notify`（`ReadDirectoryChangesW` / `inotify` / `FSEvents`）订阅目录、再用 `ignore`（`ripgrep` 同核并行遍历）+ `grep-searcher` 建初始快照；事件合并后仅增量刷新受影响目录，**彻底取消 4s/15s 定时轮询**（事件溢出时局部补扫，网络盘保留低频轮询）。
+   - **Windows NTFS MFT/USN 可选增强**：裸读 NTFS MFT 卷句柄需管理员权限，仅在节点已具备 Admin/服务权限时自动启用整卷秒级索引与离线变更追赶，普通权限绝不弹 UAC。
+3. **底层互联与零拷贝传输 + 零膨胀分发**：
+   - 使用 `socket2`（UDP LAN Disco 发现与打洞）+ `quinn`（QUIC 多路流与 RFC 9221 Datagram）+ `blake3`（对发送缓冲流式计算摘要，以实测吞吐与内存拷贝次数验收）。
+   - **CI 交叉编译与 Updater v2 分发**：本机保持零 `rustc`/`cargo` 膨胀，通过 GitHub Actions 矩阵编译/裁剪/签名 ~10 MB 产物，接入 `tether/updater_core/manifest.py` 平台键（`win32-x64`、`linux-x64` musl、`linux-arm64` musl 树莓派、`darwin-arm64`），验签与 SHA-256 校验后切换、失败自动回滚。
+4. **编辑器复用边界（禁嵌纯 Rust GUI，走「Monaco/CodeMirror 6 视图 + Rust 后台核」）**：
+   - `Zed (gpui)` / `Lapce (floem)` 为自绘原生 GPU 窗口，强嵌 Electron 会引入窗口合成撕裂、输入法（IME）错位及圆角/色阶割裂；`Helix` 属终端 TUI，可在现有终端标签直接运行 `hx`。
+   - **最优架构**：UI 层保留 `Monaco / CodeMirror 6` 对齐 `owner-ui-design` 视觉规范；后台由 `tether-core` Sidecar 提供 `mmap` 大文件按需切片、Rope 编辑差量、`ripgrep` 全文秒搜与 `tree-sitter` 增量语法解析。
