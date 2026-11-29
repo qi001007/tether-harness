@@ -70,6 +70,54 @@ class TestExtensionsInventory(unittest.TestCase):
             self.assertEqual(by_id["claude_code"]["mcp_servers"], [{"name": "playwright", "transport": "stdio"}])
             self.assertEqual(by_id["qoder"]["mcp_servers"], [])
 
+    def test_scans_gemini_settings_plugins_and_qoder_cn_configs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".gemini").mkdir(parents=True)
+            (home / ".gemini" / "settings.json").write_text(
+                json.dumps({
+                    "mcpServers": {
+                        "github": {"httpUrl": "https://api.example.test/mcp", "headers": {"Authorization": "Bearer secret-ag"}}
+                    }
+                }),
+                encoding="utf-8",
+            )
+            (home / ".gemini" / "config" / "plugins" / "owner-preferences").mkdir(parents=True)
+            (home / ".gemini" / "config" / "plugins" / "owner-preferences" / "mcp_config.json").write_text(
+                json.dumps({"mcpServers": {"codex-github": {"type": "http", "url": "https://example.test"}}}),
+                encoding="utf-8",
+            )
+            (home / ".qoder-cn" / "skills" / "qoder-only-skill").mkdir(parents=True)
+            (home / ".qoder-cn" / "skills" / "qoder-only-skill" / "SKILL.md").write_text("# q\n", encoding="utf-8")
+            (home / ".qoder-cn" / "settings.json").write_text(
+                json.dumps({
+                    "mcpServers": {
+                        "Context7": {"type": "http", "url": "https://ctx.example.test"},
+                        "GitHub": {"type": "http", "headers": {"X-Token": "tok-qoder-secret"}},
+                    }
+                }),
+                encoding="utf-8",
+            )
+            (home / ".codex" / "skills" / ".system" / "openai-docs").mkdir(parents=True)
+            (home / ".codex" / "skills" / ".system" / "openai-docs" / "SKILL.md").write_text("# sys\n", encoding="utf-8")
+
+            overview = extensions_overview(home=home)
+            serialized = json.dumps(overview, ensure_ascii=False)
+            self.assertNotIn("secret-ag", serialized)
+            self.assertNotIn("tok-qoder-secret", serialized)
+
+            by_id = {src["id"]: src for src in overview["sources"]}
+            self.assertEqual(
+                by_id["antigravity"]["mcp_servers"],
+                [{"name": "codex-github", "transport": "http"}, {"name": "github", "transport": "http"}],
+            )
+            self.assertEqual(
+                by_id["qoder"]["mcp_servers"],
+                [{"name": "Context7", "transport": "http"}, {"name": "GitHub", "transport": "http"}],
+            )
+            self.assertIn("qoder-only-skill", by_id["qoder"]["skills"])
+            self.assertIn("openai-docs", by_id["codex"]["skills"])
+
     def test_missing_configs_return_empty_gracefully(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             overview = extensions_overview(home=Path(tmp))

@@ -4209,3 +4209,76 @@ div.monaco-diff-editor.side-by-side .editor.modified {
     opacity: 0;
   }
 }
+
+/* Global Tether-aligned ultra-thin auto-hiding scrollbars (light/dark adaptive) */
+:root {
+  --tether-scrollbar-thumb: rgba(15, 23, 42, 0.22);
+  --tether-scrollbar-thumb-hover: rgba(15, 23, 42, 0.38);
+}
+
+.dark,
+[data-theme="dark"] {
+  --tether-scrollbar-thumb: rgba(226, 232, 240, 0.24);
+  --tether-scrollbar-thumb-hover: rgba(226, 232, 240, 0.42);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+*:hover,
+*:focus-within {
+  scrollbar-color: var(--tether-scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+  transition: background-color 150ms var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+*:hover::-webkit-scrollbar-thumb,
+*:focus-within::-webkit-scrollbar-thumb {
+  background: var(--tether-scrollbar-thumb);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--tether-scrollbar-thumb-hover);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Shared smooth translate3d sliding highlight capsule */
+.tether-sliding-indicator {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  border-radius: 10px;
+  background-color: var(--sidebar-accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  transition:
+    transform 200ms var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    width 200ms var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    height 200ms var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity 150ms var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tether-sliding-indicator {
+    transition: none;
+  }
+}

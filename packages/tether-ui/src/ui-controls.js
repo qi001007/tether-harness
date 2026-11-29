@@ -10,6 +10,86 @@ export function pointInSafeTriangle(point, apex, corner1, corner2) {
   return !(hasNeg && hasPos)
 }
 
+export function updateSlidingHighlight(
+  container,
+  itemSelector = '[data-nav-item]',
+  activeSelector = '[aria-current="page"], [aria-selected="true"], [data-active="true"]'
+) {
+  if (!container || typeof container.getBoundingClientRect !== 'function') return null
+  const ownerDoc = container.ownerDocument || (typeof document !== 'undefined' ? document : null)
+  let indicator = null
+  if (container.children) {
+    for (const child of Array.from(container.children)) {
+      if (child && child.classList && child.classList.contains('tether-sliding-indicator')) {
+        indicator = child
+        break
+      }
+    }
+  }
+  if (!indicator && typeof container.querySelector === 'function') {
+    indicator = container.querySelector('.tether-sliding-indicator')
+  }
+  if (!indicator && ownerDoc && typeof ownerDoc.createElement === 'function') {
+    indicator = ownerDoc.createElement('div')
+    indicator.className = 'tether-sliding-indicator'
+    indicator.setAttribute('aria-hidden', 'true')
+    if (typeof container.prepend === 'function') container.prepend(indicator)
+    else if (typeof container.insertBefore === 'function') container.insertBefore(indicator, container.firstChild || null)
+  }
+  if (!indicator) return null
+
+  let activeEl = null
+  if (activeSelector && typeof activeSelector === 'object' && typeof activeSelector.getBoundingClientRect === 'function') {
+    activeEl = activeSelector
+  } else if (typeof container.querySelector === 'function') {
+    if (activeSelector) activeEl = container.querySelector(activeSelector)
+    if (!activeEl && itemSelector) {
+      const items = container.querySelectorAll(itemSelector)
+      for (const el of Array.from(items)) {
+        if (el.getAttribute('aria-current') === 'page' || el.getAttribute('aria-selected') === 'true' || el.getAttribute('data-active') === 'true') {
+          activeEl = el
+          break
+        }
+      }
+    }
+  }
+
+  if (!activeEl || typeof activeEl.getBoundingClientRect !== 'function') {
+    indicator.style.opacity = '0'
+    return null
+  }
+
+  const cRect = container.getBoundingClientRect()
+  const aRect = activeEl.getBoundingClientRect()
+  const x = Math.round((aRect.left - cRect.left + (container.scrollLeft || 0) - (container.clientLeft || 0)) * 10) / 10
+  const y = Math.round((aRect.top - cRect.top + (container.scrollTop || 0) - (container.clientTop || 0)) * 10) / 10
+  const width = Math.round(aRect.width * 10) / 10
+  const height = Math.round(aRect.height * 10) / 10
+  if (width <= 0 || height <= 0) {
+    indicator.style.opacity = '0'
+    return null
+  }
+
+  const isFirst = !(indicator.dataset && indicator.dataset.ready === '1')
+  if (isFirst) {
+    indicator.style.transition = 'none'
+  }
+  indicator.style.position = 'absolute'
+  indicator.style.left = '0px'
+  indicator.style.top = '0px'
+  indicator.style.pointerEvents = 'none'
+  indicator.style.width = width + 'px'
+  indicator.style.height = height + 'px'
+  indicator.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0)'
+  indicator.style.opacity = '1'
+  if (isFirst) {
+    void indicator.offsetWidth
+    if (indicator.dataset) indicator.dataset.ready = '1'
+    indicator.style.transition = ''
+  }
+  return { x, y, width, height }
+}
+
 export function computeSelectPlacement(rect, viewport, itemCount, useSearch = false, menuMinWidth = 180) {
   if (!rect) return null
   const vw = (viewport && viewport.width) || 1200
@@ -498,5 +578,5 @@ export function createUiControls(React) {
     }))
   }
 
-  return { StyledSelect, ToggleSwitch, StyledCheckbox, SegmentedControl }
+  return { StyledSelect, ToggleSwitch, StyledCheckbox, SegmentedControl, updateSlidingHighlight }
 }

@@ -167,6 +167,7 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
   const [error, setError] = React.useState('')
   const [sort, setSort] = React.useState({ key: 'name', dir: 'asc' })
   const [search, setSearch] = React.useState('')
+  const [searchOpen, setSearchOpen] = React.useState(false)
   const [localRefresh, setLocalRefresh] = React.useState(0)
   const run = React.useRef(0)
   const pathRef = React.useRef(path)
@@ -271,7 +272,38 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
       iconButton('filePlus', '新建文件', onNewFile, !deviceId || !path),
       iconButton('pencil', '重命名', onRename, !selection.length),
       iconButton('trash', '删除', onDelete, !selection.length),
+      iconButton('search', '搜索当前目录', () => setSearchOpen((prev) => !prev), !deviceId || !path),
       iconButton('refresh', '刷新', refresh, !deviceId || !path)),
+    (searchOpen || search) ? h('div', { style: { padding: '0 8px 6px', background: C.panel, flex: '0 0 auto' } },
+      h('div', {
+        className: 'tether-search-box',
+        style: {
+          display: 'flex', alignItems: 'center', gap: 6, height: 28, boxSizing: 'border-box',
+          padding: '0 6px 0 8px', borderRadius: TRANSFER_UI.radiusSm, background: C.bg, color: C.mute
+        }
+      },
+        h(Glyph, { name: 'search', size: 14 }),
+        h('input', {
+          value: search, placeholder: '搜索当前目录', 'aria-label': '搜索当前目录', spellCheck: false,
+          autoFocus: searchOpen && !search,
+          onChange: (event) => setSearch(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === 'Escape') { setSearch(''); setSearchOpen(false); event.currentTarget.blur() }
+          },
+          style: {
+            flex: '1 1 auto', minWidth: 0, height: 22, padding: 0, border: 0,
+            background: 'transparent', color: C.ink, fontSize: TRANSFER_UI.fontSm, outline: 'none'
+          }
+        }),
+        h('button', {
+          type: 'button', title: '清除搜索', 'aria-label': '清除搜索',
+          onClick: () => { setSearch(''); setSearchOpen(false) }, className: 'tether-hover',
+          style: {
+            width: 18, height: 18, flex: '0 0 auto', display: 'grid', placeItems: 'center',
+            border: 0, borderRadius: 4, background: 'transparent', color: C.mute,
+            fontSize: 13, lineHeight: '14px', padding: 0, cursor: 'pointer'
+          }
+        }, '×'))) : null,
     TargetFileExplorer({
       React,
       colors: { bg: C.bg, soft: C.soft, ink: C.ink, sub: C.sub, mute: C.mute, line: C.line, hover: C.soft, red: C.red },
@@ -738,7 +770,7 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     const controller = new AbortController()
     abortRef.current = controller
     const total = items.reduce((sum, item) => sum + (Number(item.size) || 0), 0)
-    setJob({ state: 'running', percent: 0, transferred: 0, total, count: items.length, index: 0, error: '' })
+    setJob({ state: 'running', percent: 0, transferred: 0, total, count: items.length, index: 0, error: '', startedAt: Date.now() })
     let doneBytes = 0
     let useCroc = false
     let useNativeJob = false
@@ -1045,10 +1077,16 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     setMenu({ x: event.clientX, y: event.clientY, side: name, item: item || null })
   }
 
+  const [jobClosing, setJobClosing] = React.useState(false)
   React.useEffect(() => {
-    if (!job || job.state === 'running' || job.state === 'unconfirmed') return undefined
-    const timer = setTimeout(() => setJob(null), job.state === 'done' ? 4000 : 8000)
-    return () => clearTimeout(timer)
+    if (!job || job.state === 'running' || job.state === 'unconfirmed') {
+      setJobClosing(false)
+      return undefined
+    }
+    const totalMs = job.state === 'done' ? 1600 : 3800
+    const fadeTimer = setTimeout(() => setJobClosing(true), Math.max(0, totalMs - 220))
+    const clearTimer = setTimeout(() => { setJob(null); setJobClosing(false) }, totalMs)
+    return () => { clearTimeout(fadeTimer); clearTimeout(clearTimer) }
   }, [job && job.state])
 
   const progress = job ? Math.max(0, Math.min(100, Number(job.percent) || 0)) : 0
@@ -1058,14 +1096,16 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
   const canOfferRelay = typeof onLocalRelay === 'function' && !!userId && !!localDevice && job?.state !== 'running'
     && !!relaySource && !!target.device && new Set([localDevice, relaySource, target.device]).size === 3
     && [relaySource, target.device].every(id => devices.some(device => device.device_id === id && device.owner_id === userId && device.online))
-  let footerText = '拖拽文件到另一侧，或用 Ctrl+C / Ctrl+X、Ctrl+V'
-  if (job) {
-    if (job.state === 'running') footerText = job.reconnecting
-      ? '连接暂时中断，正在查询原传输任务'
-      : '正在转移 ' + ((job.index || 0) + 1) + '/' + (job.count || 1)
-    else if (job.state === 'done') footerText = '已转移 ' + (job.count || 0) + ' 个文件'
-    else footerText = job.error || (job.state === 'error' ? '传输失败' : '已取消')
-  } else if (sourceCount) footerText = '已选 ' + sourceCount + ' 个文件 → ' + (target.path || '先在另一侧选择目录')
+  const elapsedSec = job && job.startedAt ? Math.max(0.25, (Date.now() - job.startedAt) / 1000) : 0
+  const speedBytes = job && job.state === 'running' && elapsedSec > 0 ? Math.round((Number(job.transferred) || 0) / elapsedSec) : 0
+  const speedLabel = speedBytes > 0 ? formatBytes(speedBytes) + '/s' : ''
+  const metricText = job
+    ? (job.state === 'running'
+      ? [progress + '%', speedLabel].filter(Boolean).join(' · ')
+      : (job.state === 'done'
+        ? ('100%' + (job.total ? ' · ' + formatBytes(job.total) : ''))
+        : (progress + '%')))
+    : ''
 
   const sideProps = (name) => {
     const current = side(name)
@@ -1111,14 +1151,19 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
       }, '松开，转移到这里') : null)
   }
 
-  return h('div', { className: 'tether-transfer-page', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 16px', gap: TRANSFER_UI.space3, background: C.bg } },
+  return h('div', { className: 'tether-transfer-page', style: { position: 'relative', flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 16px', gap: TRANSFER_UI.space3, background: C.bg } },
     h('style', null, `
       @media (prefers-reduced-motion: no-preference) {
         .tether-swap-icon { transition: transform 240ms ${TRANSFER_UI.ease}; }
         .tether-transfer-page .tether-pop-in { animation: tether-transfer-pop-in 160ms ${TRANSFER_UI.ease}; }
+        .tether-transfer-float { animation: tether-transfer-float-in 200ms ${TRANSFER_UI.ease}; }
       }
       @keyframes tether-transfer-pop-in {
         from { opacity: 0; transform: translateY(4px) scale(.98); }
+      }
+      @keyframes tether-transfer-float-in {
+        from { opacity: 0; transform: translate3d(-50%, 10px, 0) scale(.98); }
+        to { opacity: 1; transform: translate3d(-50%, 0, 0) scale(1); }
       }
     `),
     h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space3, flex: '0 0 auto', minHeight: 28 } },
@@ -1147,26 +1192,46 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
         className: 'tether-swap-icon', style: { display: 'grid', placeItems: 'center', transform: 'rotate(' + swapAnim * 180 + 'deg)' }
       }, h(Glyph, { name: 'swap', size: TRANSFER_UI.iconControl }))),
       renderPane('right', panesSwapped ? firstPane : secondPane)),
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space3, padding: '8px 12px', borderRadius: TRANSFER_UI.radiusMd, background: C.panel, flex: '0 0 auto', minWidth: 0 } },
-      h('div', { style: { flex: '1 1 auto', minWidth: 0, display: 'grid', gap: 2 } },
-        h('div', { title: job && job.state === 'unconfirmed' ? footerText : undefined,
-          style: { fontSize: TRANSFER_UI.fontSm, color: C.sub, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, footerText),
-        job ? h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space2 } },
+    (job || (sourceCount && target.path)) ? h('div', {
+      'data-transfer-float': 'true',
+      className: 'tether-glass tether-transfer-float' + (jobClosing ? ' is-closing' : ''),
+      style: {
+        position: 'absolute',
+        left: '50%',
+        bottom: TRANSFER_UI.space4,
+        transform: jobClosing ? 'translate3d(-50%, 10px, 0) scale(0.98)' : 'translate3d(-50%, 0, 0) scale(1)',
+        opacity: jobClosing ? 0 : 1,
+        transition: 'transform 200ms ' + TRANSFER_UI.ease + ', opacity 200ms ' + TRANSFER_UI.ease,
+        zIndex: 20,
+        width: job ? 'min(360px, calc(100% - 32px))' : 'auto',
+        display: 'flex',
+        alignItems: 'center',
+        gap: TRANSFER_UI.space3,
+        padding: '8px 12px',
+        borderRadius: TRANSFER_UI.radiusMd,
+        boxShadow: 'var(--tether-glass-shadow, 0 12px 32px rgba(16, 24, 40, 0.18), 0 2px 6px rgba(16, 24, 40, 0.08))'
+      }
+    },
+      job ? h(React.Fragment, null,
+        h('span', { style: { display: 'inline-flex', color: job.state === 'error' ? C.red : C.blue, flex: '0 0 auto' } },
+          h(Glyph, { name: 'transfer', size: TRANSFER_UI.iconControl })),
+        h('div', { style: { flex: '1 1 auto', minWidth: 120, display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space2 } },
           h('div', { style: { flex: '1 1 auto', height: 5, borderRadius: TRANSFER_UI.radiusPill, background: C.soft, overflow: 'hidden' } },
             h('div', { style: { width: progress + '%', height: '100%', background: job.state === 'error' ? C.red : C.blue, transition: 'width 150ms ease' } })),
-          h('span', { className: 'tether-num', style: { fontSize: TRANSFER_UI.fontXs, color: C.mute, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' } }, progress + '% · ' + formatBytes(job.transferred || 0) + ' / ' + formatBytes(job.total || 0))) : null),
-      job && job.state === 'running'
-        ? h('button', { type: 'button', onClick: cancel, style: { ...field, height: 28, padding: '0 12px', cursor: 'pointer' } }, '取消')
-        : job && job.state === 'unconfirmed'
-          ? h('button', { type: 'button', onClick: resumeNativeJob, style: { ...field, height: 28, padding: '0 12px', cursor: 'pointer' } }, '继续查询')
-          : !job && sourceCount && target.path
-            ? h('button', {
-              type: 'button', onClick: start, title: '转移到另一侧', 'aria-label': '转移到另一侧',
-              className: 'tether-press',
-              style: { width: 32, height: 32, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: 6,
-                background: C.blue, color: '#fff', cursor: 'pointer' }
-            }, h(Glyph, { name: 'transfer', size: 16 }))
-            : null),
+          h('span', { className: 'tether-num', style: { fontSize: TRANSFER_UI.fontXs, color: C.ink, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' } }, metricText)),
+        job.state === 'running'
+          ? h('button', { type: 'button', onClick: cancel, title: '取消', 'aria-label': '取消', className: 'tether-hover', style: { width: 24, height: 24, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: TRANSFER_UI.radiusSm, background: 'transparent', color: C.sub, cursor: 'pointer' } }, h(Glyph, { name: 'stop', size: 13 }))
+          : job.state === 'unconfirmed'
+            ? h('button', { type: 'button', onClick: resumeNativeJob, title: '继续查询', 'aria-label': '继续查询', className: 'tether-hover', style: { width: 24, height: 24, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: TRANSFER_UI.radiusSm, background: 'transparent', color: C.blue, cursor: 'pointer' } }, h(Glyph, { name: 'refresh', size: 14 }))
+            : null)
+        : h(React.Fragment, null,
+          h('span', { className: 'tether-num', style: { fontSize: TRANSFER_UI.fontSm, color: C.ink, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' } }, String(sourceCount)),
+          h('button', {
+            type: 'button', onClick: start, title: '转移到另一侧', 'aria-label': '转移到另一侧',
+            className: 'tether-press',
+            style: { width: 28, height: 28, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: TRANSFER_UI.radiusSm,
+              background: C.blue, color: '#fff', cursor: 'pointer' }
+          }, h(Glyph, { name: 'transfer', size: TRANSFER_UI.iconControl })))) : null,
     menu ? h('div', {
       role: 'menu', className: 'tether-pop-in', onMouseDown: (event) => event.stopPropagation(),
       style: { position: 'fixed', left: menu.x, top: menu.y, zIndex: 2147483000, minWidth: 160, padding: 4,
@@ -1187,6 +1252,7 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
         ['刷新', refresh]
       ]).filter(Boolean).map(([label, action]) => h('button', {
         key: label, type: 'button',
+        title: label === '复制' ? 'Ctrl+C' : (label === '剪切' ? 'Ctrl+X' : (label === '粘贴到此处' ? 'Ctrl+V' : undefined)),
         onClick: () => { setMenu(null); action() },
         className: 'tether-hover',
         style: { display: 'block', width: '100%', padding: '6px 10px', border: 0, borderRadius: 6, background: 'transparent',

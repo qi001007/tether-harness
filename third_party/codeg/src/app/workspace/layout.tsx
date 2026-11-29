@@ -1359,7 +1359,9 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
           withHandle
           disabled={!auxOpen}
           className={
-            auxOpen ? "" : "pointer-events-none w-0 opacity-0 after:w-0"
+            auxOpen
+              ? "bg-background ws-transparent-bg"
+              : "pointer-events-none w-0 opacity-0 after:w-0"
           }
         />
 

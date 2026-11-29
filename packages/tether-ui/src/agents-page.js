@@ -147,6 +147,40 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
       sendReply({ type: 'tether:agent-accounts-result', id, ok: false, error: String((error && error.message) || error || '操作失败') })
     }
   }
+  const MAGPIE_CONTROL_OPS = {
+    status: 'magpie_status',
+    start: 'magpie_start',
+    stop: 'magpie_stop'
+  }
+  const runMagpieControlBridge = async ({ id, op = 'status', mode, source, guest }) => {
+    const fsOp = MAGPIE_CONTROL_OPS[String(op || 'status')]
+    const sendReply = (reply) => {
+      if (mode === 'iframe') {
+        try {
+          const frame = runtimeFrame.current
+          if (source && (!frame || source === frame.contentWindow) && typeof source.postMessage === 'function') {
+            source.postMessage(reply, '*')
+          }
+        } catch (_) {}
+      } else if (guest && guest === serviceWebviewRef.current && typeof guest.executeJavaScript === 'function') {
+        try { void guest.executeJavaScript('window.postMessage(' + JSON.stringify(reply) + ", '*')").catch(() => {}) } catch (_) {}
+      }
+    }
+    if (!fsOp || !device) {
+      sendReply({ type: 'tether:magpie-control', id, ok: false, error: fsOp ? '目标设备未就绪' : '不支持的 Magpie 操作' })
+      return
+    }
+    try {
+      const data = await post('/api/devices/' + encodeURIComponent(device) + '/fs/' + fsOp, {})
+      const nextStatus = (data && typeof data === 'object' && data.magpie && typeof data.magpie === 'object')
+        ? data.magpie
+        : (data && typeof data === 'object' ? data : null)
+      if (nextStatus) setMagpieStatus(nextStatus)
+      sendReply({ type: 'tether:magpie-control', id, ok: true, status: nextStatus })
+    } catch (error) {
+      sendReply({ type: 'tether:magpie-control', id, ok: false, error: String((error && error.message) || error || 'Magpie 操作失败') })
+    }
+  }
   // An open tether:pick-folder request from the embedded Codeg page:
   // { id, mode: 'iframe' | 'webview', source, kind: 'folder' | 'file', multiple }.
   // The reply goes back over the same channel the request came from — a frame's
@@ -663,6 +697,15 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
           })
         }
       }
+      if (data && data.type === 'tether:magpie-control') {
+        const id = String((data && data.id) || '')
+        if (id && id.length <= 128) {
+          void runMagpieControlBridge({
+            id, op: data.op || 'status',
+            mode: 'iframe', source: event.source || null, guest: null
+          })
+        }
+      }
     }
     window.addEventListener('message', onMessage)
     return () => {
@@ -1090,7 +1133,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
       } catch (_) { return }
       const params = new URLSearchParams(actionUrl.hash.slice(1))
       const action = params.get('tether_action')
-      if (action !== 'open_herdr' && action !== 'open_cli' && action !== 'pick_folder' && action !== 'agent_accounts') return
+      if (action !== 'open_herdr' && action !== 'open_cli' && action !== 'pick_folder' && action !== 'agent_accounts' && action !== 'magpie_control') return
       const requestIds = params.getAll('request_id')
       const requestId = requestIds[0] || ''
       const actionKeys = Array.from(params.keys()).sort().join(',')
@@ -1101,6 +1144,20 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
         void guest.executeJavaScript(
           "history.replaceState(history.state, '', location.pathname + location.search)"
         ).catch(() => {})
+      }
+      if (action === 'magpie_control') {
+        const op = params.get('op') || 'status'
+        const validBridge = requestIds.length === 1 && /^[0-9a-f-]{36}$/i.test(requestId)
+          && !!MAGPIE_CONTROL_OPS[op]
+        if (validBridge && !handledAgentAccountRequests.current.has(requestId)) {
+          handledAgentAccountRequests.current.add(requestId)
+          if (handledAgentAccountRequests.current.size > 128) {
+            handledAgentAccountRequests.current.delete(handledAgentAccountRequests.current.values().next().value)
+          }
+          void runMagpieControlBridge({ id: requestId, op, mode: 'webview', source: null, guest })
+        }
+        clearActionHash()
+        return
       }
       if (action === 'agent_accounts') {
         const op = params.get('op') || ''

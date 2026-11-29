@@ -163,7 +163,11 @@ function toPercent(pixels: number, totalPixels: number): number {
   return (pixels / totalPixels) * 100
 }
 
-export function SkillsSettings() {
+export function SkillsSettings({
+  preferredAgentType = null,
+}: {
+  preferredAgentType?: AgentType | null
+} = {}) {
   const t = useTranslations("SkillsSettings")
   const skillsT = t as unknown as SkillsTranslator
   const panelContainerRef = useRef<HTMLDivElement | null>(null)
@@ -643,12 +647,18 @@ export function SkillsSettings() {
     }
 
     setSelectedAgentType((prev) => {
+      if (
+        preferredAgentType &&
+        sortedAgents.some((agent) => agent.agent_type === preferredAgentType)
+      ) {
+        return preferredAgentType
+      }
       if (prev && sortedAgents.some((agent) => agent.agent_type === prev)) {
         return prev
       }
       return sortedAgents[0].agent_type
     })
-  }, [sortedAgents])
+  }, [preferredAgentType, sortedAgents])
 
   useEffect(() => {
     const currentAgentType = selectedAgent?.agent_type

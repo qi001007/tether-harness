@@ -23,9 +23,7 @@ import {
   ChevronsUp,
   Download,
   ExternalLink,
-  FolderClosed,
   FolderGit2,
-  FolderOpen,
   FolderOpenDot,
   FolderRoot,
   Layers,
@@ -50,6 +48,10 @@ import { useTerminalContext } from "@/contexts/terminal-context"
 import { useThemeColor, useZoomLevel } from "@/hooks/use-appearance"
 import { useSortedAvailableAgents } from "@/hooks/use-sorted-available-agents"
 import { useImeGuard } from "@/hooks/use-ime-guard"
+import {
+  TetherFolderCloseIcon,
+  TetherFolderOpenIcon,
+} from "@/components/icons/tether-icons"
 import { OpenInSubContent } from "@/components/layout/open-in-menu"
 import {
   openImportSessionsWindow,
@@ -513,9 +515,9 @@ const FolderHeader = memo(function FolderHeader({
                   ) : variant === "root" ? (
                     <FolderRoot className="h-[0.875rem] w-[0.875rem]" />
                   ) : expanded ? (
-                    <FolderOpen className="h-[0.875rem] w-[0.875rem]" />
+                    <TetherFolderOpenIcon className="h-[0.875rem] w-[0.875rem]" />
                   ) : (
-                    <FolderClosed className="h-[0.875rem] w-[0.875rem]" />
+                    <TetherFolderCloseIcon className="h-[0.875rem] w-[0.875rem]" />
                   )}
                 </span>
                 <div className="flex min-w-0 flex-1 items-center gap-[0.5rem]">

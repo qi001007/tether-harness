@@ -1,6 +1,7 @@
 "use client"
 
-import { PanelLeft, Search } from "lucide-react"
+import { Search } from "lucide-react"
+import { TetherPanelLeftIcon } from "@/components/icons/tether-icons"
 import { useTranslations } from "next-intl"
 import { isDesktop } from "@/lib/platform"
 import { Button } from "@/components/ui/button"
@@ -72,7 +73,7 @@ export function LeftEdgeChrome() {
             shortcut: formatShortcutLabel(shortcuts.toggle_sidebar, isMac),
           })}
         >
-          <PanelLeft className="h-[18px] w-[18px]" strokeWidth={1.75} />
+          <TetherPanelLeftIcon className="h-[18px] w-[18px]" strokeWidth={1.75} />
         </Button>
         <Button
           variant="ghost"

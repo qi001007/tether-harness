@@ -1784,6 +1784,31 @@ class FsService:
                        mode=self.policy.data.get("mode"), phase="result", result="ok")
         return result
 
+    def _op_magpie_status(self, _args: dict[str, Any]) -> Any:
+        from .magpie_gateway import magpie_status
+
+        return magpie_status(use_cache=False)
+
+    def _op_magpie_start(self, _args: dict[str, Any]) -> Any:
+        from .magpie_gateway import start_magpie
+
+        try:
+            result = start_magpie()
+        except ValueError as exc:
+            raise FsError(str(exc), "magpie_error") from None
+        self.audit.add(op="magpie_start", path=str(result.get("url") or ""),
+                       mode=self.policy.data.get("mode"), phase="result",
+                       result="ok" if result.get("gateway_detected") or result.get("verified") else "started")
+        return result
+
+    def _op_magpie_stop(self, _args: dict[str, Any]) -> Any:
+        from .magpie_gateway import stop_magpie
+
+        result = stop_magpie()
+        self.audit.add(op="magpie_stop", path=str(result.get("url") or ""),
+                       mode=self.policy.data.get("mode"), phase="result", result="ok")
+        return result
+
     def _op_agents_catalog(self, args: dict[str, Any]) -> Any:
         payload = self.agents.catalog(force=args.get("fresh") is True)
         for item in payload.get("agents") or []:

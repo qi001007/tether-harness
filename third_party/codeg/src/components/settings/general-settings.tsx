@@ -37,6 +37,7 @@ import {
   updateSystemTerminalSettings,
 } from "@/lib/api"
 import { isDesktop } from "@/lib/platform"
+import { tetherPickMode } from "@/lib/tether-folder-pick"
 import { getActiveRemoteConnectionId } from "@/lib/transport"
 import type { AvailableTerminalShells, TerminalShellOption } from "@/lib/types"
 import { usePlatform } from "@/hooks/use-platform"
@@ -84,7 +85,9 @@ export function GeneralSettings() {
   // remote workspace windows route every API call to a remote web server,
   // which deliberately does not expose this endpoint.
   const renderingSettingsLoadable =
-    isDesktop() && getActiveRemoteConnectionId() === null
+    isDesktop() &&
+    getActiveRemoteConnectionId() === null &&
+    tetherPickMode() === ""
   // Windows (WebView2) and Linux (WebKitGTK) each expose an env knob the
   // backend can flip at startup. macOS (WKWebView) exposes none, so showing a
   // switch that cannot do anything there would be a lie.

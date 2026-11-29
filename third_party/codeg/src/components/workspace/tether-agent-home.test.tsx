@@ -104,7 +104,11 @@ vi.mock("@/components/settings/mcp-settings", () => ({
   McpSettings: () => <div data-testid="inline-mcp" />,
 }))
 vi.mock("@/components/settings/skills-settings", () => ({
-  SkillsSettings: () => <div data-testid="inline-skills" />,
+  SkillsSettings: ({
+    preferredAgentType,
+  }: {
+    preferredAgentType?: string | null
+  }) => <div data-testid="inline-skills">{preferredAgentType ?? "all"}</div>,
 }))
 vi.mock("@/components/ui/dropdown-menu", async () => {
   return {
@@ -436,5 +440,87 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     expect(screen.getByText("Magpie 本地网关已验证")).toBeInTheDocument()
     expect(screen.getByText("1 个模型可达")).toBeInTheDocument()
     expect(mocks.createModelProvider).not.toHaveBeenCalled()
+  })
+
+  it("passes selected agentType to SkillsSettings and launches Herdr from dropdown when available", () => {
+    window.__tetherHostCapabilities = { herdrAvailable: true }
+    ;(window as unknown as { __tetherEmbeddedHost?: boolean }).__tetherEmbeddedHost = true
+    try {
+      renderHome()
+      const herdrItem = screen.getByRole("menuitem", { name: /Herdr 多窗格终端/ })
+      fireEvent.click(herdrItem)
+      expect(window.location.hash).toContain("tether_action=open_herdr")
+      expect(window.location.hash).toContain("agent_type=codex")
+
+      fireEvent.click(screen.getByRole("tab", { name: "MCP 与 Skills" }))
+      fireEvent.click(screen.getByRole("button", { name: "Skills" }))
+      expect(screen.getByTestId("inline-skills")).toHaveTextContent("codex")
+    } finally {
+      delete (window as unknown as { __tetherEmbeddedHost?: boolean }).__tetherEmbeddedHost
+      try {
+        window.sessionStorage.removeItem("tether_embedded_host")
+      } catch {
+        // ignore
+      }
+    }
+  })
+
+  it("toggles Magpie local gateway via host bridge switch inside auth tab", async () => {
+    window.__tetherHostCapabilities = {
+      magpie: {
+        installed: true,
+        reachable: false,
+        gateway_detected: false,
+        verified: false,
+        running: false,
+        url: "http://127.0.0.1:3425",
+        openai_base_url: "http://127.0.0.1:3425/v1",
+        models: [],
+      },
+    }
+    ;(window as unknown as { __tetherEmbeddedHost?: boolean }).__tetherEmbeddedHost = true
+    try {
+      renderHome()
+      fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))
+      expect(screen.getByTestId("magpie-gateway-card")).toBeInTheDocument()
+      const toggle = screen.getByRole("switch", { name: "Magpie" })
+      expect(toggle).not.toBeChecked()
+      fireEvent.click(toggle)
+      await waitFor(() => {
+        expect(window.location.hash).toContain("tether_action=magpie_control")
+        expect(window.location.hash).toContain("op=start")
+      })
+      const hashParams = new URLSearchParams(window.location.hash.slice(1))
+      const reqId = hashParams.get("request_id")
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            type: "tether:magpie-control",
+            id: reqId,
+            ok: true,
+            status: {
+              installed: true,
+              reachable: true,
+              gateway_detected: true,
+              verified: false,
+              running: false,
+              url: "http://127.0.0.1:3425",
+              openai_base_url: "http://127.0.0.1:3425/v1",
+              models: [],
+            },
+          },
+        })
+      )
+      await waitFor(() => {
+        expect(screen.getByRole("switch", { name: "Magpie" })).toBeChecked()
+      })
+    } finally {
+      delete (window as unknown as { __tetherEmbeddedHost?: boolean }).__tetherEmbeddedHost
+      try {
+        window.sessionStorage.removeItem("tether_embedded_host")
+      } catch {
+        // ignore
+      }
+    }
   })
 })

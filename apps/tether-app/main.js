@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, session, safeStorage, webFrameMain, Tray, Menu, nativeImage, dialog } = require('electron')
+const { app, BrowserWindow, ipcMain, shell, session, safeStorage, webFrameMain, Tray, Menu, nativeImage, dialog, screen } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { PARTITION_PREFIX, PARTITION_CACHE_SUBDIRS, partitionBudgetReport,
@@ -457,9 +457,36 @@ async function openPanelWindow(rawOptions = {}) {
   if (section) targetUrl.searchParams.set('section', section)
   if (deviceId) targetUrl.searchParams.set('deviceId', deviceId)
 
+  const winWidth = Math.max(preset.minWidth, Number(rawOptions.width) || preset.width)
+  const winHeight = Math.max(preset.minHeight, Number(rawOptions.height) || preset.height)
+  let centeredBounds = null
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.getBounds === 'function') {
+    try {
+      const mainBounds = mainWindow.getBounds()
+      const display = screen && typeof screen.getDisplayMatching === 'function'
+        ? screen.getDisplayMatching(mainBounds)
+        : null
+      const workArea = (display && display.workArea)
+        || (screen && typeof screen.getPrimaryDisplay === 'function' ? screen.getPrimaryDisplay().workArea : null)
+      const rawX = Math.round(mainBounds.x + (mainBounds.width - winWidth) / 2)
+      const rawY = Math.round(mainBounds.y + (mainBounds.height - winHeight) / 2)
+      if (workArea && Number.isFinite(workArea.width) && Number.isFinite(workArea.height)) {
+        const maxX = Math.max(workArea.x, workArea.x + workArea.width - winWidth)
+        const maxY = Math.max(workArea.y, workArea.y + workArea.height - winHeight)
+        centeredBounds = {
+          x: Math.min(Math.max(rawX, workArea.x), maxX),
+          y: Math.min(Math.max(rawY, workArea.y), maxY)
+        }
+      } else {
+        centeredBounds = { x: rawX, y: rawY }
+      }
+    } catch (_) { /* fall back to default Electron window placement */ }
+  }
+
   const win = new BrowserWindow({
-    width: Math.max(preset.minWidth, Number(rawOptions.width) || preset.width),
-    height: Math.max(preset.minHeight, Number(rawOptions.height) || preset.height),
+    width: winWidth,
+    height: winHeight,
+    ...(centeredBounds ? { x: centeredBounds.x, y: centeredBounds.y } : {}),
     minWidth: preset.minWidth,
     minHeight: preset.minHeight,
     title: 'Tether · ' + title,

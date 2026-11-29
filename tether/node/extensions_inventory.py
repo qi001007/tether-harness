@@ -66,6 +66,34 @@ def _extract_mcp_map(raw_map: Any) -> list[dict[str, str]]:
     return items
 
 
+def _collect_mcp_from_files(
+    json_files: list[Path] | None = None,
+    toml_files: list[Path] | None = None,
+) -> tuple[bool, list[dict[str, str]]]:
+    """Merge secret-free MCP server names & transports across candidate config files."""
+    merged: dict[str, Any] = {}
+    config_present = False
+    for path in json_files or []:
+        if path.is_file():
+            config_present = True
+            data = _read_json_dict(path)
+            for key in ("mcpServers", "mcp_servers"):
+                raw_map = data.get(key)
+                if isinstance(raw_map, dict):
+                    for k, v in raw_map.items():
+                        merged.setdefault(k, v)
+    for path in toml_files or []:
+        if path.is_file():
+            config_present = True
+            data = _read_toml_dict(path)
+            for key in ("mcp_servers", "mcpServers"):
+                raw_map = data.get(key)
+                if isinstance(raw_map, dict):
+                    for k, v in raw_map.items():
+                        merged.setdefault(k, v)
+    return config_present, _extract_mcp_map(merged)
+
+
 def _scan_skills_dirs(dirs: list[Path]) -> tuple[int, list[str]]:
     seen: list[str] = []
     seen_set: set[str] = set()
@@ -92,46 +120,75 @@ def _scan_skills_dirs(dirs: list[Path]) -> tuple[int, list[str]]:
     return len(seen), seen[:_MAX_SKILL_SAMPLES]
 
 
+def _glob_plugin_mcp_files(plugins_dir: Path) -> list[Path]:
+    if not plugins_dir.is_dir():
+        return []
+    found: list[Path] = []
+    try:
+        for plugin_dir in sorted(plugins_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not plugin_dir.is_dir():
+                continue
+            for fname in ("mcp_config.json", "mcp.json", ".mcp.json"):
+                candidate = plugin_dir / fname
+                if candidate.is_file():
+                    found.append(candidate)
+    except Exception:
+        pass
+    return found
+
+
 def extensions_overview(*, home: Path | None = None) -> dict[str, Any]:
     """Return a strictly read-only, secret-free MCP & Skills summary per local agent."""
     root = Path(home) if home is not None else Path.home()
 
     # 1. Antigravity
-    ag_mcp_file = root / ".gemini" / "antigravity" / "mcp_config.json"
-    ag_mcp_data = _read_json_dict(ag_mcp_file)
-    ag_mcps = _extract_mcp_map(ag_mcp_data.get("mcpServers"))
+    ag_mcp_files = [
+        root / ".gemini" / "antigravity" / "mcp_config.json",
+        root / ".gemini" / "settings.json",
+        root / ".gemini" / "config" / "mcp_config.json",
+        *_glob_plugin_mcp_files(root / ".gemini" / "config" / "plugins"),
+    ]
+    ag_mcp_present, ag_mcps = _collect_mcp_from_files(json_files=ag_mcp_files)
     ag_skills_count, ag_skills = _scan_skills_dirs([
         root / ".gemini" / "config" / "plugins" / "owner-preferences" / "skills",
         root / ".gemini" / "config" / "skills",
         root / ".gemini" / "antigravity" / "builtin" / "skills",
+        root / ".gemini" / "antigravity" / "skills",
+        root / ".gemini" / "skills",
         root / ".agents" / "skills",
     ])
 
     # 2. Codex CLI
     codex_cfg_file = root / ".codex" / "config.toml"
-    codex_cfg = _read_toml_dict(codex_cfg_file)
-    codex_mcps = _extract_mcp_map(codex_cfg.get("mcp_servers"))
+    codex_mcp_present, codex_mcps = _collect_mcp_from_files(toml_files=[codex_cfg_file])
     codex_skills_count, codex_skills = _scan_skills_dirs([
         root / ".codex" / "skills",
+        root / ".codex" / "skills" / ".system",
         root / ".agents" / "skills",
     ])
 
     # 3. QoderCN
-    qoder_mcp_file = root / ".qoder" / "mcp.json"
-    qoder_data = _read_json_dict(qoder_mcp_file)
-    qoder_mcps = _extract_mcp_map(qoder_data.get("mcpServers"))
+    qoder_mcp_files = [
+        root / ".qoder" / "mcp.json",
+        root / ".qoder" / "settings.json",
+        root / ".qoder-cn" / "settings.json",
+        root / ".qoder-cn" / "mcp.json",
+        root / ".qoder.json",
+    ]
+    qoder_mcp_present, qoder_mcps = _collect_mcp_from_files(json_files=qoder_mcp_files)
     qoder_skills_count, qoder_skills = _scan_skills_dirs([
         root / ".qoder" / "skills",
+        root / ".qoder-cn" / "skills",
         root / ".agents" / "skills",
     ])
 
     # 4. Claude Code
-    claude_cfg_file = root / ".claude.json"
-    claude_data = _read_json_dict(claude_cfg_file)
-    claude_mcp_map: dict[str, Any] = {}
-    if isinstance(claude_data.get("mcpServers"), dict):
-        claude_mcp_map.update(claude_data["mcpServers"])
-    claude_mcps = _extract_mcp_map(claude_mcp_map)
+    claude_mcp_files = [
+        root / ".claude.json",
+        root / ".claude" / "settings.json",
+        root / ".claude" / ".mcp.json",
+    ]
+    claude_mcp_present, claude_mcps = _collect_mcp_from_files(json_files=claude_mcp_files)
     claude_skills_count, claude_skills = _scan_skills_dirs([
         root / ".claude" / "skills",
         root / ".agents" / "skills",
@@ -141,9 +198,11 @@ def extensions_overview(*, home: Path | None = None) -> dict[str, Any]:
     dsh_home = Path(os.environ.get("DSH_HOME") or (root / ".dsh"))
     if home is not None:
         dsh_home = root / ".dsh"
-    dsh_mcp_file = dsh_home / "mcp.json"
-    dsh_data = _read_json_dict(dsh_mcp_file)
-    dsh_mcps = _extract_mcp_map(dsh_data.get("mcpServers"))
+    dsh_mcp_files = [
+        dsh_home / "mcp.json",
+        dsh_home / "settings.json",
+    ]
+    dsh_mcp_present, dsh_mcps = _collect_mcp_from_files(json_files=dsh_mcp_files)
     dsh_skills_count, dsh_skills = _scan_skills_dirs([
         dsh_home / "skills",
     ])
@@ -153,7 +212,7 @@ def extensions_overview(*, home: Path | None = None) -> dict[str, Any]:
             "id": "dsh",
             "label": "DeepSeek Harness",
             "readonly": True,
-            "config_present": dsh_mcp_file.is_file() or dsh_skills_count > 0,
+            "config_present": dsh_mcp_present or dsh_skills_count > 0,
             "mcp_count": len(dsh_mcps),
             "mcp_servers": dsh_mcps,
             "skills_count": dsh_skills_count,
@@ -163,7 +222,7 @@ def extensions_overview(*, home: Path | None = None) -> dict[str, Any]:
             "id": "codex",
             "label": "Codex CLI",
             "readonly": True,
-            "config_present": codex_cfg_file.is_file() or codex_skills_count > 0,
+            "config_present": codex_mcp_present or codex_skills_count > 0,
             "mcp_count": len(codex_mcps),
             "mcp_servers": codex_mcps,
             "skills_count": codex_skills_count,
@@ -173,7 +232,7 @@ def extensions_overview(*, home: Path | None = None) -> dict[str, Any]:
             "id": "claude_code",
             "label": "Claude Code",
             "readonly": True,
-            "config_present": claude_cfg_file.is_file() or claude_skills_count > 0,
+            "config_present": claude_mcp_present or claude_skills_count > 0,
             "mcp_count": len(claude_mcps),
             "mcp_servers": claude_mcps,
             "skills_count": claude_skills_count,
@@ -183,7 +242,7 @@ def extensions_overview(*, home: Path | None = None) -> dict[str, Any]:
             "id": "qoder",
             "label": "QoderCN",
             "readonly": True,
-            "config_present": qoder_mcp_file.is_file() or qoder_skills_count > 0,
+            "config_present": qoder_mcp_present or qoder_skills_count > 0,
             "mcp_count": len(qoder_mcps),
             "mcp_servers": qoder_mcps,
             "skills_count": qoder_skills_count,
@@ -193,7 +252,7 @@ def extensions_overview(*, home: Path | None = None) -> dict[str, Any]:
             "id": "antigravity",
             "label": "Antigravity",
             "readonly": True,
-            "config_present": ag_mcp_file.is_file() or ag_skills_count > 0,
+            "config_present": ag_mcp_present or ag_skills_count > 0,
             "mcp_count": len(ag_mcps),
             "mcp_servers": ag_mcps,
             "skills_count": ag_skills_count,

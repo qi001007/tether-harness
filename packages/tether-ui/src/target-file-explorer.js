@@ -521,8 +521,16 @@ export function TargetFileExplorer({
       .tether-tree-split.tether-side-split::after { content: none; }
       .tether-tree-split > span { opacity: .24; transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1); }
       .tether-tree-split:hover > span, .tether-tree-split[data-active="true"] > span { opacity: .72; }
+      .tether-search-box {
+        border: 1px solid var(--dsw-alias-border-l2, rgba(9, 30, 66, 0.14));
+        transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .tether-search-box:focus-within {
+        border-color: var(--dsw-alias-state-business-primary, #1570ef);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary, #1570ef) 16%, transparent);
+      }
       @media (prefers-reduced-motion: reduce) {
-        .tether-tree-chevron, .tether-tree-split > span { transition: none; }
+        .tether-tree-chevron, .tether-tree-split > span, .tether-search-box { transition: none; }
       }
     `),
     h('div', { style: { display: 'flex', flex: '1 1 auto', minHeight: 0, minWidth: 0, overflow: 'hidden' } },
@@ -587,20 +595,25 @@ export function TargetFileExplorer({
           }
         }) : null,
         !compact && path && entries !== null ? h('div', {
+          className: 'tether-search-box',
           style: {
-            display: 'flex', alignItems: 'center', gap: 5, flex: '0 1 200px',
+            display: 'flex', alignItems: 'center', gap: 6, flex: '0 1 200px',
             minWidth: 120, height: 28, boxSizing: 'border-box',
-            padding: '0 4px 0 8px', borderRadius: 6, background: C.soft, color: C.mute
+            padding: '0 6px 0 8px', borderRadius: 6, background: C.soft, color: C.mute
           }
         },
-          h('span', { 'aria-hidden': true, style: { fontSize: 12 } }, '⌕'),
+          h('svg', {
+            width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+            style: { flex: '0 0 auto' }
+          }, h('path', { d: 'M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21' })),
           h('input', {
             value: search, placeholder: searchPlaceholder, 'aria-label': searchPlaceholder, spellCheck: false,
             onChange: (event) => onSearch(event.target.value),
             onKeyDown: (event) => { if (event.key === 'Escape') { onSearch(''); event.currentTarget.blur() } },
             style: {
               flex: '1 1 auto', minWidth: 0, height: 22, padding: 0, border: 0,
-              background: 'transparent', color: C.ink, fontSize: 12, outline: 'none'
+              background: 'transparent', color: C.ink, fontSize: 12.5, outline: 'none'
             }
           }),
           search ? h('button', {
@@ -608,7 +621,7 @@ export function TargetFileExplorer({
             onClick: () => onSearch(''), className: 'tether-hover',
             style: {
               width: 18, height: 18, flex: '0 0 auto', display: 'grid', placeItems: 'center',
-              border: 0, borderRadius: 6, background: 'transparent', color: C.mute,
+              border: 0, borderRadius: 4, background: 'transparent', color: C.mute,
               fontSize: 13, lineHeight: '14px', padding: 0, cursor: 'pointer'
             }
           }, '×') : null) : null,

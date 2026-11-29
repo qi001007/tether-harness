@@ -101,6 +101,44 @@ class TestMagpieGateway(unittest.TestCase):
         self.assertFalse(status["verified"])
         self.assertFalse(status["running"])
 
+    def test_start_and_stop_magpie_manage_pid_and_status(self) -> None:
+        server, port = _start_server(200, {"object": "list", "data": []})
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 43210
+        fake_proc.poll.return_value = None
+        try:
+            import tempfile
+            from pathlib import Path
+
+            with tempfile.TemporaryDirectory() as tmp:
+                pid_path = Path(tmp) / "magpie.pid"
+                with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}), \
+                     mock.patch("tether.node.magpie_gateway._magpie_pid_file", return_value=pid_path), \
+                     mock.patch("tether.node.magpie_gateway.shutil.which", return_value="C:/fake/magpie.exe"), \
+                     mock.patch("tether.node.magpie_gateway.subprocess.Popen", return_value=fake_proc) as popen_mock:
+                    # First probe reports closed port before server url matches, so start launches Popen.
+                    with mock.patch(
+                        "tether.node.magpie_gateway.magpie_status",
+                        side_effect=[
+                            {"installed": True, "reachable": False, "gateway_detected": False, "verified": False, "running": False, "url": f"http://127.0.0.1:{port}", "models": []},
+                            {"installed": True, "reachable": True, "gateway_detected": True, "verified": False, "running": False, "url": f"http://127.0.0.1:{port}", "models": []},
+                        ],
+                    ):
+                        started = magpie_gateway.start_magpie(timeout=0.5)
+                    self.assertTrue(started["gateway_detected"])
+                    popen_mock.assert_called_once()
+                    self.assertEqual(pid_path.read_text(encoding="utf-8"), "43210")
+
+                    with mock.patch("tether.node.magpie_gateway._terminate_pid") as term_pid:
+                        stopped = magpie_gateway.stop_magpie()
+                    fake_proc.terminate.assert_called_once()
+                    term_pid.assert_not_called()
+                    self.assertFalse(pid_path.exists())
+                    self.assertTrue(stopped["gateway_detected"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

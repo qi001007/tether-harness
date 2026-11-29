@@ -174,3 +174,34 @@ test('the same APP window uses the verified local identity after device enrollme
     await new Promise((resolve) => node.close(resolve))
   }
 })
+
+test('the local proxy allows POST /api/admin/handoff without path_denied while keeping other /api/admin paths closed', async () => {
+  const hub = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/api/admin/handoff') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ code: 'handoff-ok' }))
+      return
+    }
+    res.writeHead(404, { 'content-type': 'application/json' }).end('{}')
+  })
+  const port = await listen(hub)
+  const app = createWebServer({ controller: 'http://127.0.0.1:' + port, port: 0, accessToken: 'owner-token' })
+  const base = await app.listen()
+  try {
+    const cookie = await proxySession(base)
+    const handoff = await fetch(base + '/api/admin/handoff', {
+      method: 'POST',
+      headers: { cookie, origin: base, 'content-type': 'application/json' },
+      body: '{}'
+    })
+    assert.equal(handoff.status, 200)
+    assert.deepEqual(await handoff.json(), { code: 'handoff-ok' })
+
+    const denied = await fetch(base + '/api/admin/users', { headers: { cookie } })
+    assert.equal(denied.status, 403)
+    const body = await denied.json()
+    assert.equal(body.detail && body.detail.code, 'path_denied')
+  } finally {
+    await app.close()
+    await new Promise((resolve) => hub.close(resolve))
+  }
+})

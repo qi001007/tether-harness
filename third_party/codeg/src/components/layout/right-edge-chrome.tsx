@@ -1,10 +1,25 @@
 "use client"
 
-import { PanelRight, SquareTerminal } from "lucide-react"
-import { useTranslations } from "next-intl"
+import {
+  Activity,
+  Columns2,
+  PanelBottom,
+  PanelRight,
+  Terminal,
+} from "lucide-react"
+import { useLocale, useTranslations } from "next-intl"
+import { TetherTerminalIcon } from "@/components/icons/tether-icons"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
+import { useTabActions, useTabStore } from "@/contexts/tab-context"
 import { useTerminalContext } from "@/contexts/terminal-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { WorkbenchRouteChromeActions } from "@/components/workbench/workbench-content"
@@ -13,7 +28,28 @@ import { useIsMac } from "@/hooks/use-is-mac"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useZoomLevel } from "@/hooks/use-appearance"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
+import { tetherPickMode } from "@/lib/tether-folder-pick"
+import {
+  isHerdrSupportedAgent,
+  launchHerdrViaHost,
+  readHostHerdrAvailable,
+} from "@/lib/tether-magpie"
 import { rightChromeClusterWidth } from "@/lib/window-chrome"
+
+const AGENT_CLI_CMD: Record<string, string> = {
+  codex: "codex",
+  qoder: "qoder",
+  gemini: "gemini",
+  claude_code: "claude",
+  open_code: "opencode",
+  open_claw: "openclaw",
+  code_buddy: "codebuddy",
+  kimi_code: "kimi",
+  qwen_code: "qwen",
+  minimax_code: "mcode",
+  command_code: "command-code",
+  cursor: "cursor-agent",
+}
 
 /**
  * Contents of the window's fixed top-RIGHT chrome overlay: terminal + aux-panel
@@ -28,20 +64,26 @@ import { rightChromeClusterWidth } from "@/lib/window-chrome"
  */
 export function RightEdgeChrome() {
   const tTitleBar = useTranslations("Folder.folderTitleBar")
+  const locale = useLocale()
+  const isZh = locale.startsWith("zh")
   const { activeFolder } = useActiveFolder()
   const isChatMode = useIsActiveChatMode()
-  // Full-page workbench routes (tasks / automations) overlay the workspace the
-  // terminal and aux panel live in — toggling them there is invisible, so the
-  // two buttons hide and the route's own page-level controls take their slots
-  // (WorkbenchRouteChromeActions below). The way OUT of such a route is the
-  // breadcrumb button at the head of its title (see WorkbenchPageTitle), not
-  // this corner.
   const { isConversations } = useWorkbenchRoute()
   const { isOpen: auxPanelOpen, toggle: toggleAuxPanel } = useAuxPanelContext()
   const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
+  const { openTerminalTab, openSplitTerminals } = useTabActions()
+  const activeAgentType = useTabStore(
+    (state) =>
+      state.tabs.find((tab) => tab.id === state.activeTabId)?.agentType ??
+      "codex"
+  )
   const isMac = useIsMac()
   const { shortcuts } = useShortcutSettings()
   const { zoomLevel } = useZoomLevel()
+  const embedded = tetherPickMode() !== ""
+  const herdrAvailable = readHostHerdrAvailable()
+  const showHerdrOption =
+    embedded && herdrAvailable !== false && isHerdrSupportedAgent(activeAgentType)
 
   return (
     <div
@@ -53,19 +95,82 @@ export function RightEdgeChrome() {
       <div className="flex items-center gap-1 pr-3">
         {isConversations && (
           <>
-            <Button
-              variant="ghost"
-              size="icon"
-              className={`h-6 w-6 hover:bg-foreground/10 hover:text-foreground/80 dark:hover:bg-foreground/10 ${terminalOpen ? "bg-accent" : ""}`}
-              onClick={() => toggleTerminal()}
-              disabled={!activeFolder}
-              title={tTitleBar("withShortcut", {
-                label: tTitleBar("toggleTerminal"),
-                shortcut: formatShortcutLabel(shortcuts.toggle_terminal, isMac),
-              })}
-            >
-              <SquareTerminal className="h-3.5 w-3.5" />
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className={`h-6 w-6 hover:bg-foreground/10 hover:text-foreground/80 dark:hover:bg-foreground/10 ${terminalOpen ? "bg-accent" : ""}`}
+                  disabled={!activeFolder}
+                  title={tTitleBar("withShortcut", {
+                    label: tTitleBar("toggleTerminal"),
+                    shortcut: formatShortcutLabel(shortcuts.toggle_terminal, isMac),
+                  })}
+                  aria-label={tTitleBar("toggleTerminal")}
+                >
+                  <TetherTerminalIcon className="h-3.5 w-3.5" strokeWidth={1.75} />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-44">
+                <DropdownMenuItem onSelect={() => toggleTerminal()}>
+                  <PanelBottom className="h-3.5 w-3.5" />
+                  <span>{isZh ? "底部终端面板" : "Bottom Terminal Panel"}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!activeFolder}
+                  onSelect={() => {
+                    if (!activeFolder) return
+                    const cmd = AGENT_CLI_CMD[activeAgentType]
+                    openTerminalTab(activeFolder.id, activeFolder.path, {
+                      agentType: activeAgentType,
+                      title: `${isZh ? "终端" : "Terminal"} · ${activeFolder.name}`,
+                      ...(cmd ? { initialCommand: cmd } : {}),
+                    })
+                  }}
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  <span>{isZh ? "新建终端标签" : "New Terminal Tab"}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!activeFolder}
+                  onSelect={() => {
+                    if (!activeFolder) return
+                    const cmd = AGENT_CLI_CMD[activeAgentType]
+                    openSplitTerminals(activeFolder.id, activeFolder.path, {
+                      primary: {
+                        agentType: activeAgentType,
+                        title: cmd
+                          ? `${activeAgentType} ${isZh ? "终端" : "Terminal"}`
+                          : `${isZh ? "终端" : "Terminal"} · ${activeFolder.name}`,
+                        ...(cmd ? { initialCommand: cmd } : {}),
+                      },
+                      secondary: {
+                        agentType: activeAgentType,
+                        title: `${isZh ? "终端" : "Terminal"} · ${activeFolder.name}`,
+                      },
+                    })
+                  }}
+                >
+                  <Columns2 className="h-3.5 w-3.5" />
+                  <span>{isZh ? "左右分屏终端" : "Split Terminals"}</span>
+                </DropdownMenuItem>
+                {showHerdrOption ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      disabled={!activeFolder}
+                      onSelect={() => {
+                        if (!activeFolder) return
+                        launchHerdrViaHost(activeFolder.path, activeAgentType)
+                      }}
+                    >
+                      <Activity className="h-3.5 w-3.5" />
+                      <span>{isZh ? "Herdr 多窗格终端" : "Herdr Multi-Pane"}</span>
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
               variant="ghost"
               size="icon"

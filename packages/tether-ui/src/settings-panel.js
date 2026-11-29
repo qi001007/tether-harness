@@ -7,7 +7,7 @@ const AVATAR_OUTPUT = 256
 export function createSettingsPanel(React) {
   const h = React.createElement
   const { FloatingWindow } = createFloatingWindow(React)
-  const { StyledSelect, SegmentedControl } = createUiControls(React)
+  const { StyledSelect, SegmentedControl, updateSlidingHighlight } = createUiControls(React)
   const ink = 'var(--dsw-alias-label-primary, #101828)'
   const sub = 'var(--dsw-alias-label-secondary, #475467)'
   const mute = 'var(--dsw-alias-label-tertiary, #667085)'
@@ -46,7 +46,7 @@ export function createSettingsPanel(React) {
 
   function SettingsPanel({ open, onClose, Glyph, accountEmail = '', accountRole = '', accountName = '',
     accountAvatar = '', accountStats = null, onAvatarChange, onAccountNameChange, initialSection = 'general',
-    server = '', adminPortalUrl = '', connection = {}, device = {}, versions = {}, update = null, dsh = null, dshBusy = '',
+    server = '', adminPortalUrl = '', onOpenAdminConsole, connection = {}, device = {}, versions = {}, update = null, dsh = null, dshBusy = '',
     onDshStart, onDshInstall, extraSections = [],
     onRefreshConnection, onConfigureConnection, onOpenNetworkLinks, onOpenRelay,
     onRestartNode, onLogout, onPasswordChanged, passwordChangeAvailable = true,
@@ -138,7 +138,9 @@ export function createSettingsPanel(React) {
     const [delegationCacheMb, setDelegationCacheMb] = React.useState(() => {
       try { const v = Number(localStorage.getItem('tether.delegationCacheMb')); return Number.isFinite(v) && v >= 16 ? v : 128 } catch (_) { return 128 }
     })
-    const [adminCopied, setAdminCopied] = React.useState(false)
+    const [adminOpening, setAdminOpening] = React.useState(false)
+    const [adminError, setAdminError] = React.useState('')
+    const navRef = React.useRef(null)
     const emitSettingsSync = React.useCallback((patch) => {
       if (typeof window === 'undefined') return
       try {
@@ -215,6 +217,23 @@ export function createSettingsPanel(React) {
       window.addEventListener('keydown', onKey)
       return () => window.removeEventListener('keydown', onKey)
     }, [crop])
+    const useIsoLayoutEffect = React.useLayoutEffect || React.useEffect
+    useIsoLayoutEffect(() => {
+      const el = navRef.current
+      if (!open || !el || typeof updateSlidingHighlight !== 'function') return undefined
+      const sync = () => {
+        if (updateSlidingHighlight(el, '[data-nav-item="true"]', '[aria-current="page"]')) {
+          el.setAttribute('data-sliding', 'true')
+        }
+      }
+      sync()
+      if (typeof ResizeObserver === 'function') {
+        const ro = new ResizeObserver(sync)
+        ro.observe(el)
+        return () => ro.disconnect()
+      }
+      return undefined
+    }, [open, section, narrowLayout])
     if (!open) return null
     const status = connection.status || 'unknown'
     const roleLabel = accountRole === 'owner' ? '所有者' : accountRole === 'member' ? '成员' : accountRole === 'admin' ? '管理员' : accountRole || ''
@@ -433,25 +452,60 @@ export function createSettingsPanel(React) {
           boxShadow: '0 0 0 1px ' + line
         }
       }, Glyph ? h(Glyph, { name: 'camera', size: 12 }) : '✎'))
+    const isOwner = accountRole === 'owner'
+    const openOwnerConsole = async () => {
+      if (!isOwner || adminOpening) return
+      setAdminError('')
+      if (typeof onOpenAdminConsole === 'function') {
+        setAdminOpening(true)
+        try {
+          await onOpenAdminConsole()
+        } catch (error) {
+          setAdminError(String((error && error.message) || error || '控制台打开失败'))
+        } finally {
+          setAdminOpening(false)
+        }
+        return
+      }
+      if (adminPortalUrl && typeof window !== 'undefined') {
+        window.open(adminPortalUrl, '_blank', 'noopener,noreferrer')
+      }
+    }
     const profileCard = h('div', { style: { ...cardStyle, position: 'relative' } },
-      avatar ? h('button', {
-        type: 'button', onClick: removeAvatar, title: '移除头像', 'aria-label': '移除头像', className: 'tether-hover',
-        style: { position: 'absolute', top: 10, right: 10, width: 26, height: 26, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: mute, cursor: 'pointer' }
-      }, Glyph ? h(Glyph, { name: 'trash', size: 14 }) : '×') : null,
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 14, minWidth: 0, paddingRight: 28 } },
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 } },
         avatarView,
-        h('div', { style: { minWidth: 0, display: 'grid', gap: 3, flex: '1 1 auto' } },
-          h('div', { style: { fontSize: 13.5, fontWeight: 600, color: ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, accountEmail || '未登录'),
-          roleLabel ? h('div', { style: { fontSize: 12, color: mute } }, roleLabel) : null)),
+        h('div', { style: { minWidth: 0, display: 'grid', gap: 4, flex: '1 1 auto' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
+            h('span', { style: { fontSize: 14.5, fontWeight: 600, color: ink, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, accountName || accountEmail || '未登录'),
+            h('button', {
+              type: 'button', onClick: startNameEdit, title: '编辑显示名称', 'aria-label': '编辑显示名称', className: 'tether-hover',
+              style: { width: 24, height: 24, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: mute, cursor: 'pointer' }
+            }, Glyph ? h(Glyph, { name: 'pencil', size: 13 }) : '✎')),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' } },
+            accountName && accountEmail ? h('span', { style: { fontSize: 12, color: mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, accountEmail) : null,
+            roleLabel ? h('span', {
+              style: {
+                display: 'inline-flex', alignItems: 'center', gap: 4, height: 20, padding: '0 8px', borderRadius: 999,
+                fontSize: 11, fontWeight: 500,
+                background: isOwner ? 'color-mix(in srgb, ' + blue + ' 12%, transparent)' : panel,
+                color: isOwner ? blue : sub
+              }
+            }, Glyph ? h(Glyph, { name: isOwner ? 'shield' : 'user', size: 11 }) : null, roleLabel) : null)),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flex: '0 0 auto' } },
+          isOwner && (typeof onOpenAdminConsole === 'function' || adminPortalUrl) ? h('button', {
+            type: 'button', onClick: openOwnerConsole, disabled: adminOpening,
+            title: '控制台', 'aria-label': '控制台', className: 'tether-hover',
+            style: { ...primary, height: 30, padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 6, opacity: adminOpening ? 0.6 : 1, cursor: adminOpening ? 'default' : 'pointer' }
+          },
+            adminOpening && Glyph ? h('span', { className: 'tether-spin', style: { display: 'grid', placeItems: 'center' } }, h(Glyph, { name: 'refresh', size: 13 }))
+              : (Glyph ? h(Glyph, { name: 'globe', size: 13 }) : null),
+            '控制台') : null,
+          avatar ? h('button', {
+            type: 'button', onClick: removeAvatar, title: '移除头像', 'aria-label': '移除头像', className: 'tether-hover',
+            style: { width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: mute, cursor: 'pointer' }
+          }, Glyph ? h(Glyph, { name: 'trash', size: 14 }) : '×') : null)),
       avatarError ? h('div', { role: 'alert', style: { marginTop: 8, color: danger, fontSize: 11.5 } }, avatarError) : null,
-      h('div', { style: { height: 1, background: line, margin: '14px 0' } }),
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, minHeight: 36 } },
-        h('span', { style: { width: 78, flex: '0 0 auto', fontSize: 12, color: mute } }, '显示名称'),
-        h('span', { style: { flex: '1 1 auto', minWidth: 0, fontSize: 13, color: accountName ? ink : mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, accountName || '未设置'),
-        h('button', {
-          type: 'button', onClick: startNameEdit, title: '编辑显示名称', 'aria-label': '编辑显示名称', className: 'tether-hover',
-          style: { width: 26, height: 26, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: mute, cursor: 'pointer' }
-        }, Glyph ? h(Glyph, { name: 'pencil', size: 14 }) : '✎')))
+      adminError ? h('div', { role: 'alert', style: { marginTop: 8, color: danger, fontSize: 11.5 } }, adminError) : null)
     const passwordInput = (key, label, value, onChange, visible, onToggle, autoComplete) => {
       const error = passwordTouched[key] ? passwordRules[key] : ''
       return h('label', { style: { display: 'grid', gap: 6, fontSize: 12, color: sub } },
@@ -473,54 +527,35 @@ export function createSettingsPanel(React) {
           }, Glyph ? h(Glyph, { name: 'eye', size: 14 }) : null)),
         error ? h('div', { id: 'pw-' + key + '-error', role: 'alert', style: { color: danger, fontSize: 11.5 } }, error) : null)
     }
-    const securityCard = h('div', { style: cardStyle },
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, minHeight: 36 } },
-        h('span', { style: { flex: '1 1 auto', fontSize: 13, color: ink, fontWeight: 'var(--tether-strong, 500)' } }, '密码'),
+    const iconRowLabel = (iconName, label) => h('span', {
+      style: { display: 'inline-flex', alignItems: 'center', gap: 8, color: mute }
+    }, Glyph ? h(Glyph, { name: iconName, size: 14 }) : null, label)
+    const identityCard = card([
+      [iconRowLabel('shield', '身份'), passwordChangeAvailable ? '本地凭据' : 'Casdoor SSO'],
+      [iconRowLabel('monitor', '本机'), device && device.device_id ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+        h('span', { style: { width: 7, height: 7, borderRadius: 999, background: device.online ? success : mute } }),
+        device.name || device.device_id) : '未绑定'],
+      [iconRowLabel('devices', '在线设备'), accountStats ? h('span', { className: 'tether-num' }, String(accountStats.online || 0) + ' / ' + String(accountStats.total || 0)) : '—']
+    ])
+    const accountSection = h('div', { style: { display: 'grid', gap: 14, maxWidth: 540 } },
+      h('input', { ref: avatarInputRef, type: 'file', accept: 'image/*', onChange: loadAvatar, style: { display: 'none' } }),
+      profileCard,
+      identityCard,
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', paddingTop: 2 } },
         passwordChangeAvailable ? h('button', {
           type: 'button', onClick: openPassword, className: 'tether-hover',
-          style: { ...secondary, height: 28, padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 6 }
-        }, Glyph ? h(Glyph, { name: 'pencil', size: 13 }) : null, '修改密码')
-          : h('span', { style: { color: mute, fontSize: 11.5 } }, '由统一登录服务管理')))
-    const resolvedAdminUrl = (() => {
-      if (adminPortalUrl) return adminPortalUrl
-      if (!server) return ''
-      try { return new URL('/admin', server).href } catch (_) { return '' }
-    })()
-    const openAdminPortal = () => {
-      if (!resolvedAdminUrl || typeof window === 'undefined') return
-      window.open(resolvedAdminUrl, '_blank', 'noopener,noreferrer')
-    }
-    const copyAdminPortal = async () => {
-      if (!resolvedAdminUrl || typeof navigator === 'undefined' || !navigator.clipboard) return
-      try {
-        await navigator.clipboard.writeText(resolvedAdminUrl)
-        setAdminCopied(true)
-        setTimeout(() => setAdminCopied(false), 1500)
-      } catch (_) { /* clipboard unavailable */ }
-    }
-    const identityCard = card([
-      ['认证方式', passwordChangeAvailable ? '本地密码 / 令牌' : 'OIDC 统一身份'],
-      ['本地绑定', device && device.device_id ? ((device.name || device.device_id) + (device.online ? ' · 在线' : ' · 离线')) : '未绑定本机'],
-      ['在线设备', accountStats ? h('span', { className: 'tether-num' }, String(accountStats.online || 0) + ' / ' + String(accountStats.total || 0)) : '—'],
-      ['Hub 服务', server || '未配置']
-    ])
-    const accountSection = h('div', { style: { display: 'grid', gap: 18, maxWidth: 520 } },
-      h('input', { ref: avatarInputRef, type: 'file', accept: 'image/*', onChange: loadAvatar, style: { display: 'none' } }),
-      h('div', { style: { display: 'grid', gap: 8 } }, groupTitle('个人资料'), profileCard),
-      h('div', { style: { display: 'grid', gap: 8 } }, groupTitle('身份与设备绑定'), identityCard),
-      h('div', { style: { display: 'grid', gap: 8 } }, groupTitle('登录与安全'), securityCard),
-      accountSignedIn && typeof onLogout === 'function'
-        ? h('div', { style: { borderTop: '1px solid ' + line, paddingTop: 14, display: 'flex', alignItems: 'center', gap: 16 } },
+          style: { ...secondary, height: 30, padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 6 }
+        }, Glyph ? h(Glyph, { name: 'pencil', size: 13 }) : null, '修改密码') : null,
+        accountSignedIn && typeof onLogout === 'function' ? h(React.Fragment, null,
           h('button', {
             type: 'button', onClick: onLogout, className: 'tether-hover',
-            style: { ...secondary, height: 28, padding: '0 10px' }
-          }, '切换账号'),
+            style: { ...secondary, height: 30, padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 6 }
+          }, Glyph ? h(Glyph, { name: 'swap', size: 13 }) : null, '切换账号'),
           h('button', {
             type: 'button', onClick: onLogout, className: 'tether-hover',
-            style: { border: 0, background: 'transparent', padding: 0, color: danger, fontSize: 12.5, cursor: 'pointer' }
+            style: { marginLeft: 'auto', border: 0, background: 'transparent', padding: '0 6px', height: 30, color: danger, fontSize: 12.5, cursor: 'pointer' }
           }, '安全退出登录'))
-        : h('div', { style: { borderTop: '1px solid ' + line, paddingTop: 14, color: mute, fontSize: 12, lineHeight: 1.5 } },
-          '尚未登录'))
+          : h('span', { style: { color: mute, fontSize: 12 } }, '尚未登录')))
     const cropModal = crop ? h('div', {
       onPointerDown: (event) => { if (event.target === event.currentTarget) closeCrop() },
       style: { position: 'absolute', inset: 0, zIndex: 80, display: 'grid', placeItems: 'center', padding: 24, background: 'rgba(16,24,40,.45)' }
@@ -632,13 +667,10 @@ export function createSettingsPanel(React) {
               style: { ...primary, height: 28, padding: '0 12px', opacity: busy === 'password' ? 0.5 : 1, cursor: busy === 'password' ? 'default' : 'pointer' }
             }, busy === 'password' ? '更新中…' : '更新密码')))))
       : null
-    const scopeHeader = (title, scope) => h('div', {
+    const scopeHeader = (title) => h('div', {
       style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 4 }
     },
-      h('strong', { style: { fontSize: 15, color: ink, fontWeight: 'var(--tether-strong, 600)' } }, title),
-      scope ? h('span', {
-        style: { fontSize: 11, lineHeight: '20px', padding: '0 8px', borderRadius: 6, background: panel, border: '1px solid ' + line, color: mute, flex: '0 0 auto' }
-      }, scope) : null)
+      h('strong', { style: { fontSize: 15, color: ink, fontWeight: 'var(--tether-strong, 600)' } }, title))
     const ACCENT_CHOICES = [
       { id: 'neutral', label: '中性灰', swatch: '#334155' },
       { id: 'blue', label: '钴蓝', swatch: '#2563eb' },
@@ -647,11 +679,90 @@ export function createSettingsPanel(React) {
       { id: 'orange', label: '琥珀橙', swatch: '#ea580c' },
       { id: 'rose', label: '玫红', swatch: '#e11d48' }
     ]
+    const activeAccentSwatch = (ACCENT_CHOICES.find((choice) => choice.id === accentPref) || ACCENT_CHOICES[1]).swatch
+    const themePreviewSvg = (mode) => {
+      const palette = (isDark) => ({
+        shell: isDark ? '#121418' : '#ECEFF4',
+        canvas: isDark ? '#1F242D' : '#FFFFFF',
+        bar: isDark ? '#2F3643' : '#DCE2EC',
+        line: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(16,24,40,0.10)',
+        mute: isDark ? '#475569' : '#CBD5E1'
+      })
+      if (mode === 'system') {
+        const l = palette(false)
+        const d = palette(true)
+        const clipBase = 'tether-theme-split-' + (accentPref || 'blue')
+        return h('svg', { width: '100%', height: 58, viewBox: '0 0 112 58', fill: 'none', 'aria-hidden': true, style: { display: 'block', borderRadius: 7 } },
+          h('defs', null,
+            h('clipPath', { id: clipBase + '-l' }, h('rect', { x: 0, y: 0, width: 56, height: 58 })),
+            h('clipPath', { id: clipBase + '-r' }, h('rect', { x: 56, y: 0, width: 56, height: 58 }))),
+          h('g', { clipPath: 'url(#' + clipBase + '-l)' },
+            h('rect', { x: 0, y: 0, width: 112, height: 58, rx: 7, fill: l.shell }),
+            h('rect', { x: 24, y: 12, width: 84, height: 42, rx: 5, fill: l.canvas }),
+            h('rect', { x: 6, y: 14, width: 12, height: 4, rx: 2, fill: activeAccentSwatch }),
+            h('rect', { x: 6, y: 22, width: 10, height: 3, rx: 1.5, fill: l.bar }),
+            h('rect', { x: 32, y: 20, width: 32, height: 5, rx: 2.5, fill: activeAccentSwatch }),
+            h('rect', { x: 32, y: 30, width: 48, height: 4, rx: 2, fill: l.bar })),
+          h('g', { clipPath: 'url(#' + clipBase + '-r)' },
+            h('rect', { x: 0, y: 0, width: 112, height: 58, rx: 7, fill: d.shell }),
+            h('rect', { x: 24, y: 12, width: 84, height: 42, rx: 5, fill: d.canvas }),
+            h('rect', { x: 32, y: 20, width: 32, height: 5, rx: 2.5, fill: activeAccentSwatch }),
+            h('rect', { x: 32, y: 30, width: 56, height: 4, rx: 2, fill: d.bar }),
+            h('rect', { x: 32, y: 39, width: 40, height: 4, rx: 2, fill: d.mute })),
+          h('line', { x1: 56, y1: 2, x2: 56, y2: 56, stroke: 'rgba(148,163,184,0.35)', strokeWidth: 1 }),
+          h('rect', { x: 0.5, y: 0.5, width: 111, height: 57, rx: 6.5, stroke: 'rgba(148,163,184,0.28)' }))
+      }
+      const p = palette(mode === 'dark')
+      return h('svg', { width: '100%', height: 58, viewBox: '0 0 112 58', fill: 'none', 'aria-hidden': true, style: { display: 'block', borderRadius: 7 } },
+        h('rect', { x: 0, y: 0, width: 112, height: 58, rx: 7, fill: p.shell }),
+        h('circle', { cx: 10, cy: 7, r: 2, fill: p.mute }),
+        h('circle', { cx: 16, cy: 7, r: 2, fill: p.mute }),
+        h('rect', { x: 24, y: 12, width: 84, height: 42, rx: 5, fill: p.canvas }),
+        h('rect', { x: 6, y: 14, width: 12, height: 4, rx: 2, fill: activeAccentSwatch }),
+        h('rect', { x: 6, y: 22, width: 10, height: 3, rx: 1.5, fill: p.bar }),
+        h('rect', { x: 6, y: 28, width: 11, height: 3, rx: 1.5, fill: p.bar }),
+        h('rect', { x: 32, y: 20, width: 34, height: 5, rx: 2.5, fill: activeAccentSwatch }),
+        h('rect', { x: 32, y: 30, width: 60, height: 4, rx: 2, fill: p.bar }),
+        h('rect', { x: 32, y: 39, width: 42, height: 4, rx: 2, fill: p.mute }),
+        h('rect', { x: 0.5, y: 0.5, width: 111, height: 57, rx: 6.5, stroke: p.line }))
+    }
+    const THEME_CARDS = [
+      { value: 'light', label: '浅色' },
+      { value: 'dark', label: '暗色' },
+      { value: 'system', label: '跟随系统' }
+    ]
     const settingGroupStyle = { borderRadius: 10, padding: '12px 14px', background: panel, display: 'grid', gap: 12 }
     const settingRowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, minHeight: 32 }
-    const generalSection = h('div', { style: { display: 'grid', gap: 16, maxWidth: 560 } },
-      scopeHeader('常规与外观', '本机 · 双端同步'),
+    const generalSection = h('div', { style: { display: 'grid', gap: 14, maxWidth: 560 } },
+      scopeHeader('常规与外观'),
       h('div', { style: settingGroupStyle },
+        h('div', { style: { display: 'grid', gap: 8 } },
+          h('span', { style: { fontSize: 13, color: ink } }, '外观'),
+          h('div', { role: 'radiogroup', 'aria-label': '外观主题', style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 } },
+            THEME_CARDS.map((cardItem) => {
+              const selected = themeMode === cardItem.value
+              return h('button', {
+                key: cardItem.value,
+                type: 'button',
+                role: 'radio',
+                'aria-checked': selected,
+                'aria-label': cardItem.label,
+                onClick: () => {
+                  setThemeMode(cardItem.value)
+                  try { localStorage.setItem('tether.theme', cardItem.value) } catch (_) { /* storage unavailable */ }
+                  emitSettingsSync({ theme: cardItem.value })
+                },
+                style: {
+                  display: 'grid', gap: 6, padding: 6, borderRadius: 10, cursor: 'pointer', font: 'inherit',
+                  border: '1.5px solid ' + (selected ? blue : line),
+                  background: selected ? 'color-mix(in srgb, ' + blue + ' 6%, ' + bg + ')' : bg,
+                  boxShadow: selected ? '0 0 0 2px color-mix(in srgb, ' + blue + ' 18%, transparent)' : 'none',
+                  transition: 'border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms'
+                }
+              },
+                themePreviewSvg(cardItem.value),
+                h('span', { style: { fontSize: 12, fontWeight: selected ? 600 : 400, color: selected ? blue : sub, textAlign: 'center' } }, cardItem.label))
+            }))),
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '界面语言'),
           h(SegmentedControl, {
@@ -665,22 +776,6 @@ export function createSettingsPanel(React) {
               setLocalePref(next)
               try { localStorage.setItem('tether.locale', next) } catch (_) { /* storage unavailable */ }
               emitSettingsSync({ locale: next })
-            }
-          })),
-        h('div', { style: settingRowStyle },
-          h('span', { style: { fontSize: 13, color: ink } }, '外观主题'),
-          h(SegmentedControl, {
-            value: themeMode,
-            ariaLabel: '外观主题',
-            options: [
-              { value: 'system', label: '跟随系统' },
-              { value: 'light', label: '浅色' },
-              { value: 'dark', label: '暗色' }
-            ],
-            onChange: (next) => {
-              setThemeMode(next)
-              try { localStorage.setItem('tether.theme', next) } catch (_) { /* storage unavailable */ }
-              emitSettingsSync({ theme: next })
             }
           })),
         h('div', { style: settingRowStyle },
@@ -814,7 +909,7 @@ export function createSettingsPanel(React) {
             emitSettingsSync({ autoCheckUpdates: next })
           }, '自动检查更新'))))
     const connectionSection = h('div', { style: { display: 'grid', gap: 12, maxWidth: 560 } },
-      scopeHeader('连接与网络', '私网'),
+      scopeHeader('连接与网络'),
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 24 } },
         h('span', { style: { flex: '1 1 auto', fontSize: 12, color: mute } }, '服务器'),
         h('button', {
@@ -827,8 +922,7 @@ export function createSettingsPanel(React) {
         ['状态', h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
           h('span', { style: { width: 7, height: 7, borderRadius: 4, background: dotColor } }), statusLabel)],
         ['最近检测', timeText(connection.checkedAt)],
-        ['响应', Number.isFinite(connection.durationMs) ? connection.durationMs + ' ms' : '—'],
-        resolvedAdminUrl ? ['Web 后台', resolvedAdminUrl] : null
+        ['响应', Number.isFinite(connection.durationMs) ? connection.durationMs + ' ms' : '—']
       ]),
       h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
         typeof onConfigureConnection === 'function' ? h('button', {
@@ -839,33 +933,22 @@ export function createSettingsPanel(React) {
         }, Glyph ? h(Glyph, { name: 'link', size: 13 }) : null, '连接管理') : null,
         typeof onOpenRelay === 'function' ? h('button', {
           type: 'button', onClick: onOpenRelay, style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
-        }, Glyph ? h(Glyph, { name: 'transfer', size: 13 }) : null, '自动中转') : null,
-        resolvedAdminUrl ? h('button', {
-          type: 'button', onClick: openAdminPortal, style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
-        }, Glyph ? h(Glyph, { name: 'globe', size: 13 }) : null, '打开 Web 管理后台') : null,
-        resolvedAdminUrl ? h('button', {
-          type: 'button', onClick: copyAdminPortal, title: '复制后台地址',
-          style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
-        }, Glyph ? h(Glyph, { name: 'copy', size: 13 }) : null, adminCopied ? '已复制' : '复制后台 URL') : null))
-    const workspaceSection = h('div', { style: { display: 'grid', gap: 16, maxWidth: 560 } },
-      scopeHeader('工作区与智能体', '本机 · 双端同步'),
+        }, Glyph ? h(Glyph, { name: 'transfer', size: 13 }) : null, '自动中转') : null))
+    const workspaceSection = h('div', { style: { display: 'grid', gap: 14, maxWidth: 560 } },
+      scopeHeader('工作区与智能体'),
       h('div', { style: settingGroupStyle },
         h('div', {
-          title: '切换设备时保留最近三个原生工作区；关闭后释放后台页面',
+          title: '最多 3 台',
           style: settingRowStyle
         },
-          h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
-            h('div', { style: { fontSize: 13, color: ink } }, '保留最近设备工作区'),
-            h('div', { style: { marginTop: 2, fontSize: 11.5, color: mute } }, '最多 3 台')),
+          h('span', { style: { fontSize: 13, color: ink } }, '保留最近设备工作区'),
           toggle(keepSurfaces, (next) => {
             setKeepSurfaces(next)
             try { localStorage.setItem('tether.keepSurfaces', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
             emitSettingsSync({ keepSurfaces: next })
           }, '保留最近设备工作区')),
         h('div', { style: settingRowStyle },
-          h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
-            h('div', { style: { fontSize: 13, color: ink } }, '对话流与切换微动效'),
-            h('div', { style: { marginTop: 2, fontSize: 11.5, color: mute } }, '物理过渡与流式滚动动画')),
+          h('span', { style: { fontSize: 13, color: ink } }, '对话流与切换微动效'),
           toggle(chatAnimationsPref, (next) => {
             setChatAnimationsPref(next)
             try { localStorage.setItem('tether.chatAnimations', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
@@ -982,10 +1065,7 @@ export function createSettingsPanel(React) {
     ]
     const aboutSection = h('div', { style: { display: 'grid', gap: 14 } },
       h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 } },
-        h('div', { style: { fontSize: 17, fontWeight: 600, color: ink } }, 'Tether'),
-        resolvedAdminUrl ? h('button', {
-          type: 'button', onClick: openAdminPortal, style: { ...secondary, height: 28, padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 6 }
-        }, Glyph ? h(Glyph, { name: 'globe', size: 13 }) : null, 'Hub 管理后台') : null),
+        h('div', { style: { fontSize: 17, fontWeight: 600, color: ink } }, 'Tether')),
       card(versionRows),
       h('div', { style: { display: 'grid', gap: 8 } },
         h('div', { style: { fontSize: 13, fontWeight: 600, color: ink } }, '组件来源与许可'),
@@ -1000,9 +1080,7 @@ export function createSettingsPanel(React) {
               h('span', { style: { color: ink, fontSize: 12 } }, item.name),
               h('span', { style: { color: mute, fontSize: 10.5 } }, item.license)),
             h('a', { href: item.url, target: '_blank', rel: 'noreferrer', style: { color: blue, fontSize: 11, flex: '0 0 auto', textDecoration: 'none' } }, '源码'),
-            item.notice ? h('a', { href: item.notice, target: '_blank', rel: 'noreferrer', style: { color: blue, fontSize: 11, flex: '0 0 auto', textDecoration: 'none' } }, 'NOTICE') : null)),
-          h('div', { style: { padding: '9px 10px', color: mute, fontSize: 10.5, lineHeight: 1.5, borderTop: '1px solid ' + line } },
-            'SFTPGo 仅使用开源核心，不包含其专有 WebAdmin 或 WebClient 网页。组件安装与运行状态按目标设备显示；完整第三方声明随应用发布。'))))
+            item.notice ? h('a', { href: item.notice, target: '_blank', rel: 'noreferrer', style: { color: blue, fontSize: 11, flex: '0 0 auto', textDecoration: 'none' } }, 'NOTICE') : null)))))
     const updateRow = (row, index) => {
       const chips = (row.products || []).map((product) => h('span', {
         key: product.label,
@@ -1110,24 +1188,27 @@ export function createSettingsPanel(React) {
       .filter((item) => item && item.id && item.id !== 'teams' && item.label && typeof item.render === 'function'))
     const current = sections.find((item) => item.id === section) || sections[0]
     const nav = h('div', {
-      className: 'tether-scroll',
+      ref: navRef,
+      className: 'tether-scroll tether-settings-nav',
       style: narrowLayout
-        ? { flex: '0 0 auto', padding: '8px 12px', background: panel, display: 'flex', flexDirection: 'row', gap: 4, overflowX: 'auto' }
-        : { width: 164, flex: '0 0 auto', padding: '12px 8px', background: panel, display: 'flex', flexDirection: 'column', gap: 4 }
+        ? { position: 'relative', flex: '0 0 auto', padding: '8px 12px', background: panel, display: 'flex', flexDirection: 'row', gap: 4, overflowX: 'auto' }
+        : { position: 'relative', width: 164, flex: '0 0 auto', padding: '12px 8px', background: panel, display: 'flex', flexDirection: 'column', gap: 4 }
     },
       sections.map((item) => h('button', {
         key: item.id, type: 'button', onClick: () => { setMessage(''); setSection(item.id) },
-        className: 'tether-hover', 'aria-current': current.id === item.id ? 'page' : undefined,
+        className: 'tether-hover',
+        'data-nav-item': 'true',
+        'aria-current': current.id === item.id ? 'page' : undefined,
         style: {
-          height: 32, padding: '0 10px', border: 0, borderRadius: 6, textAlign: 'left', flex: narrowLayout ? '0 0 auto' : undefined, whiteSpace: 'nowrap',
+          position: 'relative', zIndex: 1, height: 32, padding: '0 10px', border: 0, borderRadius: 6, textAlign: 'left', flex: narrowLayout ? '0 0 auto' : undefined, whiteSpace: 'nowrap',
           background: current.id === item.id ? 'var(--dsw-alias-interactive-bg-active, rgba(38,49,72,.10))' : 'transparent',
           color: current.id === item.id ? ink : sub, fontSize: 12.5, fontWeight: current.id === item.id ? 500 : 400, cursor: 'pointer', font: 'inherit'
         }
       }, item.label)))
     return h(React.Fragment, null,
+      h('style', null, '.tether-settings-nav[data-sliding="true"] button[aria-current="page"]{background:transparent !important;} .tether-settings-nav .tether-sliding-indicator{z-index:0;border-radius:6px;background:var(--dsw-alias-interactive-bg-active, rgba(38,49,72,.10));}'),
       h(FloatingWindow, {
         title: '设置',
-        subtitle: sectionScopes[current.id] || '',
         onClose,
         standalone,
         windowControls,
@@ -1138,7 +1219,7 @@ export function createSettingsPanel(React) {
       },
         h('div', { ref: layoutRef, style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: narrowLayout ? 'column' : 'row', background: panel } },
           nav,
-          h('div', { className: 'tether-scroll tether-pane-enter', style: { flex: '1 1 auto', minWidth: 0, overflowY: 'auto', padding: narrowLayout ? '16px' : '20px 24px', background: bg, borderTopLeftRadius: narrowLayout ? 0 : 12 } }, current.render()))),
+          h('div', { key: 'pane:' + current.id, className: 'tether-scroll tether-pane-enter', style: { flex: '1 1 auto', minWidth: 0, overflowY: 'auto', padding: narrowLayout ? '16px' : '20px 24px', background: bg, borderTopLeftRadius: narrowLayout ? 0 : 12 } }, current.render()))),
       cropModal,
       nameModal,
       passwordModal)

@@ -43,6 +43,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePlatform } from "@/hooks/use-platform"
+import { useSlidingHighlight } from "@/hooks/use-sliding-highlight"
 import { useZoomLevel } from "@/hooks/use-appearance"
 import { isDesktop } from "@/lib/platform"
 import { leftChromeReserve } from "@/lib/window-chrome"
@@ -101,11 +102,11 @@ function SidebarNavButton({
       title={label}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "group flex h-8 w-full items-center gap-[0.4375rem] rounded-full pl-[0.4375rem] pr-1.5",
+        "group relative z-10 flex h-8 w-full items-center gap-[0.4375rem] rounded-full pl-[0.4375rem] pr-1.5",
         "text-[0.875rem] text-sidebar-foreground outline-none",
-        "transition-colors duration-150 hover:bg-sidebar-accent",
+        "transition-colors duration-150",
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-        active && "bg-sidebar-primary/8"
+        active ? "font-medium" : "hover:bg-sidebar-accent"
       )}
     >
       <Icon className="h-[0.875rem] w-[0.875rem] shrink-0 text-muted-foreground" />
@@ -124,6 +125,8 @@ export function Sidebar() {
   const { zoomLevel } = useZoomLevel()
   const isMobile = useIsMobile()
   const listRef = useRef<SidebarConversationListHandle>(null)
+  const navRef = useRef<HTMLDivElement | null>(null)
+  useSlidingHighlight(navRef, routeId, '[aria-current="page"]')
   // On desktop the header's top-left is owned by the fixed window-chrome overlay
   // (sidebar toggle + remote); reserve exactly its width so the view controls
   // and drag region clear it. The reserve scales with the app zoom to track the
@@ -413,7 +416,7 @@ export function Sidebar() {
           center on the same 0.875rem rail axis as the folder/conversation icons in
           the list below. Each row is a `group` so trailing badges reveal on
           hover / keyboard focus. */}
-      <div className="flex shrink-0 flex-col gap-0.5 px-1.5 pt-1.5">
+      <div ref={navRef} className="relative flex shrink-0 flex-col gap-0.5 px-1.5 pt-1.5">
         <SidebarNavButton
           icon={Bot}
           label={tSettings("agents")}

@@ -12,6 +12,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { openUrl } from "@/lib/platform"
+import { tetherPickMode } from "@/lib/tether-folder-pick"
 import { describeAppUpdateError, usesTauriUpdater } from "@/lib/updater"
 import { cn } from "@/lib/utils"
 
@@ -118,7 +119,7 @@ export function StatusBarUpdate() {
   const [open, setOpen] = useState(false)
   const update = useAppUpdate()
 
-  if (!update) return null
+  if (tetherPickMode() !== "" || !update) return null
 
   const {
     state,

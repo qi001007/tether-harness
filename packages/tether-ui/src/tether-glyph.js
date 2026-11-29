@@ -65,7 +65,26 @@ const TETHER_GLYPHS = {
   rotateCw: ['M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8', 'M21 3v5h-5'],
   flipH: ['M12 3v18', 'M16 7l5 5-5 5V7Z', 'M8 7l-5 5 5 5V7Z'],
   maximize: ['M8 3H5a2 2 0 0 0-2 2v3', 'M21 8V5a2 2 0 0 0-2-2h-3', 'M3 16v3a2 2 0 0 0 2 2h3', 'M16 21h3a2 2 0 0 0 2-2v-3'],
-  copy: ['M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z', 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2']
+  copy: ['M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z', 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'],
+  osWindows: [
+    'M3.5 4.5 11 3.4v7.8H3.5V4.5Z',
+    'M12.8 3.2 20.5 2.2v9h-7.7v-8Z',
+    'M3.5 12.8H11v7.8l-7.5-1.1v-6.7Z',
+    'M12.8 12.8h7.7v9l-7.7-1.1v-7.9Z'
+  ],
+  osLinux: [
+    'M12 3c-2.6 0-4.2 1.8-4.2 4.3 0 1.4-.5 2.4-1.6 4-.9 1.3-1.4 2.7-1.2 4.2.3 2.1 2.2 3.5 7 3.5s6.7-1.4 7-3.5c.2-1.5-.3-2.9-1.2-4.2-1.1-1.6-1.6-2.6-1.6-4C16.2 4.8 14.6 3 12 3Z',
+    'M8.6 18.6c-.4-2.8.8-5.6 3.4-5.6s3.8 2.8 3.4 5.6',
+    'M10.3 8.4 12 9.8l1.7-1.4',
+    { d: 'M10.2 6.6h.01', strokeWidth: 2.1 },
+    { d: 'M13.8 6.6h.01', strokeWidth: 2.1 },
+    'M8.2 19.2 7 21h3',
+    'M15.8 19.2 17 21h-3'
+  ],
+  osMac: [
+    'M12.2 6.1c.2-1.8 1.6-3.1 3.4-3.1.1 1.8-1.4 3.1-3.4 3.1Z',
+    'M12 7.6c-1.3 0-2.1-.6-3.3-.6-2.5 0-4.4 2.1-4.4 5.2 0 4.1 2.7 8.4 5.1 8.4 1 0 1.6-.6 2.6-.6s1.6.6 2.6.6c1.9 0 3.9-2.4 4.7-4.9-2.2-.9-2.8-3.8-.5-5.3-.9-1.8-2.4-2.8-4.1-2.8-1.1 0-1.9 0-2.7 0Z'
+  ]
 }
 
 export function createGlyph(React) {
@@ -73,11 +92,13 @@ export function createGlyph(React) {
   const defaultStrokeWidth = typeof ICON_METRICS !== 'undefined' && ICON_METRICS && typeof ICON_METRICS.strokeWidth === 'number'
     ? ICON_METRICS.strokeWidth
     : 1.75
-  return function Glyph({ name, size = 16, stroke }) {
+  return function Glyph({ name, size = 16, stroke, className, style }) {
     const parts = Object.hasOwn(TETHER_GLYPHS, name) ? TETHER_GLYPHS[name] : []
     return h('svg', {
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-      strokeWidth: stroke == null ? defaultStrokeWidth : stroke, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true
+      strokeWidth: stroke == null ? defaultStrokeWidth : stroke, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      ...(className ? { className } : {}),
+      ...(style ? { style } : {})
     }, parts.map((part, index) => h('path', {
       key: index, ...(typeof part === 'string' ? { d: part } : part)
     })))

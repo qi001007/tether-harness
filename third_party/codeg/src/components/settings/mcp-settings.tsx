@@ -53,6 +53,7 @@ import {
 } from "@/lib/api"
 import { toLocalizedErrorMessage } from "@/lib/app-error"
 import { normalizeMcpType } from "@/lib/mcp-types"
+import { McpBrandIcon } from "@/components/icons/mcp-brand-icon"
 import { cn } from "@/lib/utils"
 import type {
   LocalMcpServer,
@@ -774,38 +775,50 @@ function McpAppCheckPill({
 function McpServerIcon({
   iconUrl,
   name,
+  serverId,
   monogramClassName,
 }: {
   iconUrl: string | null | undefined
   name: string
-  monogramClassName: string
+  serverId?: string
+  monogramClassName?: string
 }) {
-  // Track which URL failed instead of a boolean so a changed iconUrl
-  // automatically clears the failed state without an effect reset.
+  const normalizedUrl = iconUrl?.trim() || null
+  // Track loaded/failed URL by value so switching servers resets cleanly.
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
-  const failed = Boolean(iconUrl) && failedUrl === iconUrl
-
-  if (!iconUrl || failed) {
-    return (
-      <div
-        className={cn(
-          "h-full w-full flex items-center justify-center text-muted-foreground",
-          monogramClassName
-        )}
-      >
-        MCP
-      </div>
-    )
-  }
+  const failed = Boolean(normalizedUrl) && failedUrl === normalizedUrl
+  const loaded = Boolean(normalizedUrl) && loadedUrl === normalizedUrl && !failed
 
   return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={iconUrl}
-      alt={name}
-      className="h-full w-full object-cover"
-      onError={() => setFailedUrl(iconUrl)}
-    />
+    <div className="relative h-full w-full">
+      <McpBrandIcon
+        name={name}
+        serverId={serverId}
+        className={monogramClassName}
+      />
+      {normalizedUrl && !failed ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={normalizedUrl}
+          alt={name}
+          referrerPolicy="no-referrer"
+          className={cn(
+            "absolute inset-0 h-full w-full object-cover transition-opacity duration-150",
+            loaded ? "opacity-100" : "opacity-0"
+          )}
+          onLoad={(event) => {
+            const img = event.currentTarget
+            if (img.naturalWidth > 1 && img.naturalHeight > 1) {
+              setLoadedUrl(normalizedUrl)
+            } else {
+              setFailedUrl(normalizedUrl)
+            }
+          }}
+          onError={() => setFailedUrl(normalizedUrl)}
+        />
+      ) : null}
+    </div>
   )
 }
 
@@ -1821,6 +1834,7 @@ export function McpSettings() {
                                 <McpServerIcon
                                   iconUrl={item.icon_url}
                                   name={item.name}
+                                  serverId={item.server_id}
                                   monogramClassName="text-3xs"
                                 />
                               </div>
@@ -2198,6 +2212,7 @@ export function McpSettings() {
                         <McpServerIcon
                           iconUrl={marketDetail.icon_url}
                           name={marketDetail.name}
+                          serverId={marketDetail.server_id}
                           monogramClassName="text-xs"
                         />
                       </div>

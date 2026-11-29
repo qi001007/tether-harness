@@ -8,7 +8,8 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
-import { ChevronRightIcon, FileIcon } from "lucide-react"
+import { ChevronRightIcon } from "lucide-react"
+import { TetherFileIcon } from "@/components/icons/tether-icons"
 import {
   createContext,
   useCallback,
@@ -487,7 +488,7 @@ export const FileTreeFile = ({
                 chevron (no extra spacer in front of it), so a file and its
                 sibling directory line their names up at every depth. */}
             <FileTreeIcon>
-              {icon ?? <FileIcon className="size-4 text-muted-foreground" />}
+              {icon ?? <TetherFileIcon className="size-4 text-muted-foreground" strokeWidth={1.75} />}
             </FileTreeIcon>
             <FileTreeName>{name}</FileTreeName>
           </>

@@ -151,6 +151,90 @@ export const DESIGN_TOKENS = Object.freeze({
   liquidGlass: LIQUID_GLASS_STYLE
 })
 
+export const GLOBAL_SCROLLBAR_CSS = `
+  :root {
+    --tether-scrollbar-thumb: rgba(15, 23, 42, 0.22);
+    --tether-scrollbar-thumb-hover: rgba(15, 23, 42, 0.38);
+  }
+  [data-ds-dark-theme],
+  [data-theme="dark"],
+  .dark {
+    --tether-scrollbar-thumb: rgba(226, 232, 240, 0.24);
+    --tether-scrollbar-thumb-hover: rgba(226, 232, 240, 0.42);
+  }
+  *, .tether-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  *:hover, *:focus-within, .tether-scroll:hover, .tether-scroll:focus-within {
+    scrollbar-color: var(--tether-scrollbar-thumb) transparent;
+  }
+  *::-webkit-scrollbar,
+  .tether-scroll::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+  *::-webkit-scrollbar-track,
+  .tether-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb,
+  .tether-scroll::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 999px;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  *:hover::-webkit-scrollbar-thumb,
+  *:focus-within::-webkit-scrollbar-thumb,
+  .tether-scroll:hover::-webkit-scrollbar-thumb,
+  .tether-scroll:focus-within::-webkit-scrollbar-thumb {
+    background: var(--tether-scrollbar-thumb);
+  }
+  *::-webkit-scrollbar-thumb:hover,
+  .tether-scroll::-webkit-scrollbar-thumb:hover {
+    background: var(--tether-scrollbar-thumb-hover);
+  }
+  *::-webkit-scrollbar-corner,
+  .tether-scroll::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  .tether-sliding-indicator {
+    position: absolute;
+    left: 0;
+    top: 0;
+    pointer-events: none;
+    border-radius: var(--tether-radius-sm, 6px);
+    transition: transform var(--tether-duration-normal, 200ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+      width var(--tether-duration-normal, 200ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+      height var(--tether-duration-normal, 200ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+      opacity var(--tether-duration-fast, 150ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1));
+    will-change: transform;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tether-sliding-indicator {
+      transition: none;
+    }
+  }
+`
+
+export function injectGlobalScrollbarStyles(doc) {
+  const targetDoc = doc || (typeof document !== 'undefined' ? document : null)
+  if (!targetDoc || typeof targetDoc.getElementById !== 'function' || !targetDoc.head) return false
+  const styleId = 'tether-global-scrollbar-styles'
+  let styleEl = targetDoc.getElementById(styleId)
+  if (!styleEl && typeof targetDoc.createElement === 'function') {
+    styleEl = targetDoc.createElement('style')
+    styleEl.id = styleId
+    styleEl.textContent = GLOBAL_SCROLLBAR_CSS
+    targetDoc.head.appendChild(styleEl)
+    return true
+  }
+  if (styleEl && styleEl.textContent !== GLOBAL_SCROLLBAR_CSS) {
+    styleEl.textContent = GLOBAL_SCROLLBAR_CSS
+  }
+  return false
+}
+
 export function injectDesignTokenVars(rootEl) {
   const target = rootEl || (typeof document !== 'undefined' ? document.documentElement : null)
   const vars = {
@@ -182,5 +266,6 @@ export function injectDesignTokenVars(rootEl) {
       target.style.setProperty(name, value)
     }
   }
+  injectGlobalScrollbarStyles(target && target.ownerDocument ? target.ownerDocument : undefined)
   return vars
 }

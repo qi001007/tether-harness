@@ -11,6 +11,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react"
 import {
+  Activity,
   Blocks,
   BookOpenText,
   Bot,
@@ -23,7 +24,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  FolderOpen,
   GitFork,
   Info,
   KeyRound,
@@ -40,11 +40,14 @@ import {
   Server,
   ShieldCheck,
   Terminal,
-  TerminalSquare,
   Trash2,
 } from "lucide-react"
 import { toast } from "sonner"
 import { AgentIcon } from "@/components/agent-icon"
+import {
+  TetherFolderOpenIcon,
+  TetherTerminalIcon,
+} from "@/components/icons/tether-icons"
 import {
   DEEPSEEK_DEFAULT_BASE_URL,
   DeepSeekConfigPanel,
@@ -59,6 +62,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Switch } from "@/components/ui/switch"
@@ -70,6 +74,7 @@ import {
   type AgentsHomeConfigTab,
 } from "@/contexts/workbench-route-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
+import { useSlidingHighlight } from "@/hooks/use-sliding-highlight"
 import { isOpenCodeV1Release } from "@/lib/agent-version"
 import {
   acpDetectAgentLocalVersion,
@@ -84,6 +89,14 @@ import {
   listModelProviders,
 } from "@/lib/api"
 import { TetherAgentAccountsPanel } from "@/components/workspace/tether-agent-accounts-panel"
+import { tetherPickMode } from "@/lib/tether-folder-pick"
+import {
+  isHerdrSupportedAgent,
+  launchHerdrViaHost,
+  readHostHerdrAvailable,
+  requestTetherMagpieControl,
+  type MagpieHostInfo,
+} from "@/lib/tether-magpie"
 import {
   MODEL_PROVIDER_AGENT_TYPES,
   type AcpAgentInfo,
@@ -149,18 +162,6 @@ const SIDEBAR_MAX_WIDTH = 340
 type AgentPanelTab = "launch" | "auth" | "extensions"
 type ExtensionSubTab = "mcp" | "skills"
 type CodexLoginStatus = "idle" | "requesting" | "polling" | "success" | "error"
-
-type MagpieHostInfo = {
-  installed?: boolean
-  reachable?: boolean
-  gateway_detected?: boolean
-  verified?: boolean
-  running?: boolean
-  url?: string
-  openai_base_url?: string
-  anthropic_base_url?: string
-  models?: string[]
-}
 
 export type ExtensionsOverviewSource = {
   id: string
@@ -532,12 +533,16 @@ export function TetherAgentHome({
     readHostAgentAccountsBridge
   )
   const [magpieLinking, setMagpieLinking] = useState(false)
+  const [magpieBusy, setMagpieBusy] = useState(false)
   const [extensionsOverview, setExtensionsOverview] =
     useState<ExtensionsOverviewInfo | null>(readHostExtensionsOverview)
   const [sidebarWidth, setSidebarWidth] = useState<number>(
     readPersistedSidebarWidth
   )
   const resizeRafRef = useRef<number | null>(null)
+  const agentListRef = useRef<HTMLDivElement | null>(null)
+  const embeddedHost = tetherPickMode() !== ""
+  const herdrAvailable = readHostHerdrAvailable()
 
   const [preflightBusy, setPreflightBusy] = useState(false)
   const [preflightByAgent, setPreflightByAgent] = useState<
@@ -621,6 +626,11 @@ export function TetherAgentHome({
     : (list.find((agent) => agent.agent_type === selectedType) ??
       list[0] ??
       null)
+  useSlidingHighlight(
+    agentListRef,
+    selected?.agent_type ?? null,
+    '[data-active="true"]'
+  )
   const cli = selected ? AGENT_CLI[selected.agent_type] : undefined
   const ready = Boolean(selected?.enabled && selected?.available)
   const upgradeOpenCode = needsOpenCodeUpgrade(selected)
@@ -1028,7 +1038,10 @@ export function TetherAgentHome({
             </Button>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div
+            ref={agentListRef}
+            className="relative min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3"
+          >
             {list.map((agent) => {
               const active = selected?.agent_type === agent.agent_type
               const agentPre = preflightByAgent[agent.agent_type]
@@ -1047,13 +1060,14 @@ export function TetherAgentHome({
                 <button
                   key={agent.agent_type}
                   type="button"
+                  data-active={active ? "true" : undefined}
                   onClick={() => {
                     setRequestedType(null)
                     setSelectedType(agent.agent_type)
                   }}
                   title={agent.name}
                   className={cn(
-                    "group flex h-[42px] w-full items-center gap-3 rounded-[10px] px-2.5 text-left text-[13px] outline-none transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                    "group relative z-10 flex h-[42px] w-full items-center gap-3 rounded-[10px] px-2.5 text-left text-[13px] outline-none transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
                     active
                       ? "bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06),0_4px_12px_rgba(15,23,42,0.04)]"
                       : "text-muted-foreground hover:bg-background/60 hover:text-foreground",
@@ -1297,7 +1311,7 @@ export function TetherAgentHome({
                           }
                           className="rounded-l-[6px] rounded-r-none bg-background hover:bg-background/85"
                         >
-                          <TerminalSquare aria-hidden className="size-4" />
+                          <TetherTerminalIcon aria-hidden className="size-4" strokeWidth={1.75} />
                           {t("actions.terminal")}
                         </Button>
                         <DropdownMenu>
@@ -1319,7 +1333,7 @@ export function TetherAgentHome({
                                 onOpenTerminalTab(selected, { blank: false })
                               }
                             >
-                              <TerminalSquare className="size-4" />
+                              <TetherTerminalIcon className="size-4" strokeWidth={1.75} />
                               {t("actions.agentTerminal")}
                               {cli ? ` (${cli})` : ""}
                             </DropdownMenuItem>
@@ -1331,6 +1345,28 @@ export function TetherAgentHome({
                               <Terminal className="size-4" />
                               {t("actions.blankTerminal")}
                             </DropdownMenuItem>
+                            {herdrAvailable === true &&
+                            isHerdrSupportedAgent(selected.agent_type) &&
+                            selectedProject ? (
+                              <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  onSelect={() =>
+                                    launchHerdrViaHost(
+                                      selectedProject.path,
+                                      selected.agent_type
+                                    )
+                                  }
+                                >
+                                  <Activity className="size-4" />
+                                  <span>
+                                    {t("hints.runtimeEnv") === "运行环境"
+                                      ? "Herdr 多窗格终端"
+                                      : "Herdr Multi-Pane"}
+                                  </span>
+                                </DropdownMenuItem>
+                              </>
+                            ) : null}
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
@@ -1352,7 +1388,7 @@ export function TetherAgentHome({
                           className="ml-auto inline-flex max-w-[260px] items-center gap-1.5 truncate rounded-[6px] bg-background/90 px-2.5 py-1 text-xs text-muted-foreground"
                           title={selectedProject.path}
                         >
-                          <FolderOpen aria-hidden className="size-3.5 shrink-0" />
+                          <TetherFolderOpenIcon aria-hidden className="size-3.5 shrink-0" strokeWidth={1.75} />
                           <span className="truncate">
                             {selectedProject.name}
                           </span>
@@ -1391,7 +1427,7 @@ export function TetherAgentHome({
 
                     {!selectedProject ? (
                       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <FolderOpen aria-hidden className="size-3.5 shrink-0" />
+                        <TetherFolderOpenIcon aria-hidden className="size-3.5 shrink-0" strokeWidth={1.75} />
                         <span>{t("hints.selectProject")}</span>
                       </div>
                     ) : null}
@@ -1657,27 +1693,75 @@ export function TetherAgentHome({
                     }
                   />
 
-                  {magpieVerified ? (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-muted/55 px-4 py-3 text-xs">
-                      <div className="flex items-center gap-2">
-                        <Server aria-hidden className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <span className="font-medium text-foreground">
-                          {t("magpie.verified")}
-                        </span>
-                        <span className="font-mono text-[11px] text-muted-foreground">
-                          {magpieInfo?.openai_base_url ||
-                            "http://127.0.0.1:3425/v1"}
-                        </span>
+                  {(magpieInfo || embeddedHost) && (
+                    <div
+                      data-testid="magpie-gateway-card"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-muted/50 px-4 py-3 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Server
+                          aria-hidden
+                          className={cn(
+                            "size-3.5 shrink-0",
+                            magpieVerified
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : magpieInfo?.gateway_detected
+                                ? "text-amber-500"
+                                : "text-muted-foreground"
+                          )}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-foreground">
+                              {magpieVerified
+                                ? t("magpie.verified")
+                                : t("hints.runtimeEnv") === "运行环境"
+                                  ? "Magpie 本地网关"
+                                  : "Magpie Local Gateway"}
+                            </span>
+                            <span
+                              className={cn(
+                                "rounded-[6px] px-1.5 py-0.5 text-[10px] font-medium",
+                                magpieVerified
+                                  ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
+                                  : magpieInfo?.gateway_detected
+                                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                    : "bg-background/80 text-muted-foreground"
+                              )}
+                            >
+                              {magpieVerified
+                                ? t("hints.runtimeEnv") === "运行环境"
+                                  ? "已就绪"
+                                  : "Verified"
+                                : magpieInfo?.gateway_detected
+                                  ? t("hints.runtimeEnv") === "运行环境"
+                                    ? "已运行 · 待配账号"
+                                    : "Running · No models"
+                                  : magpieInfo?.installed
+                                    ? t("hints.runtimeEnv") === "运行环境"
+                                      ? "未启动"
+                                      : "Stopped"
+                                    : t("hints.runtimeEnv") === "运行环境"
+                                      ? "未安装"
+                                      : "Not installed"}
+                            </span>
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {magpieInfo?.openai_base_url ||
+                                "http://127.0.0.1:3425/v1"}
+                            </span>
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        {magpieInfo?.models?.length ? (
+                      <div className="flex items-center gap-2.5">
+                        {magpieVerified && magpieInfo?.models?.length ? (
                           <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                             {t("magpie.modelsReachable", {
                               count: magpieInfo.models.length,
                             })}
                           </span>
                         ) : null}
-                        {supportsModelProvider &&
+                        {magpieVerified &&
+                          supportsModelProvider &&
                           typeof createModelProvider === "function" &&
                           !providers.some(
                             (p) =>
@@ -1734,26 +1818,47 @@ export function TetherAgentHome({
                                 : "Connect Provider"}
                             </Button>
                           )}
+                        {embeddedHost &&
+                        (magpieInfo?.installed || magpieInfo?.gateway_detected || magpieVerified) ? (
+                          <div className="flex items-center gap-1.5">
+                            {magpieBusy ? (
+                              <Loader2 className="size-3 animate-spin text-muted-foreground" />
+                            ) : null}
+                            <Switch
+                              aria-label="Magpie"
+                              checked={Boolean(
+                                magpieVerified || magpieInfo?.gateway_detected
+                              )}
+                              disabled={magpieBusy}
+                              onCheckedChange={async (next) => {
+                                if (magpieBusy) return
+                                setMagpieBusy(true)
+                                try {
+                                  const nextStatus =
+                                    await requestTetherMagpieControl(
+                                      next ? "start" : "stop"
+                                    )
+                                  if (nextStatus) {
+                                    window.__tetherHostCapabilities = {
+                                      ...window.__tetherHostCapabilities,
+                                      magpie: nextStatus,
+                                    }
+                                    setMagpieInfo(nextStatus)
+                                  }
+                                } catch (err) {
+                                  toast.error(
+                                    err instanceof Error
+                                      ? err.message
+                                      : String(err)
+                                  )
+                                } finally {
+                                  setMagpieBusy(false)
+                                }
+                              }}
+                            />
+                          </div>
+                        ) : null}
                       </div>
-                    </div>
-                  ) : (magpieInfo?.installed || magpieInfo?.gateway_detected) && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-muted/45 px-4 py-2.5 text-xs text-muted-foreground">
-                      <div className="flex items-center gap-2">
-                        <Server aria-hidden className="size-3.5 text-amber-500" />
-                        <span>
-                          {magpieInfo.gateway_detected
-                            ? t("hints.runtimeEnv") === "运行环境"
-                              ? "Magpie 网关已运行（尚无可用模型，请先在 Magpie 配置订阅或 Provider）"
-                              : "Magpie gateway running (no models configured yet)"
-                            : t("hints.runtimeEnv") === "运行环境"
-                              ? "Magpie 已安装，本地网关未启动（magpie serve）"
-                              : "Magpie installed, local gateway not running (magpie serve)"}
-                        </span>
-                      </div>
-                      <span className="font-mono text-[11px]">
-                        {magpieInfo?.openai_base_url ||
-                          "http://127.0.0.1:3425/v1"}
-                      </span>
                     </div>
                   )}
 
@@ -2029,7 +2134,11 @@ export function TetherAgentHome({
                         </div>
                       }
                     >
-                      {extSubTab === "mcp" ? <McpSettings /> : <SkillsSettings />}
+                      {extSubTab === "mcp" ? (
+                        <McpSettings />
+                      ) : (
+                        <SkillsSettings preferredAgentType={selected.agent_type} />
+                      )}
                     </Suspense>
                   </div>
                 </div>

@@ -1,8 +1,8 @@
 :HL["/_next/static/chunks/06q8lm6y95ac4.css","style"]
-:HL["/_next/static/chunks/1nbie01v4rnkq.css","style"]
+:HL["/_next/static/chunks/18mftmbnevl4j.css","style"]
 :HL["/_next/static/chunks/09qn_ue6by9--.css","style"]
 :HC["/",""]
 3:[["children",{"s":"__PAGE__","h":160}]]
 2:[["children",{"s":"agents","h":96,"c":"$Q3"}]]
 1:[["children",{"s":"settings","h":64,"c":"$Q2"}]]
-0:{"b":"HkHf_PUM41zpbAPH5oD_f","t":{"t":{"s":"","h":16,"c":"$Q1"}}}
+0:{"b":"EED-pDrddkZkfZvtQzKkC","t":{"t":{"s":"","h":16,"c":"$Q1"}}}

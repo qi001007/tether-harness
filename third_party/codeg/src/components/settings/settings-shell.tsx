@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type ComponentType,
   type ReactNode,
@@ -21,6 +22,7 @@ import {
 } from "@/lib/transport/detect"
 import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { useSlidingHighlight } from "@/hooks/use-sliding-highlight"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 
 interface SettingsNavItem {
@@ -82,6 +84,8 @@ export function SettingsShell({ children }: SettingsShellProps) {
   const normalizedPathname = normalizePath(pathname)
   const isMobile = useIsMobile()
   const [navOpen, setNavOpen] = useState(false)
+  const navRef = useRef<HTMLElement | null>(null)
+  useSlidingHighlight(navRef, normalizedPathname, '[aria-current="page"]')
 
   useEffect(() => {
     document.title = `${t("title")} - codeg`
@@ -124,7 +128,7 @@ export function SettingsShell({ children }: SettingsShellProps) {
         {t("preferences")}
       </div>
       <ScrollArea className="min-h-0 flex-1">
-        <nav className="space-y-1">
+        <nav ref={navRef} className="relative space-y-1">
           {filteredNavItems.map((item) => {
             const Icon = item.icon
             const translationKey = `nav.${item.labelKey}` as const
@@ -134,9 +138,12 @@ export function SettingsShell({ children }: SettingsShellProps) {
             return (
               <Button
                 key={item.href}
-                variant={active ? "secondary" : "ghost"}
+                variant="ghost"
                 size="sm"
-                className={cn("w-full justify-start px-2")}
+                className={cn(
+                  "relative z-10 w-full justify-start px-2",
+                  active && "font-medium text-foreground hover:bg-transparent"
+                )}
                 type="button"
                 onClick={() => navigateTo(item.href)}
                 aria-current={active ? "page" : undefined}
