@@ -4,6 +4,8 @@
 - **协同制定**：Codex（`gpt-6.2-astra`）× `claude-architect`（`gemini-4-carbon-high`）× Coordinator
 - **开源对齐边界**：MIT 适配层 + 独立双 Rust Core Workspace Crates（`crates/tether-transport`、`crates/tether-rdp`），严格分离开源合规与一号线 UI。
 
+> **语言与进程边界更新** · Workstream A 的 [底层语言 ADR](LOW_LEVEL_LANGUAGE_ADR.md) 建议后续采用 C++20 `tether-natived` 与 Go `tether-netd`。下文第二、五节保留此前的 Rust 候选方案，实施选型参照新 ADR。本页的性能门槛和一号线接口契约继续适用。
+
 ---
 
 ## 一、现网源码级根因定因（为何未达 2ms / 线速 / 60fps）
