@@ -142,7 +142,9 @@ jobs:
           python -m pip install -e . pytest pytest-asyncio httpx cryptography 'PyYAML==6.0.2'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install shared UI dependencies
         shell: pwsh
-        run: npm ci --prefix packages/tether-ui
+        run: |
+          npm ci --prefix packages/tether-ui; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --prefix apps/tether-app; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build shared plugin and web UI
         shell: pwsh
         run: |

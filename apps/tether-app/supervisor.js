@@ -280,7 +280,7 @@ class Supervisor {
     if (process.platform === 'win32') {
       const script = `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $p=Get-Process -Id ${pid} -ErrorAction Stop; ConvertTo-Json -Compress @{created=$p.StartTime.ToUniversalTime().ToString('o');path=$p.Path}`
       const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
-        encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000
+        encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000
       })
       if (result.status !== 0) return null
       try {
