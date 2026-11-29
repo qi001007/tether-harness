@@ -1377,7 +1377,15 @@ handleTrusted('tether:workbench-account-status', async (_event, targetId) => nat
 handleTrusted('tether:workbench-open-legacy-codeg', async (_event, targetId) => nativeWorkbench.openLegacyCodeg(targetId, {
   allowModernLocal: String(targetId || '') === String(supervisor.device || '')
 }), () => ({ ok: false }))
-handleTrusted('tether:workbench-open-dsh-surface', async (_event, targetId) => nativeWorkbench.openDshSurface(targetId), () => ({ ok: false }))
+handleTrusted('tether:workbench-open-dsh-surface', async (_event, targetId) => {
+  try { return await nativeWorkbench.openDshSurface(targetId) } catch (error) {
+    const status = error.response?.status || error.status || 503
+    const detail = (await error.response?.json().catch(() => null))?.detail
+    const code = detail?.code || error.code
+    const known = ['descriptor_missing', 'descriptor_invalid', 'device_offline', 'node_update_required', 'host_unreachable', 'auth_failed', 'surface_timeout']
+    return { ok: false, status, code: known.includes(code) ? code : ([401, 403].includes(status) ? 'surface_forbidden' : 'surface_error') }
+  }
+}, () => ({ ok: false, status: 403, code: 'surface_forbidden' }))
 handleTrusted('tether:workbench-close', async (_event, targetId, serviceId, grantId) => nativeWorkbench.close(targetId, serviceId, grantId), () => ({ ok: false }))
 handleTrusted('tether:workbench-view', async (_event, targetId, serviceId, visible) => nativeWorkbench.view(targetId, serviceId, visible), () => ({ ok: false }))
 handleTrusted('tether:files-request', async (_event, request) => {

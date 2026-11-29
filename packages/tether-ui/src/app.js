@@ -3669,7 +3669,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           }
         }
         const isLocalTarget = !!(localDeviceId && id === localDeviceId)
-        // The APP opens its own DSH through the main-process local bootstrap.
+        // For a paired local Node, the main process uses the local bootstrap.
         // The bootstrap consumes the loopback authenticated_url inside the
         // target workbench partition, so the partition receives dsh-auth
         // without copying cookies across origins or routing through Hub.
@@ -3677,11 +3677,12 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             && host.workbench && typeof host.workbench.openDshSurface === 'function') {
           try {
             const service = await host.workbench.openDshSurface(id)
+            if (service.ok === false) return { response: service, data: { detail: service } }
             return { response: { ok: true, status: 200 }, data: { nativeService: service } }
           } catch (error) {
             if (signal && signal.aborted) throw error
             return { response: { ok: false, status: 503 }, data: { detail: {
-              code: 'surface_error', message: String(error && error.message || error).slice(0, 180)
+              code: 'surface_error'
             } } }
           }
         }
@@ -3705,6 +3706,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         if (host && host.kind === 'app' && !EXPLICIT_AUTHORITY
             && host.workbench && typeof host.workbench.openDshSurface === 'function') {
           const service = await host.workbench.openDshSurface(id)
+          if (service.ok === false) return { response: service, data: { detail: service } }
           return { response: { ok: true, status: 200 }, data: { nativeService: service } }
         }
         if (host && host.kind === 'app' && !EXPLICIT_AUTHORITY && typeof host.hubRequest === 'function' && !isLocalTarget) {
@@ -3951,9 +3953,9 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
                   : code === 'device_offline' ? '目标设备离线。设备重新在线后可重试。'
                     : code === 'descriptor_missing' ? '目标设备的 DeepSeek Harness 未运行，或没有安装 Tether surface 组件。请先启动目标 DSH。'
                       : code === 'descriptor_invalid' ? '目标设备的 DSH surface 描述无效，请重启目标 DSH 或重新安装插件。'
-                        : code === 'surface_error' ? '目标设备的 DSH surface 请求尚未就绪，正在自动重试。'
+                        : code === 'surface_forbidden' ? '当前账号无权打开 DSH 工作区。'
                           : code === 'host_unreachable' ? '目标 DSH 进程没有响应，请确认它已启动。'
-                          : code === 'auth_failed' ? '目标 DSH 的登录态已失效，请在目标机重新登录 DeepSeek Harness。'
+                          : code === 'auth_failed' ? 'DSH 工作区授权失败，请重试。'
                             : code === 'surface_timeout' ? '目标设备没有及时响应，请稍后重试。'
                               : '原生 DSH 页面暂不可用'
               const error = new Error(message)
@@ -3987,17 +3989,17 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           })
           .catch((error) => {
             if (!current) return
-            if ((error.surfaceCode === 'descriptor_missing' || error.surfaceCode === 'surface_error')
-                && descriptorRetryCountRef.current < 6) {
+            if ((error.surfaceCode === 'descriptor_missing' || (!localApp && error.surfaceCode === 'surface_error'))
+                && (!localApp || dshAwaitingDescriptorRef.current) && descriptorRetryCountRef.current < (localApp ? 3 : 6)) {
               descriptorRetryCountRef.current += 1
               setState({ deviceId, status: 'loading', url: '', message: 'DSH 正在启动，等待工作区描述符就绪…' })
               retryTimerRef.current = setTimeout(() => {
                 retryTimerRef.current = null
                 setAttempt((value) => value + 1)
-              }, 4000)
+              }, localApp ? nativeSurfaceRetryDelay(descriptorRetryCountRef.current) : 4000)
               return
             }
-            if (nativeSurfaceTransientError(error) && !retryTimerRef.current && retryCountRef.current < NATIVE_SURFACE_RETRIES) {
+            if (!localApp && nativeSurfaceTransientError(error) && !retryTimerRef.current && retryCountRef.current < NATIVE_SURFACE_RETRIES) {
               retryCountRef.current += 1
               setState({ deviceId, status: 'loading', url: '', message: '目标设备连接中断，正在自动重连…' })
               retryTimerRef.current = setTimeout(() => {
@@ -4015,7 +4017,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         let alive = true
         let timer = null
         const poll = async () => {
-          if (surfaceStateRef.current && ['native-document-loading', 'native-document-loaded'].includes(surfaceStateRef.current.status)) return schedule()
+          const status = surfaceStateRef.current?.status
+          if (localApp || ['native-document-loading', 'native-document-loaded'].includes(status)) return schedule()
           if (!alive || document.visibilityState === 'hidden' || pollFlightRef.current) return schedule()
           const controller = new AbortController()
           pollFlightRef.current = controller
@@ -4254,6 +4257,12 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setDshWebBusy('open')
         try {
           const service = await host.workbench.open(deviceId, 'dsh')
+          if (service?.starting) {
+            setDshBusy('dsh_start')
+            dshAwaitingDescriptorRef.current = true
+            retryDocument()
+            return
+          }
           if (!service || service.targetId !== deviceId || service.serviceId !== 'dsh'
               || !service.endpoint || !service.partition || !service.grantId) {
             throw new Error('主进程没有返回有效的 DSH 工作区会话。')
@@ -4319,7 +4328,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         if (!dshBusy) return
         if (dshAwaitingDescriptorRef.current && currentState.status === 'error') {
           dshAwaitingDescriptorRef.current = false
-          setDshError(currentState.message || '原生工作区连接失败')
+          if (currentState.code !== 'descriptor_missing') setDshError(currentState.message || '原生工作区连接失败')
           setDshBusy('')
           return
         }
@@ -4374,6 +4383,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         }
       }
       const isLocalTargetDevice = !!(localDeviceId && deviceId === localDeviceId)
+      const localApp = host.kind === 'app' && isLocalTargetDevice
       const startUnifiedDsh = () => {
         if (dsh && dsh.installed === false && dshInstallSupported && (!dshWeb || !dshWeb.supported)) {
           void runDsh('dsh_install')
@@ -4729,7 +4739,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             : dshRelevant && dshRunning && !dshWebActive && dshStalled
               ? h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, flex: '1 1 auto', minHeight: 0, color: C.sub, textAlign: 'center', padding: 24 } },
                 dshIconBadge,
-                h('div', { style: { fontSize: 14, fontWeight: 600, color: C.ink } }, 'DSH 未响应'),
+                h('div', { style: { fontSize: 14, fontWeight: 600, color: C.ink } }, dshSurfaceMissing ? '工作区组件未就绪' : 'DSH 未响应'),
                 h('div', { style: { display: 'flex', gap: 8 } },
                   btn(dshBusy === 'dsh_install_plugin' ? '修复中…' : '修复', () => { dshAutoRepairRef.current = true; runDsh('dsh_install_plugin') }, { primary: true, disabled: !!dshBusy }),
                   btn(dshBusy === 'dsh_restart' ? '重启中…' : '重启', () => runDsh('dsh_restart'), { disabled: !!dshBusy })))

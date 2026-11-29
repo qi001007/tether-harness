@@ -449,7 +449,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     const response = await localApiSession.fetch(surfaceApiUrl(parsed.origin, targetId), {
       method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error'
     })
-    if (!response.ok) throw new Error('本机 DSH surface 授权失败（HTTP ' + response.status + '）。')
+    if (!response.ok) throw Object.assign(new Error('本机 DSH surface 不可用。'), { response })
     return response.json()
   }
 
@@ -457,7 +457,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     const key = tupleKey(actorId, targetId, serviceId)
     const siblingKey = tupleKey(actorId, targetId, serviceId === 'dsh' ? 'dsh-native' : 'dsh')
     const descriptor = localDshSurfaceBootstrap(await localDshSurfaceDescriptor(targetId))
-    if (!descriptor) throw new Error('本机 DSH surface 描述符无效。')
+    if (!descriptor) throw Object.assign(new Error('本机 DSH surface 描述符无效。'), { status: 409, code: 'descriptor_invalid' })
     const partition = stableDshPartition(actorId, targetId, generation)
     const serviceSession = getServiceSession(partition)
     if (!serviceSession || !serviceSession.cookies || typeof serviceSession.cookies.get !== 'function') {
@@ -579,13 +579,13 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     const activeRecord = active.get(key)
     if (activeRecord) await close(targetId, serviceId, activeRecord.grantId)
     const localDeviceId = await getLocalDeviceId()
-    if (localDeviceId && targetId === localDeviceId) {
+    if (localDeviceId && targetId === localDeviceId && hasLocalNodeApi()) {
       return openLocalDshSurface(targetId, serviceId, actorId, generation)
     }
     const response = await loginSession.fetch(new URL('/api/devices/' + encodeURIComponent(targetId) + '/dsh/surface', base).toString(), {
       method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error'
     })
-    if (!response.ok) throw new Error('DSH surface 授权失败（HTTP ' + response.status + '）。')
+    if (!response.ok) throw Object.assign(new Error('DSH surface 不可用。'), { response })
     const descriptor = await response.json()
     let ticketUrl
     try { ticketUrl = new URL(descriptor && (descriptor.url || descriptor.endpoint)) } catch (_) { throw new Error('Hub 返回了无效的 DSH gateway。') }
@@ -783,8 +783,16 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     const sourceDeviceId = await getLocalDeviceId()
     if (typeof sourceDeviceId !== 'string' || !sourceDeviceId) throw new Error('本机设备身份尚未就绪。')
     if (!isCurrent() || openingController.signal.aborted) throw new Error('工作台账号已切换，请重新打开服务。')
-    if (serviceId === 'dsh' && targetId === sourceDeviceId && hasLocalNodeApi()) {
-      return await openLocalDsh(targetId, actorId, generation, openingController.signal)
+    if (serviceId === 'dsh' && targetId === sourceDeviceId) {
+      const signal = openingController.signal
+      if (hasLocalNodeApi()) return await openLocalDsh(targetId, actorId, generation, signal)
+      const desktop = await nodeCall(targetId, 'dsh_status', {}, { signal })
+      if (desktop.running) return await openDshSurface(targetId, 'dsh')
+      if (desktop.installed) {
+        const started = await nodeCall(targetId, 'dsh_start', {}, { signal })
+        if (started.error) throw new Error('DSH 启动失败。')
+        return { starting: true }
+      }
     }
     const serviceCatalog = prefetchedCatalog || await catalog(targetId, { signal: openingController.signal })
     if (!serviceCatalog.services.some((service) => service.id === serviceId)) throw new Error('目标服务目录中没有该服务。')

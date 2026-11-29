@@ -400,9 +400,9 @@ class AgentsRuntime:
 
     def _log_deepseek_acp_ready(self, home: Path) -> None:
         binary = AgentsRuntime._deepseek_acp_binary(home)
-        _ok, revision = self._deepseek_acp_patch_status(home)
-        self._append_log("deepseek-acp ready: %s (revision %s)" % (
-            str(binary) if binary else "<missing>", revision))
+        ok, revision = self._deepseek_acp_patch_status(home)
+        if binary and binary.is_file() and ok:
+            self._append_log("deepseek-acp ready: %s (revision %s)" % (binary, revision))
 
     @staticmethod
     def _acquire_install_lock(lock: Path) -> bool:
@@ -971,15 +971,13 @@ class AgentsRuntime:
             port = self._free_port()
             token = secrets.token_urlsafe(32)
             self.data_dir.mkdir(parents=True, exist_ok=True)
+            home = None
             extra_paths: list[str] = []
             try:
                 from .agent_registry import agent_home
                 home = agent_home()
-                self._ensure_deepseek_acp(home)
-                self._log_deepseek_acp_ready(home)
                 extra_paths = [str(candidate) for candidate in
-                               (home, home / "bin", home / "node_modules" / ".bin")
-                               if candidate.is_dir()]
+                               (home, home / "bin", home / "node_modules" / ".bin")]
             except Exception:
                 extra_paths = []
             env = {
@@ -1029,7 +1027,11 @@ class AgentsRuntime:
             self._ensure_wakeup_watcher()
             self._write_state()
             self._seed_workspace(agent or "codex")
-            return self.status()
+            status = self.status()
+        if home is not None:
+            threading.Thread(target=self._ensure_deepseek_acp, args=(home,),
+                             name="deepseek-acp-install", daemon=True).start()
+        return status
 
     def stop(self) -> dict[str, Any]:
         with self.lock:
