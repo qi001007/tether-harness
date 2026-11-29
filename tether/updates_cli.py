@@ -30,6 +30,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fallback-manifest-url", action="append", default=[])
     parser.add_argument("--allow-unsigned", action="store_true")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--sentinel", action="store_true")
+    parser.add_argument("--sentinel-deadline", type=float, default=None)
+    parser.add_argument("--health-port", type=int, default=None)
     args = parser.parse_args(argv)
 
     manager = UpdateManager(
@@ -42,6 +45,9 @@ def main(argv: list[str] | None = None) -> int:
         manifest_url=args.manifest_url,
         fallback_manifest_urls=args.fallback_manifest_url or None,
         allow_unsigned=True if args.allow_unsigned else None,
+        enable_sentinel=True if args.sentinel else None,
+        sentinel_deadline_s=args.sentinel_deadline,
+        health_port=args.health_port,
     )
     if args.action == "activity":
         result = manager.activity()

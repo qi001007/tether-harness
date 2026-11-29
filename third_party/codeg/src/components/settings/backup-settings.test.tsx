@@ -1,6 +1,9 @@
+import { useState } from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { BackupSettings, type DataSyncPane } from "./backup-settings"
 
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ call: vi.fn(), subscribe: vi.fn() }),
@@ -51,13 +54,6 @@ vi.mock("@/lib/updater", () => ({
   waitForServerHealthy: () => waitForServerHealthy(),
 }))
 
-// The panels under test only exist inside the data & sync card, so that card
-// is what gets rendered — minus its third panel, whose own API surface has
-// nothing to do with backup and is pinned by `config-sync-settings.test.tsx`.
-vi.mock("./config-sync-settings", () => ({
-  ConfigSyncSettings: () => null,
-}))
-
 const toastError = vi.fn()
 vi.mock("sonner", () => ({
   toast: {
@@ -67,7 +63,6 @@ vi.mock("sonner", () => ({
   },
 }))
 
-import { DataSyncSettings } from "./data-sync-settings"
 import enMessages from "@/i18n/messages/en.json"
 import {
   backupActiveAgents,
@@ -83,10 +78,25 @@ import {
 
 const t = enMessages.BackupSettings
 
+function TestBackupTabs() {
+  const [pane, setPane] = useState<DataSyncPane>("sync")
+  return (
+    <Tabs value={pane} onValueChange={(next) => setPane(next as DataSyncPane)}>
+      <TabsList>
+        <TabsTrigger value="sync">{enMessages.ConfigSyncSettings.title}</TabsTrigger>
+        <TabsTrigger value="backup">{t.tabs.backup}</TabsTrigger>
+        <TabsTrigger value="restore">{t.tabs.restore}</TabsTrigger>
+      </TabsList>
+      <TabsContent value="sync" forceMount hidden={pane !== "sync"} />
+      <BackupSettings pane={pane} />
+    </Tabs>
+  )
+}
+
 function renderSettings() {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <DataSyncSettings />
+      <TestBackupTabs />
     </NextIntlClientProvider>
   )
 }

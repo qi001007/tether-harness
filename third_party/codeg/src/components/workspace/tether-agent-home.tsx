@@ -80,8 +80,10 @@ import {
   acpUpdateSystemAgent,
   codexPollDeviceCode,
   codexRequestDeviceCode,
+  createModelProvider,
   listModelProviders,
 } from "@/lib/api"
+import { TetherAgentAccountsPanel } from "@/components/workspace/tether-agent-accounts-panel"
 import {
   MODEL_PROVIDER_AGENT_TYPES,
   type AcpAgentInfo,
@@ -151,6 +153,7 @@ type CodexLoginStatus = "idle" | "requesting" | "polling" | "success" | "error"
 type MagpieHostInfo = {
   installed?: boolean
   reachable?: boolean
+  gateway_detected?: boolean
   verified?: boolean
   running?: boolean
   url?: string
@@ -179,6 +182,7 @@ declare global {
   interface Window {
     __tetherHostCapabilities?: {
       herdrAvailable?: boolean
+      agentAccountsBridge?: boolean
       magpie?: MagpieHostInfo
       extensionsOverview?: ExtensionsOverviewInfo
     }
@@ -193,6 +197,11 @@ function readHostMagpieInfo(): MagpieHostInfo | null {
   if (typeof window === "undefined") return null
   const val = window.__tetherHostCapabilities?.magpie
   return val && typeof val === "object" ? val : null
+}
+
+function readHostAgentAccountsBridge(): boolean {
+  if (typeof window === "undefined") return false
+  return window.__tetherHostCapabilities?.agentAccountsBridge === true
 }
 
 function readHostExtensionsOverview(): ExtensionsOverviewInfo | null {
@@ -519,6 +528,10 @@ export function TetherAgentHome({
   const [magpieInfo, setMagpieInfo] = useState<MagpieHostInfo | null>(
     readHostMagpieInfo
   )
+  const [agentAccountsBridge, setAgentAccountsBridge] = useState<boolean>(
+    readHostAgentAccountsBridge
+  )
+  const [magpieLinking, setMagpieLinking] = useState(false)
   const [extensionsOverview, setExtensionsOverview] =
     useState<ExtensionsOverviewInfo | null>(readHostExtensionsOverview)
   const [sidebarWidth, setSidebarWidth] = useState<number>(
@@ -573,6 +586,13 @@ export function TetherAgentHome({
     const onMessage = (event: MessageEvent) => {
       const data = event?.data
       if (data && data.type === "tether:host-capabilities") {
+        if (typeof data.agentAccountsBridge === "boolean") {
+          window.__tetherHostCapabilities = {
+            ...window.__tetherHostCapabilities,
+            agentAccountsBridge: data.agentAccountsBridge,
+          }
+          setAgentAccountsBridge(data.agentAccountsBridge)
+        }
         if (data.magpie && typeof data.magpie === "object") {
           window.__tetherHostCapabilities = {
             ...window.__tetherHostCapabilities,
@@ -1629,7 +1649,15 @@ export function TetherAgentHome({
                     </div>
                   )}
 
-                  {magpieVerified && (
+                  <TetherAgentAccountsPanel
+                    agentType={selected.agent_type}
+                    hostBridgeReady={agentAccountsBridge}
+                    onOpenTerminal={() =>
+                      onOpenTerminalTab(selected, { blank: false })
+                    }
+                  />
+
+                  {magpieVerified ? (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-muted/55 px-4 py-3 text-xs">
                       <div className="flex items-center gap-2">
                         <Server aria-hidden className="size-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1641,13 +1669,91 @@ export function TetherAgentHome({
                             "http://127.0.0.1:3425/v1"}
                         </span>
                       </div>
-                      {magpieInfo?.models?.length ? (
-                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                          {t("magpie.modelsReachable", {
-                            count: magpieInfo.models.length,
-                          })}
+                      <div className="flex items-center gap-2">
+                        {magpieInfo?.models?.length ? (
+                          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                            {t("magpie.modelsReachable", {
+                              count: magpieInfo.models.length,
+                            })}
+                          </span>
+                        ) : null}
+                        {supportsModelProvider &&
+                          typeof createModelProvider === "function" &&
+                          !providers.some(
+                            (p) =>
+                              p.agent_type === selected.agent_type &&
+                              p.api_url.replace(/\/+$/, "") ===
+                                (
+                                  magpieInfo?.openai_base_url ||
+                                  "http://127.0.0.1:3425/v1"
+                                ).replace(/\/+$/, "")
+                          ) && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="secondary"
+                              disabled={magpieLinking}
+                              className="rounded-[6px] bg-background hover:bg-background/85"
+                              onClick={async () => {
+                                if (magpieLinking) return
+                                setMagpieLinking(true)
+                                try {
+                                  await createModelProvider({
+                                    name: "Magpie Local",
+                                    apiUrl:
+                                      magpieInfo?.openai_base_url ||
+                                      "http://127.0.0.1:3425/v1",
+                                    apiKey: "magpie",
+                                    agentType: selected.agent_type,
+                                    model: magpieInfo?.models?.[0] ?? null,
+                                  })
+                                  loadProviders()
+                                  toast.success(
+                                    t("hints.runtimeEnv") === "运行环境"
+                                      ? "已接入 Magpie 本地网关"
+                                      : "Connected Magpie gateway"
+                                  )
+                                } catch (err) {
+                                  toast.error(
+                                    err instanceof Error
+                                      ? err.message
+                                      : String(err)
+                                  )
+                                } finally {
+                                  setMagpieLinking(false)
+                                }
+                              }}
+                            >
+                              {magpieLinking ? (
+                                <Loader2 className="size-3 animate-spin" />
+                              ) : (
+                                <Plug className="size-3" />
+                              )}
+                              {t("hints.runtimeEnv") === "运行环境"
+                                ? "接入 ModelProvider"
+                                : "Connect Provider"}
+                            </Button>
+                          )}
+                      </div>
+                    </div>
+                  ) : (magpieInfo?.installed || magpieInfo?.gateway_detected) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-muted/45 px-4 py-2.5 text-xs text-muted-foreground">
+                      <div className="flex items-center gap-2">
+                        <Server aria-hidden className="size-3.5 text-amber-500" />
+                        <span>
+                          {magpieInfo.gateway_detected
+                            ? t("hints.runtimeEnv") === "运行环境"
+                              ? "Magpie 网关已运行（尚无可用模型，请先在 Magpie 配置订阅或 Provider）"
+                              : "Magpie gateway running (no models configured yet)"
+                            : t("hints.runtimeEnv") === "运行环境"
+                              ? "Magpie 已安装，本地网关未启动（magpie serve）"
+                              : "Magpie installed, local gateway not running (magpie serve)"}
                         </span>
-                      ) : null}
+                      </div>
+                      <span className="font-mono text-[11px]">
+                        {magpieInfo?.openai_base_url ||
+                          "http://127.0.0.1:3425/v1"}
+                      </span>
                     </div>
                   )}
 

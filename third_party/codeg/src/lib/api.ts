@@ -3642,17 +3642,11 @@ export type SettingsSection =
   | "general"
   | "appearance"
   | "agents"
-  | "mcp"
-  | "skills"
   | "experts"
   | "science"
   | "office-tools"
-  | "collaboration"
-  | "browser"
   | "computer-use"
   | "version-control"
-  | "shortcuts"
-  | "system"
 
 interface OpenSettingsWindowOptions {
   agentType?: AgentType | null

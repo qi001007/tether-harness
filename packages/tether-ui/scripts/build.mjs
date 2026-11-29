@@ -27,7 +27,8 @@ const directoryFlowSnippet = fs.readFileSync(path.join(root, 'tether/node/tether
   .trimEnd().split(/\r?\n/).map((line) => (line ? '            ' + line : line)).join('\n')
 
 const strip = (file) => fs.readFileSync(path.join(root, 'packages/tether-ui/src', file), 'utf8')
-  .replace(/^import .*$/gm, '')
+  .replace(/^import\s*(?:\{[^}]*\}|\*\s*as\s+\w+|[\w$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s*as\s+\w+))?)\s*from\s*['"][^'"]+['"];?\r?$/gm, '')
+  .replace(/^import\s*['"][^'"]+['"];?\r?$/gm, '')
   .replace(/^export /gm, '')
   .trim()
 
@@ -38,7 +39,9 @@ const spreadsheetEditor = strip('spreadsheet-editor.js')
 const connectionPanel = strip('connection-panel.js')
 const settingsPanel = strip('settings-panel.js')
 const teamManagement = strip('team-management.js')
+const designTokens = strip('design-tokens.js')
 const tetherGlyph = strip('tether-glyph.js')
+const imageViewer = strip('image-viewer.js')
 const tetherFolderPickDialog = strip('tether-folder-pick-dialog.js')
 const targetFileExplorer = strip('target-file-explorer.js')
 const fileCache = strip('file-cache.js')
@@ -66,7 +69,9 @@ ${monacoRuntime}
     const EditorRuntime = TetherMonacoRuntime
     const PANEL_ID = 'tether'
     const PLUGIN_VERSION = ${JSON.stringify(pluginVersion)}
+${designTokens}
 ${tetherGlyph}
+${imageViewer}
 ${uiControls}
 ${floatingWindow}
 ${spreadsheetEditor}

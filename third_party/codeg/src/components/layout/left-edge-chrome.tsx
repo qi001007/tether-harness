@@ -72,7 +72,7 @@ export function LeftEdgeChrome() {
             shortcut: formatShortcutLabel(shortcuts.toggle_sidebar, isMac),
           })}
         >
-          <PanelLeft className="h-3.5 w-3.5" />
+          <PanelLeft className="h-[18px] w-[18px]" strokeWidth={1.75} />
         </Button>
         <Button
           variant="ghost"

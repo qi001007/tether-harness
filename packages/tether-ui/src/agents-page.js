@@ -40,10 +40,23 @@ export function createAgentsPage(props) {
     if (target) setTargets((current) => current.includes(target) ? current : [...current, target])
     if (props.onDeviceChange) props.onDeviceChange(target)
   }
-  return h('div', { style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, position: 'relative' } },
-    ...targets.map((target) => h('div', { key: target, style: { position: 'absolute', inset: 0, display: target === activeDevice || (!activeDevice && target === initial) ? 'flex' : 'none', minWidth: 0, minHeight: 0 } },
-      h(AgentTargetPage, { ...props, isActive: isActive && (target === activeDevice || (!activeDevice && target === initial)),
-        initialDevice: target, activeDevice: target, onDeviceChange: onTargetChange }))))
+  return h('div', { style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, position: 'relative', overflow: 'hidden' } },
+    ...targets.map((target) => {
+      const targetActive = target === activeDevice || (!activeDevice && target === initial)
+      return h('div', {
+        key: target,
+        'aria-hidden': !targetActive ? 'true' : undefined,
+        style: {
+          position: 'absolute', inset: 0, display: 'flex', minWidth: 0, minHeight: 0,
+          visibility: targetActive ? 'visible' : 'hidden',
+          opacity: targetActive ? 1 : 0,
+          pointerEvents: targetActive ? 'auto' : 'none',
+          zIndex: targetActive ? 2 : -1
+        }
+      },
+      h(AgentTargetPage, { ...props, isActive: isActive && targetActive,
+        initialDevice: target, activeDevice: target, onDeviceChange: onTargetChange }))
+    }))
 }
 
 function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, devices = [], localDevice = '', activeDevice = '', initialDevice = '', onDeviceChange, onOpenWorkbench, onError }) {
@@ -95,6 +108,45 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   const codegOpenRevision = React.useRef(0)
   const codegRedirected = React.useRef('')
   const handledAgentLaunchRequests = React.useRef(new Set())
+  const handledAgentAccountRequests = React.useRef(new Set())
+  const AGENT_ACCOUNT_BRIDGE_OPS = {
+    list: 'agents_accounts',
+    save: 'agents_account_save',
+    switch: 'agents_account_switch',
+    delete: 'agents_account_delete',
+    login_start: 'agents_account_login_start',
+    login_status: 'agents_account_login_status',
+    login_cancel: 'agents_account_login_cancel',
+    logout: 'agents_account_logout',
+    probe: 'agents_account_probe'
+  }
+  const runAgentAccountsBridge = async ({ id, op, agent: agentName = '', args = {}, mode, source, guest }) => {
+    const fsOp = AGENT_ACCOUNT_BRIDGE_OPS[String(op || '')]
+    const sendReply = (reply) => {
+      if (mode === 'iframe') {
+        try {
+          const frame = runtimeFrame.current
+          if (source && (!frame || source === frame.contentWindow) && typeof source.postMessage === 'function') {
+            source.postMessage(reply, '*')
+          }
+        } catch (_) {}
+      } else if (guest && guest === serviceWebviewRef.current && typeof guest.executeJavaScript === 'function') {
+        try { void guest.executeJavaScript('window.postMessage(' + JSON.stringify(reply) + ", '*')").catch(() => {}) } catch (_) {}
+      }
+    }
+    if (!fsOp || !device) {
+      sendReply({ type: 'tether:agent-accounts-result', id, ok: false, error: fsOp ? '目标设备未就绪' : '不支持的账号操作' })
+      return
+    }
+    try {
+      const body = { ...(args && typeof args === 'object' ? args : {}) }
+      if (agentName && body.id == null) body.id = String(agentName)
+      const data = await post('/api/devices/' + encodeURIComponent(device) + '/fs/' + fsOp, body)
+      sendReply({ type: 'tether:agent-accounts-result', id, ok: true, data })
+    } catch (error) {
+      sendReply({ type: 'tether:agent-accounts-result', id, ok: false, error: String((error && error.message) || error || '操作失败') })
+    }
+  }
   // An open tether:pick-folder request from the embedded Codeg page:
   // { id, mode: 'iframe' | 'webview', source, kind: 'folder' | 'file', multiple }.
   // The reply goes back over the same channel the request came from — a frame's
@@ -421,7 +473,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   }
 
   React.useEffect(() => {
-    if (!session) return undefined
+    if (!session || !isActive) return undefined
     let disposed = false
     let inFlight = false
     const tick = async () => {
@@ -508,7 +560,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
     const timer = setInterval(tick, 250)
     void tick()
     return () => { disposed = true; clearInterval(timer) }
-  }, [session, device])
+  }, [session, device, isActive])
 
   React.useEffect(() => {
     if (session) tabCache.current[session] = { items, ready, agent, models, model, commands, pending, since: since.current }
@@ -598,6 +650,16 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
             deviceId: device, openRevision: (serviceView && serviceView.openRevision) || 0,
             kind: data.kind === 'file' ? 'file' : 'folder',
             multiple: data.multiple === true
+          })
+        }
+      }
+      if (data && data.type === 'tether:agent-accounts') {
+        const id = String((data && data.id) || '')
+        if (id && id.length <= 128) {
+          void runAgentAccountsBridge({
+            id, op: data.op, agent: data.agent || '',
+            args: data.args || data.payload || {},
+            mode: 'iframe', source: event.source || null, guest: null
           })
         }
       }
@@ -708,7 +770,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   }, [device, catalogOpen, homeRetry])
 
   React.useEffect(() => {
-    if (!device || catalogOpen || (host && host.kind === 'app' && host.workbench)) return undefined
+    if (!isActive || !device || catalogOpen || (host && host.kind === 'app' && host.workbench)) return undefined
     let alive = true
     let timer = null
     const check = async () => {
@@ -717,7 +779,6 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
         if (result && result.running && result.url && alive) {
           if (result.magpie && typeof result.magpie === 'object') setMagpieStatus(result.magpie)
           if (result.extensions_overview && typeof result.extensions_overview === 'object') setExtensionsOverview(result.extensions_overview)
-        if (result.extensions_overview && typeof result.extensions_overview === 'object') setExtensionsOverview(result.extensions_overview)
           const nextUrl = String(result.url)
           setHomeError('')
           setPanes((current) => {
@@ -742,7 +803,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
     }
     timer = setTimeout(check, 5000)
     return () => { alive = false; if (timer) clearTimeout(timer) }
-  }, [device, catalogOpen])
+  }, [isActive, device, catalogOpen])
 
   const retryAgentsHome = () => {
     homeOpenedRef.current = ''
@@ -1029,7 +1090,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
       } catch (_) { return }
       const params = new URLSearchParams(actionUrl.hash.slice(1))
       const action = params.get('tether_action')
-      if (action !== 'open_herdr' && action !== 'open_cli' && action !== 'pick_folder') return
+      if (action !== 'open_herdr' && action !== 'open_cli' && action !== 'pick_folder' && action !== 'agent_accounts') return
       const requestIds = params.getAll('request_id')
       const requestId = requestIds[0] || ''
       const actionKeys = Array.from(params.keys()).sort().join(',')
@@ -1040,6 +1101,34 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
         void guest.executeJavaScript(
           "history.replaceState(history.state, '', location.pathname + location.search)"
         ).catch(() => {})
+      }
+      if (action === 'agent_accounts') {
+        const op = params.get('op') || ''
+        const agentParam = params.get('agent') || ''
+        const validBridge = requestIds.length === 1 && /^[0-9a-f-]{36}$/i.test(requestId)
+          && !!AGENT_ACCOUNT_BRIDGE_OPS[op]
+        if (validBridge && !handledAgentAccountRequests.current.has(requestId)) {
+          handledAgentAccountRequests.current.add(requestId)
+          if (handledAgentAccountRequests.current.size > 128) {
+            handledAgentAccountRequests.current.delete(handledAgentAccountRequests.current.values().next().value)
+          }
+          let bridgeArgs = {}
+          const payloadStr = params.get('payload')
+          if (payloadStr) {
+            try {
+              const parsed = JSON.parse(payloadStr)
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) bridgeArgs = parsed
+            } catch (_) { /* ignore malformed payload */ }
+          }
+          for (const key of ['profile', 'name', 'login_id']) {
+            const val = params.get(key)
+            if (val != null && bridgeArgs[key] == null) bridgeArgs[key] = val
+          }
+          if (params.get('fresh') === '1' && bridgeArgs.fresh == null) bridgeArgs.fresh = true
+          void runAgentAccountsBridge({ id: requestId, op, agent: agentParam, args: bridgeArgs, mode: 'webview', source: null, guest })
+        }
+        clearActionHash()
+        return
       }
       if (action === 'pick_folder') {
         // The pick request may name what it wants (folder or file) and whether
@@ -1095,12 +1184,14 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   React.useEffect(() => {
     const capPatch = {
       herdrAvailable: !!herdrAvailable,
+      agentAccountsBridge: true,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
       ...(extensionsOverview ? { extensionsOverview } : {}),
     }
     const postPayload = {
       type: 'tether:host-capabilities',
       herdrAvailable: !!herdrAvailable,
+      agentAccountsBridge: true,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
       ...(extensionsOverview ? { extensionsOverview } : {}),
     }
@@ -1223,6 +1314,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
             frame.contentWindow.postMessage({
               type: 'tether:host-capabilities',
               herdrAvailable: !!herdrAvailable,
+              agentAccountsBridge: true,
               ...(magpieStatus ? { magpie: magpieStatus } : {}),
               ...(extensionsOverview ? { extensionsOverview } : {}),
             }, '*')
@@ -1230,15 +1322,49 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
             let locale = 'zh_cn'
             let themeColor = 'neutral'
             let zoomLevel = 100
+            let fontScale = 100
+            let density = 'comfortable'
             let chatAnimations = true
             let chatContentWidth = 768
+            let desktopNotifications = true
+            let closeBehavior = 'minimize'
+            let defaultShell = null
+            let colorizeCommandOutput = true
+            let autoCheckUpdates = true
+            let showReasoning = true
+            let delegationEnabled = true
+            let delegationDepthLimit = 3
+            let delegationCacheMb = 128
             try { theme = window.localStorage.getItem('tether.theme') || 'system' } catch (_) {}
             try { locale = window.localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) {}
             try { themeColor = window.localStorage.getItem('tether.accent') || 'neutral' } catch (_) {}
             try { const z = Number(window.localStorage.getItem('tether.zoom')); if (Number.isFinite(z) && z >= 80) zoomLevel = z } catch (_) {}
+            try { const fs = Number(window.localStorage.getItem('tether.fontScale')); if (Number.isFinite(fs) && fs >= 80) fontScale = fs } catch (_) {}
+            try { density = window.localStorage.getItem('tether.density') || 'comfortable' } catch (_) {}
             try { chatAnimations = window.localStorage.getItem('tether.chatAnimations') !== '0' } catch (_) {}
             try { const w = Number(window.localStorage.getItem('tether.chatWidth')); if (Number.isFinite(w) && w >= 480) chatContentWidth = w } catch (_) {}
-            frame.contentWindow.postMessage({ type: 'tether:sync-settings', theme, locale, themeColor, zoomLevel, chatAnimations, chatContentWidth }, '*')
+            try { desktopNotifications = window.localStorage.getItem('tether.notifications') !== '0' } catch (_) {}
+            try {
+              const cb = window.localStorage.getItem('tether.closeBehavior') || 'minimize'
+              closeBehavior = cb === 'tray' ? 'minimize' : cb === 'quit' ? 'exit' : cb
+            } catch (_) {}
+            try {
+              const ds = window.localStorage.getItem('tether.defaultShell') || 'system'
+              defaultShell = (!ds || ds === 'system' || ds === 'auto') ? null : ds
+            } catch (_) {}
+            try { colorizeCommandOutput = window.localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) {}
+            try { autoCheckUpdates = window.localStorage.getItem('tether.autoCheckUpdates') !== '0' } catch (_) {}
+            try { showReasoning = window.localStorage.getItem('tether.showReasoning') !== '0' } catch (_) {}
+            try { delegationEnabled = window.localStorage.getItem('tether.delegationEnabled') !== '0' } catch (_) {}
+            try { const dl = Number(window.localStorage.getItem('tether.delegationDepthLimit')); if (Number.isFinite(dl) && dl >= 1) delegationDepthLimit = dl } catch (_) {}
+            try { const dc = Number(window.localStorage.getItem('tether.delegationCacheMb')); if (Number.isFinite(dc) && dc >= 16) delegationCacheMb = dc } catch (_) {}
+            frame.contentWindow.postMessage({
+              type: 'tether:sync-settings',
+              theme, locale, themeColor, zoomLevel, fontScale, density,
+              chatAnimations, chatContentWidth, desktopNotifications, closeBehavior,
+              defaultShell, colorizeCommandOutput, autoCheckUpdates, showReasoning,
+              delegation: { enabled: delegationEnabled, depth_limit: delegationDepthLimit, completed_cache_max_mb: delegationCacheMb }
+            }, '*')
           }
         } catch (_) {}
       } : undefined,
@@ -1271,7 +1397,13 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   const showWorkspaceHeader = !!activePane && (activePane !== 'codeg:home' || serviceView && serviceView.serviceId === 'desktop')
   const workspace = panes.length ? h('div', {
     key: 'workspace',
-    style: { flex: '1 1 auto', minHeight: 0, display: workspaceOpen ? 'flex' : 'none', flexDirection: 'column', background: C.bg }
+    'aria-hidden': !workspaceOpen ? 'true' : undefined,
+    style: {
+      flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg,
+      visibility: workspaceOpen ? 'visible' : 'hidden',
+      opacity: workspaceOpen ? 1 : 0,
+      pointerEvents: workspaceOpen ? 'auto' : 'none'
+    }
   },
     showWorkspaceHeader ? h('div', { style: { display: 'flex', alignItems: 'center', height: 42, flex: '0 0 42px', padding: '0 12px', borderBottom: '1px solid ' + C.line } },
       activePane && activePane !== 'codeg:home' ? h('button', {
@@ -1292,11 +1424,21 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
         style: { marginLeft: serviceView.serviceId === 'desktop' ? 10 : 'auto', height: 28, padding: '0 10px', border: '1px solid ' + C.line, borderRadius: 8,
           background: C.bg, color: C.sub, fontSize: 11.5, cursor: 'pointer' }
       }, '结束远程桌面并撤销授权') : null) : null,
-    h('div', { style: { flex: '1 1 auto', minHeight: 0, position: 'relative', display: 'flex' } },
-      ...panes.map((pane) => h('div', {
-        key: pane.key,
-        style: { position: 'absolute', inset: 0, display: pane.key === activePane ? 'flex' : 'none', flexDirection: 'column', minWidth: 0, minHeight: 0 }
-      }, paneBody(pane)))))
+    h('div', { style: { flex: '1 1 auto', minHeight: 0, position: 'relative', display: 'flex', overflow: 'hidden' } },
+      ...panes.map((pane) => {
+        const paneActive = pane.key === activePane
+        return h('div', {
+          key: pane.key,
+          'aria-hidden': !paneActive ? 'true' : undefined,
+          style: {
+            position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0,
+            visibility: paneActive ? 'visible' : 'hidden',
+            opacity: paneActive ? 1 : 0,
+            pointerEvents: paneActive ? 'auto' : 'none',
+            zIndex: paneActive ? 2 : -1
+          }
+        }, paneBody(pane))
+      })))
     : null
   const homeButton = { height: 28, padding: '0 10px', border: '1px solid ' + C.line, borderRadius: 8,
     background: C.bg, color: C.ink, fontSize: 11.5, cursor: 'pointer' }

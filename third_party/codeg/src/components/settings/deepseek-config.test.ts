@@ -36,10 +36,19 @@ describe("buildDeepSeekEnv", () => {
   })
 
   it("strips trailing slashes from the endpoint", () => {
-    // The adapter concatenates `${baseURL}/chat/completions`.
+    // The adapter appends `/v1/messages`, so trailing slashes are removed.
     expect(
       buildDeepSeekEnv({}, "", "https://gw.example.com//").DEEPSEEK_BASE_URL
     ).toBe("https://gw.example.com")
+  })
+
+  it("normalizes bare official DeepSeek URL to the /anthropic Messages root", () => {
+    expect(
+      buildDeepSeekEnv({}, "sk-1", "https://api.deepseek.com").DEEPSEEK_BASE_URL
+    ).toBe("https://api.deepseek.com/anthropic")
+    expect(
+      buildDeepSeekEnv({}, "sk-1", "https://api.deepseek.com/").DEEPSEEK_BASE_URL
+    ).toBe("https://api.deepseek.com/anthropic")
   })
 
   it("preserves unrelated keys, including a real provider route", () => {

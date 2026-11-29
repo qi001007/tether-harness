@@ -14,11 +14,11 @@ const DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY"
 /** Endpoint override. `llm-deepseek` resolves it per request through the
  * launch-environment snapshot, which falls back to `process.env` when the host
  * installs none — deepseek-acp installs none, so codeg's launch env reaches it.
- * Empty ⇒ the adapter's own default, `https://api.deepseek.com`. */
+ * Empty ⇒ the adapter's own default, `https://api.deepseek.com/anthropic`. */
 const DEEPSEEK_BASE_URL_ENV = "DEEPSEEK_BASE_URL"
 
 /** The adapter's public default endpoint, shown as the placeholder. */
-export const DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com"
+export const DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic"
 
 /** Every env key this panel owns. The settings page folds exactly these into
  * the raw editor's draft after a save, and rebases them onto it when the
@@ -52,6 +52,35 @@ const DEEPSEEK_PROVIDER_ENV = "DEEPSEEK_ACP_PROVIDER"
  * while the endpoint field on screen looks correct. A non-URL value (a real
  * route id) is preserved.
  */
+/**
+ * Normalize a DeepSeek base URL before persisting it: trims whitespace and
+ * trailing slashes, and upgrades the bare official domain
+ * `https://api.deepseek.com` to `https://api.deepseek.com/anthropic` (since
+ * `deepseek-acp` 0.11.0 speaks Anthropic Messages at `${baseURL}/v1/messages`,
+ * whereas bare `/v1/messages` returns 404 Not Found). Custom gateways are left
+ * untouched.
+ */
+export function normalizeDeepSeekBaseUrl(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, "")
+  if (!trimmed) return ""
+  try {
+    const parsed = new URL(trimmed)
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname.toLowerCase() === "api.deepseek.com" &&
+      (parsed.pathname === "" || parsed.pathname === "/") &&
+      !parsed.port &&
+      !parsed.search &&
+      !parsed.hash
+    ) {
+      return DEEPSEEK_DEFAULT_BASE_URL
+    }
+  } catch {
+    // Non-URL input is caught by isValidDeepSeekBaseUrl before save.
+  }
+  return trimmed
+}
+
 export function buildDeepSeekEnv(
   prevEnv: Record<string, string>,
   apiKey: string,
@@ -71,9 +100,9 @@ export function buildDeepSeekEnv(
     delete env[DEEPSEEK_PROVIDER_ENV]
   }
   setOrDelete(DEEPSEEK_API_KEY_ENV, apiKey)
-  // Trailing slashes are stripped: the adapter concatenates
-  // `${baseURL}/chat/completions`, so `https://host/` would request `//chat`.
-  setOrDelete(DEEPSEEK_BASE_URL_ENV, baseUrl.trim().replace(/\/+$/, ""))
+  // Trailing slashes are stripped and bare official root is normalized to
+  // `/anthropic` so Messages requests never hit `/v1/messages` -> 404.
+  setOrDelete(DEEPSEEK_BASE_URL_ENV, normalizeDeepSeekBaseUrl(baseUrl))
   return env
 }
 

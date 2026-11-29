@@ -80,7 +80,7 @@ vi.mock("@/components/workbench/workbench-page-title", () => ({
   WorkbenchPageTitle: () => null,
 }))
 vi.mock("@/components/settings/deepseek-config-panel", () => ({
-  DEEPSEEK_DEFAULT_BASE_URL: "https://api.deepseek.com",
+  DEEPSEEK_DEFAULT_BASE_URL: "https://api.deepseek.com/anthropic",
   DeepSeekConfigPanel: () => <div data-testid="inline-deepseek-config" />,
 }))
 vi.mock("@/components/settings/deepseek-model-list-editor", () => ({

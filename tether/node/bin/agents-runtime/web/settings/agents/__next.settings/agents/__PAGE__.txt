@@ -1,6 +1,6 @@
 2:"$Sreact.fragment"
 3:"$Sreact.suspense"
-4:"/_next/static/chunks/01jwbz8w8bxwy.js"
+4:"/_next/static/chunks/3wrve1trxxslz.js"
 5:"/_next/static/chunks/1vskwx58kzdf8.js"
 6:"/_next/static/chunks/2le137y_nv359.js"
 7:"/_next/static/chunks/08a2ldxf_m88t.js"
@@ -8,7 +8,7 @@
 9:"/_next/static/chunks/1j8hid80y2d0b.js"
 a:"/_next/static/chunks/3qpmn15v02re4.js"
 b:"/_next/static/chunks/27g05rz__nz02.js"
-c:"/_next/static/chunks/3hbpgxnarkpun.js"
+c:"/_next/static/chunks/2u7krltdin_d9.js"
 d:"/_next/static/chunks/2xky8wensry05.js"
 e:"/_next/static/chunks/37np10cxj765m.js"
 f:"/_next/static/chunks/3hxtdj44wymbp.js"
@@ -24,7 +24,7 @@ f:"/_next/static/chunks/3hxtdj44wymbp.js"
 19:I[837457,["$4","$5","$6","$7","$8","$9","$a","$b","$c","$d","$e","$f"],"default"]
 20:I[347257,["$4","$5","$6","$7","$8","$9","$a","$b","$c","$d","$e","$f"],"ClientPageRoot"]
 21:"/_next/static/chunks/2ezzuo6a91x0m.js"
-22:"/_next/static/chunks/01kwjq95pxhsn.js"
+22:"/_next/static/chunks/3-kwz-ni90q_j.js"
 23:"/_next/static/chunks/0sl3ne6y_0de0.js"
 24:"/_next/static/chunks/3johg_5z9vvu9.js"
 25:"/_next/static/chunks/3s89uie3etbye.js"
@@ -42,10 +42,10 @@ f:"/_next/static/chunks/3hxtdj44wymbp.js"
 1b:X
 1e:X
 1e:C
-1f:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$2","c",{"children":[["$","$L20",null,{"Component":"$2a","serverProvidedParams":{"searchParams":{},"params":{},"promises":["$@2b","$@2c"]}}],[["$","script","script-0",{"src":"/_next/static/chunks/2ezzuo6a91x0m.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/01kwjq95pxhsn.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/0sl3ne6y_0de0.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3johg_5z9vvu9.js","async":true}],["$","script","script-4",{"src":"/_next/static/chunks/3s89uie3etbye.js","async":true}],["$","script","script-5",{"src":"/_next/static/chunks/1i9clf4oxasv8.js","async":true}],["$","script","script-6",{"src":"/_next/static/chunks/2tvgt3w_wnc7i.js","async":true}],["$","script","script-7",{"src":"/_next/static/chunks/203dh2o-iywf6.js","async":true}],["$","script","script-8",{"src":"/_next/static/chunks/0hzd991hgiefk.js","async":true}]],["$","$L2d",null,{"children":["$","$3",null,{"name":"Next.MetadataOutlet","children":"$@2e"}]}]]}],"p":"$@2f","v":null,"s":"$1b"}}]]
+1f:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$2","c",{"children":[["$","$L20",null,{"Component":"$2a","serverProvidedParams":{"searchParams":{},"params":{},"promises":["$@2b","$@2c"]}}],[["$","script","script-0",{"src":"/_next/static/chunks/2ezzuo6a91x0m.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/3-kwz-ni90q_j.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/0sl3ne6y_0de0.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3johg_5z9vvu9.js","async":true}],["$","script","script-4",{"src":"/_next/static/chunks/3s89uie3etbye.js","async":true}],["$","script","script-5",{"src":"/_next/static/chunks/1i9clf4oxasv8.js","async":true}],["$","script","script-6",{"src":"/_next/static/chunks/2tvgt3w_wnc7i.js","async":true}],["$","script","script-7",{"src":"/_next/static/chunks/203dh2o-iywf6.js","async":true}],["$","script","script-8",{"src":"/_next/static/chunks/0hzd991hgiefk.js","async":true}]],["$","$L2d",null,{"children":["$","$3",null,{"name":"Next.MetadataOutlet","children":"$@2e"}]}]]}],"p":"$@2f","v":null,"s":"$1b"}}]]
 1c:[["children",{"s":"agents","h":96,"d":{"r":["$","$2","c",{"children":[null,["$","$L18",null,{"parallelRouterKey":"children","template":["$","$L19",null,{}]}]]}],"p":"$@1d","v":"$1e","s":"$1b"},"c":"$Q1f"}]]
 1:[["children",{"s":"settings","h":64,"d":{"r":["$","$2","c",{"children":[[["$","script","script-0",{"src":"/_next/static/chunks/30f--7rocezd1.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/0_fephvl_p72l.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/3l_xqccyvs6c7.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/2xzh850pfty9v.js","async":true}]],["$","$3",null,{"children":["$","$L15",null,{"children":["$","$L16",null,{"children":["$","$L17",null,{"children":["$","$L18",null,{"parallelRouterKey":"children","template":["$","$L19",null,{}]}]}]}]}]}]]}],"p":"$@1a","v":null,"s":"$1b"},"c":"$Q1c"}]]
-0:{"t":{"t":{"s":"","h":16,"c":"$Q1"},"h":{"r":["$","$2","h",{"children":[null,["$","$L31",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1, viewport-fit=cover"}],["$","meta","2",{"name":"theme-color","content":"#ffffff","media":"(prefers-color-scheme: light)"}],["$","meta","3",{"name":"theme-color","content":"#09090b","media":"(prefers-color-scheme: dark)"}],["$","meta","4",{"name":"color-scheme","content":"dark light"}]]}],["$","$L33",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$3",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"codeg"}],["$","meta","1",{"name":"description","content":"AI Coding Agent Conversation Manager"}],["$","link","2",{"rel":"icon","href":"/icon-32x32.png","sizes":"32x32","type":"image/png"}],["$","link","3",{"rel":"icon","href":"/icon-192x192.png","sizes":"192x192","type":"image/png"}],["$","link","4",{"rel":"icon","href":"/icon-512x512.png","sizes":"512x512","type":"image/png"}],["$","link","5",{"rel":"icon","href":"/icon.svg","type":"image/svg+xml"}],["$","link","6",{"rel":"apple-touch-icon","href":"/icon-128x128.png","sizes":"128x128","type":"image/png"}],["$","link","7",{"rel":"apple-touch-icon","href":"/icon-192x192.png","sizes":"192x192","type":"image/png"}],["$","link","8",{"rel":"apple-touch-icon","href":"/icon-512x512.png","sizes":"512x512","type":"image/png"}],["$","$L34","9",{}]]}]}],null]}],["$","meta",null,{"name":"next-size-adjust","content":""}]]}],"p":"$@35","v":null,"s":"$1b"}},"a":"$@36","u":"$@37","b":"vl-OfrLAfQXC5QpfIQj-m"}
+0:{"t":{"t":{"s":"","h":16,"c":"$Q1"},"h":{"r":["$","$2","h",{"children":[null,["$","$L31",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1, viewport-fit=cover"}],["$","meta","2",{"name":"theme-color","content":"#ffffff","media":"(prefers-color-scheme: light)"}],["$","meta","3",{"name":"theme-color","content":"#09090b","media":"(prefers-color-scheme: dark)"}],["$","meta","4",{"name":"color-scheme","content":"dark light"}]]}],["$","$L33",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$3",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"codeg"}],["$","meta","1",{"name":"description","content":"AI Coding Agent Conversation Manager"}],["$","link","2",{"rel":"icon","href":"/icon-32x32.png","sizes":"32x32","type":"image/png"}],["$","link","3",{"rel":"icon","href":"/icon-192x192.png","sizes":"192x192","type":"image/png"}],["$","link","4",{"rel":"icon","href":"/icon-512x512.png","sizes":"512x512","type":"image/png"}],["$","link","5",{"rel":"icon","href":"/icon.svg","type":"image/svg+xml"}],["$","link","6",{"rel":"apple-touch-icon","href":"/icon-128x128.png","sizes":"128x128","type":"image/png"}],["$","link","7",{"rel":"apple-touch-icon","href":"/icon-192x192.png","sizes":"192x192","type":"image/png"}],["$","link","8",{"rel":"apple-touch-icon","href":"/icon-512x512.png","sizes":"512x512","type":"image/png"}],["$","$L34","9",{}]]}]}],null]}],["$","meta",null,{"name":"next-size-adjust","content":""}]]}],"p":"$@35","v":null,"s":"$1b"}},"a":"$@36","u":"$@37","b":"HkHf_PUM41zpbAPH5oD_f"}
 2b:{}
 2c:"$1f:0:1:d:r:props:children:0:props:serverProvidedParams:params"
 2e:null

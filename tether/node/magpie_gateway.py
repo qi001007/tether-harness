@@ -36,17 +36,36 @@ def resolve_magpie_url() -> tuple[str, str, int]:
     return base_url, host, port
 
 
-def _is_verified_models_payload(payload: Any) -> tuple[bool, list[str]]:
+def _magpie_search_path() -> str:
+    parts: list[str] = []
+    env_path = os.environ.get("PATH") or ""
+    if env_path:
+        parts.append(env_path)
+    try:
+        from .agent_registry import agent_home
+
+        home = agent_home()
+        for candidate in (home, home / "bin"):
+            text = str(candidate)
+            if text not in parts:
+                parts.append(text)
+    except Exception:
+        pass
+    return os.pathsep.join(parts)
+
+
+def _is_verified_models_payload(payload: Any) -> tuple[bool, bool, list[str]]:
     if not isinstance(payload, dict):
-        return False, []
+        return False, False, []
     data = payload.get("data")
     if not isinstance(data, list):
-        return False, []
+        return False, False, []
     models: list[str] = []
     for item in data[:32]:
         if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip():
             models.append(item["id"].strip())
-    return bool(models), models
+    gateway_detected = payload.get("object") == "list" or bool(models)
+    return bool(models), gateway_detected, models
 
 
 def magpie_status(*, timeout: float = 0.4, use_cache: bool = True) -> dict[str, Any]:
@@ -63,9 +82,11 @@ def magpie_status(*, timeout: float = 0.4, use_cache: bool = True) -> dict[str, 
             ):
                 return dict(_cached_probe[2])
 
-    installed = bool(shutil.which("magpie"))
+    search_path = _magpie_search_path()
+    installed = bool(shutil.which("magpie", path=search_path) if search_path else shutil.which("magpie"))
     reachable = False
     verified = False
+    gateway_detected = False
     models: list[str] = []
 
     req = Request(
@@ -79,7 +100,7 @@ def magpie_status(*, timeout: float = 0.4, use_cache: bool = True) -> dict[str, 
             reachable = True
             raw_body = resp.read(256 * 1024)
             payload = json.loads(raw_body.decode("utf-8", "replace"))
-            verified, models = _is_verified_models_payload(payload)
+            verified, gateway_detected, models = _is_verified_models_payload(payload)
     except HTTPError:
         # Another local HTTP server (401/404) is reachable, but unverified as Magpie.
         reachable = True
@@ -95,6 +116,7 @@ def magpie_status(*, timeout: float = 0.4, use_cache: bool = True) -> dict[str, 
     result = {
         "installed": installed,
         "reachable": reachable,
+        "gateway_detected": gateway_detected,
         "verified": verified,
         "running": verified,
         "url": base_url,

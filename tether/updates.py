@@ -34,6 +34,30 @@ from typing import Any, Callable
 import psutil
 
 from .release import ReleaseSignatureError, verify_signature
+try:
+    from .updater_core import (
+        DEFAULT_HEALTH_DEADLINE_SECONDS,
+        DEFAULT_HEALTH_PORT,
+        DEFAULT_MIN_ALIVE_SECONDS,
+        ArtifactDownloader,
+        collect_artifact_sources,
+        require_disk_space,
+        resolve_component_artifact,
+        validate_manifest_v2_fields,
+    )
+    from .updater_core.sentinel import spawn_detached_sentinel
+    _HAS_UPDATER_CORE = True
+except ImportError:
+    _HAS_UPDATER_CORE = False
+    DEFAULT_HEALTH_DEADLINE_SECONDS = 30.0
+    DEFAULT_MIN_ALIVE_SECONDS = 5.0
+    DEFAULT_HEALTH_PORT = 18894 if sys.platform == "win32" else 18893
+    ArtifactDownloader = None  # type: ignore[assignment]
+    collect_artifact_sources = None  # type: ignore[assignment]
+    require_disk_space = None  # type: ignore[assignment]
+    resolve_component_artifact = None  # type: ignore[assignment]
+    validate_manifest_v2_fields = None  # type: ignore[assignment]
+    spawn_detached_sentinel = None  # type: ignore[assignment]
 
 
 UPDATER_VERSION = "0.2.31"
@@ -154,6 +178,7 @@ APP_ALLOWED = (
     "tether/updates_cli.py",
     "tether/release.py",
     "tether/ed25519.py",
+    "tether/updater_core/",
     "desktop/install-app.ps1",
     "desktop/install-app.cmd",
     "version.json",
@@ -230,6 +255,8 @@ ERROR_MESSAGES = {
     "invalid_archive_layout": "更新压缩包目录结构不受支持。",
     "incomplete_archive": "更新压缩包缺少必要组件文件。",
     "prepared_hash_mismatch": "暂存文件校验失败，请重新准备更新。",
+    "transaction_already_rolled_back": "更新已在本地健康哨兵超时或崩溃后自动回滚。",
+    "health_probe_failed": "新版本本地健康探测未通过，已触发自动回滚。",
     "app_busy": "APP或原生DSH中仍有运行任务，请等待任务结束后重试。",
 }
 ACTIVE_RUN_STATES = ("queued", "dispatching", "running", "cancelling")
@@ -726,6 +753,9 @@ class UpdateManager:
         app_credential: str | None = None,
         controller_url: str | None = None,
         installation_device: str | None = None,
+        enable_sentinel: bool | None = None,
+        sentinel_deadline_s: float | None = None,
+        health_port: int | None = None,
     ) -> None:
         if component not in COMPONENTS:
             raise ValueError("component must be app, plugin, or node")
@@ -778,6 +808,24 @@ class UpdateManager:
         self._last_stale = False
         self._last_checked_at = 0.0
         self._checkout_cache: tuple[float, dict[str, Any]] | None = None
+        if enable_sentinel is not None:
+            self._enable_sentinel = bool(enable_sentinel)
+        elif os.environ.get("TETHER_UPDATER_SENTINEL") in ("0", "1"):
+            self._enable_sentinel = os.environ.get("TETHER_UPDATER_SENTINEL") == "1"
+        else:
+            self._enable_sentinel = (
+                self.component == "node"
+                and "PYTEST_CURRENT_TEST" not in os.environ
+                and (self.root / "tether" / "node" / "agent.py").is_file()
+            )
+        self._sentinel_deadline_s = (
+            float(sentinel_deadline_s) if sentinel_deadline_s is not None else DEFAULT_HEALTH_DEADLINE_SECONDS
+        )
+        self._health_port = (
+            int(health_port)
+            if health_port is not None
+            else int(os.environ.get("TETHER_CONSOLE_PORT") or DEFAULT_HEALTH_PORT)
+        )
 
     @staticmethod
     def _is_loopback_http_url(value: str) -> bool:
@@ -876,25 +924,24 @@ class UpdateManager:
 
     def _artifact_sources(self, item: dict[str, Any],
                           manifest: dict[str, Any] | None = None) -> list[tuple[str, str]]:
-        """Ordered (layer, url) pairs the bytes may come from.
-
-        The order is a Hub-pushed policy, not a client constant: a public user
-        must not spend the small Hub server's uplink, while a device behind a
-        filtered network needs the mirror first. The policy may reorder the known
-        layers but never removes one, so a device that can only reach the mirror
-        still updates. Default is origin first, mirror as fallback.
-        """
+        """Ordered (layer, url) pairs the bytes may come from."""
+        explicit_mirror = os.environ.get("TETHER_UPDATE_ARTIFACT_MIRROR", "").strip()
+        if _HAS_UPDATER_CORE and collect_artifact_sources is not None:
+            return collect_artifact_sources(
+                item,
+                manifest=manifest,
+                last_source=self._last_source,
+                explicit_mirror=explicit_mirror,
+            )
         sha256 = item["sha256"]
         candidates: dict[str, str] = {"origin": str(item.get("url") or "")}
-        source = self._last_source
-        if isinstance(source, str) and source.endswith("/releases/manifest"):
-            candidates["hub_mirror"] = source[: -len("/manifest")] + "/artifacts/" + sha256
-        override = os.environ.get("TETHER_UPDATE_ARTIFACT_MIRROR", "").strip()
-        if override:
-            candidates["explicit_mirror"] = override.rstrip("/") + "/" + sha256
+        if isinstance(self._last_source, str) and self._last_source.endswith("/releases/manifest"):
+            candidates["hub_mirror"] = self._last_source[: -len("/manifest")] + "/artifacts/" + sha256
+        if explicit_mirror:
+            candidates["explicit_mirror"] = explicit_mirror.rstrip("/") + "/" + sha256
         policy = (manifest or {}).get("artifact_sources")
         if not isinstance(policy, list):
-            policy = ["explicit_mirror", "origin", "hub_mirror"] if override else ["origin", "hub_mirror"]
+            policy = ["explicit_mirror", "origin", "hub_mirror"] if explicit_mirror else ["origin", "hub_mirror"]
         ordered = [kind for kind in policy if kind in candidates]
         ordered += [kind for kind in candidates if kind not in ordered]
         return [(kind, candidates[kind]) for kind in dict.fromkeys(ordered) if candidates[kind]]
@@ -917,6 +964,15 @@ class UpdateManager:
         return path
 
     def _require_disk_space(self, needed: int) -> None:
+        if _HAS_UPDATER_CORE and require_disk_space is not None:
+            require_disk_space(
+                self._download_dir(),
+                needed,
+                headroom_bytes=DOWNLOAD_HEADROOM_BYTES,
+                disk_usage_fn=shutil.disk_usage,
+                error_cls=UpdateError,
+            )
+            return
         directory = self._download_dir()
         directory.mkdir(parents=True, exist_ok=True)
         try:
@@ -994,16 +1050,27 @@ class UpdateManager:
     def _download_artifact(self, item: dict[str, Any], *, limit: int,
                            manifest: dict[str, Any] | None = None,
                            progress: Callable[[int, int | None], None] | None = None) -> dict[str, Any]:
-        """Fetch one artifact to disk, resuming across retries and reusing the cache.
-
-        Nothing here holds the archive in memory: the Linux node package is
-        hundreds of megabytes and the smallest target node runs under 384 MiB.
-        The returned record says which bandwidth layer served the bytes, because
-        "did this fleet just burn the Hub's uplink" has to be answerable from the
-        job itself instead of reconstructed from logs.
-        """
+        """Fetch one artifact to disk, resuming across retries and reusing the cache."""
         key = self._artifact_key(item.get("sha256"))
         size = item["size"]
+        if _HAS_UPDATER_CORE and ArtifactDownloader is not None:
+            downloader = ArtifactDownloader(
+                self._download_dir(),
+                stream_once=self._stream_once,
+                cached_lookup=self._cached_artifact,
+                write_atomic=self._write_atomic,
+                cancel_event=self._cancel,
+                lock_for=self._download_lock,
+                disk_usage_fn=shutil.disk_usage,
+                error_cls=UpdateError,
+            )
+            return downloader.download(
+                key,
+                size,
+                self._artifact_sources(item, manifest),
+                limit=limit,
+                progress=progress,
+            )
         cached = self._cached_artifact(key, size)
         if cached is not None:
             if progress is not None:
@@ -1011,8 +1078,6 @@ class UpdateManager:
             return {"path": cached, "served_by": "cache", "attempts": []}
         directory = self._download_dir()
         directory.mkdir(parents=True, exist_ok=True)
-        # One partial file per digest, so a retry resumes what the last attempt
-        # already proved correct instead of starting the package over.
         with self._download_lock(key):
             cached = self._cached_artifact(key, size)
             if cached is not None:
@@ -1035,8 +1100,6 @@ class UpdateManager:
                     try:
                         total, digest = self._stream_once(url, part, size=size, limit=limit, progress=progress)
                         if total != size:
-                            # The peer closed early. What is on disk is still a valid
-                            # prefix, so keep it and let the next attempt resume from it.
                             raise UpdateError("download_failed")
                         if digest != key:
                             raise UpdateError("hash_mismatch")
@@ -1128,6 +1191,8 @@ class UpdateManager:
 
     def _selected_artifacts(self, manifest: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
         item = manifest["components"][self.component]
+        if _HAS_UPDATER_CORE and resolve_component_artifact is not None:
+            item = resolve_component_artifact(item)
         debian_package = None
         if (self.component == "node"
                 and os.environ.get("TETHER_NODE_UPDATE_OWNER", "").strip().lower() == "deb_package_manager"):
@@ -1239,6 +1304,13 @@ class UpdateManager:
             for key in ("not_before", "prefetch_window"):
                 if key in item and (type(item[key]) not in (int, float) or item[key] < 0):
                     raise UpdateError("invalid_manifest")
+        if _HAS_UPDATER_CORE and validate_manifest_v2_fields is not None:
+            validate_manifest_v2_fields(
+                manifest,
+                url_allowed=self._url_allowed,
+                max_archive_bytes=MAX_ARCHIVE_BYTES,
+                error_cls=UpdateError,
+            )
         try:
             verify_signature(manifest, self._public_key_hex)
         except ReleaseSignatureError as exc:
@@ -2113,9 +2185,11 @@ class UpdateManager:
             if self.component == "app":
                 if path in {"pyproject.toml", ".env.example", "README-INSTALL.md"}:
                     return None
-                if path.startswith("tether/") and path not in {
-                        "tether/__init__.py", "tether/updates.py", "tether/updates_cli.py",
-                        "tether/release.py", "tether/ed25519.py"}:
+                if (path.startswith("tether/")
+                        and not path.startswith("tether/updater_core/")
+                        and path not in {
+                            "tether/__init__.py", "tether/updates.py", "tether/updates_cli.py",
+                            "tether/release.py", "tether/ed25519.py"}):
                     return None
                 if path.startswith("apps/tether-app/") and pure.name in {"description.md", "backlog.md"}:
                     return None
@@ -2698,6 +2772,47 @@ class UpdateManager:
             validated.append((target, backup))
         return validated
 
+    def _read_completed_transaction(self, prepared_id: str) -> tuple[Path, dict[str, Any]] | None:
+        if not re.fullmatch(r"[a-f0-9]{32}", prepared_id):
+            return None
+        path = self.state_dir / "transactions" / "completed" / f"{prepared_id}.json"
+        if not path.is_file() or path.is_symlink():
+            return None
+        try:
+            data = _json_object(path.read_bytes())
+        except (OSError, UpdateError):
+            return None
+        return (path, data) if data.get("id") == prepared_id else None
+
+    def _latest_completed_transaction(self) -> dict[str, Any] | None:
+        completed_dir = self.state_dir / "transactions" / "completed"
+        if not completed_dir.is_dir() or completed_dir.is_symlink():
+            return None
+        candidates: list[tuple[float, dict[str, Any]]] = []
+        try:
+            for item in completed_dir.iterdir():
+                if not item.is_file() or item.is_symlink() or not item.name.endswith(".json"):
+                    continue
+                try:
+                    data = _json_object(item.read_bytes())
+                    candidates.append((item.stat().st_mtime, data))
+                except (OSError, UpdateError):
+                    continue
+        except OSError:
+            return None
+        if not candidates:
+            return None
+        candidates.sort(key=lambda pair: pair[0], reverse=True)
+        latest = candidates[0][1]
+        return {
+            "prepared_id": str(latest.get("id") or ""),
+            "state": str(latest.get("state") or ""),
+            "from_version": latest.get("from_version"),
+            "to_version": latest.get("to_version"),
+            "reason": latest.get("reason", ""),
+            "reported_to_hub": latest.get("reported_to_hub", True),
+        }
+
     def commit(self, prepared_id: str) -> dict[str, Any]:
         if self.component != "node":
             return self._error("transaction_mismatch")
@@ -2707,7 +2822,17 @@ class UpdateManager:
             if lock is None:
                 return self._in_progress_result()
             lock_fd, _lock_file = lock
-            path, record = self._read_node_transaction(prepared_id)
+            try:
+                path, record = self._read_node_transaction(prepared_id)
+            except UpdateError as exc:
+                if exc.code == "transaction_not_found":
+                    done = self._read_completed_transaction(prepared_id)
+                    if done and done[1].get("state") == "rolled_back":
+                        done_path, done_record = done
+                        done_record["reported_to_hub"] = True
+                        self._write_atomic(done_path, (json.dumps(done_record, indent=2) + "\n").encode("utf-8"))
+                        raise UpdateError("transaction_already_rolled_back") from None
+                raise
             if record["state"] not in {"awaiting_acceptance", "committing"}:
                 raise UpdateError("transaction_state_invalid")
             self._validate_node_transaction_targets(record)
@@ -2755,7 +2880,21 @@ class UpdateManager:
             if lock is None:
                 return self._in_progress_result()
             lock_fd, _lock_file = lock
-            path, record = self._read_node_transaction(prepared_id)
+            try:
+                path, record = self._read_node_transaction(prepared_id)
+            except UpdateError as exc:
+                if exc.code == "transaction_not_found":
+                    done = self._read_completed_transaction(prepared_id)
+                    if done and done[1].get("state") == "rolled_back":
+                        done_path, done_record = done
+                        done_record["reported_to_hub"] = True
+                        self._write_atomic(done_path, (json.dumps(done_record, indent=2) + "\n").encode("utf-8"))
+                        return {"ok": True, "component": "node", "prepared_id": prepared_id,
+                                "from_version": done_record.get("from_version", ""),
+                                "version": done_record.get("to_version", ""),
+                                "status": "rolled_back", "already_rolled_back": True,
+                                "reason": done_record.get("reason", ""), "error": ""}
+                raise
             if record["state"] == "committing":
                 raise UpdateError("transaction_state_invalid")
             targets = self._validate_node_transaction_targets(record)
@@ -2985,9 +3124,33 @@ class UpdateManager:
                     target_record["stage"] = "replaced"
                     self._write_atomic(transaction_path,
                                        (json.dumps(transaction, indent=2) + "\n").encode("utf-8"))
+            sentinel_pid: int | None = None
             if transaction is not None and transaction_path is not None:
+                gate = cached_item.get("health_gate") if isinstance(cached_item.get("health_gate"), dict) else {}
+                deadline_s = float(gate.get("deadline_s", self._sentinel_deadline_s))
+                min_alive_s = float(gate.get("min_uptime_s", DEFAULT_MIN_ALIVE_SECONDS))
+                health_port = int(gate.get("health_port", self._health_port))
                 transaction["state"] = "awaiting_acceptance"
+                transaction["phase"] = "pending_commit"
                 transaction["stage"] = "written"
+                transaction["deadline_s"] = deadline_s
+                transaction["deadline_at"] = time.time() + deadline_s
+                transaction["min_alive_s"] = min_alive_s
+                transaction["health_port"] = health_port
+                if self._enable_sentinel and _HAS_UPDATER_CORE and spawn_detached_sentinel is not None:
+                    sentinel_pid = spawn_detached_sentinel(
+                        repo_tether_dir=Path(__file__).resolve().parent,
+                        state_dir=self.state_dir,
+                        root=self.root,
+                        prepared_id=prepared_id,
+                        deadline_s=deadline_s,
+                        min_alive_s=min_alive_s,
+                        health_port=health_port,
+                        node_pid=os.getpid() if "tether.node" in sys.modules else None,
+                        restart_cmd=[sys.executable, *sys.argv] if "tether.node" in sys.modules else None,
+                    )
+                    if sentinel_pid is not None:
+                        transaction["sentinel_pid"] = sentinel_pid
                 self._write_atomic(transaction_path,
                                    (json.dumps(transaction, indent=2) + "\n").encode("utf-8"))
             else:
@@ -3006,7 +3169,8 @@ class UpdateManager:
             return {"ok": True, "component": self.component, "version": expected_version,
                     "backup_dir": str(backup_dir), "restart_required": True,
                     "restart_scheduled": restart_scheduled,
-                    **({"status": "awaiting_acceptance", "prepared_id": prepared_id}
+                    **({"status": "awaiting_acceptance", "prepared_id": prepared_id,
+                        **({"sentinel_pid": sentinel_pid} if sentinel_pid is not None else {})}
                        if transaction is not None else {}),
                     "updated_files": len(staged), "error": ""}
         except UpdateError as exc:
@@ -3294,6 +3458,9 @@ class UpdateManager:
                       "error": ""}
             if self.component == "node":
                 result["transaction"] = node_transaction
+                last_terminal = self._latest_completed_transaction()
+                if last_terminal is not None:
+                    result["last_terminal_transaction"] = last_terminal
             if self._lock_info() is not None:
                 result["in_progress"] = True
                 result["status"] = "in_progress"

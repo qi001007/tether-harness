@@ -11,8 +11,10 @@ import base64
 import binascii
 import codecs
 import errno
+from collections import OrderedDict
 from contextvars import ContextVar
 import hashlib
+import io
 import ipaddress
 import json
 import mimetypes
@@ -22,13 +24,13 @@ import secrets
 import shutil
 import stat
 import sqlite3
+import struct
 import sys
 import time
 import threading
 import uuid
 import zipfile
 import xml.etree.ElementTree as ET
-import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -58,6 +60,10 @@ try:
     from .dsh_web import DshWeb
 except Exception:  # an older install may not ship the optional Linux web module
     DshWeb = None  # type: ignore[assignment]
+try:
+    from PIL import Image as _PILImage
+except Exception:  # Pillow is optional; header probing & raw preview still work without it
+    _PILImage = None  # type: ignore[assignment]
 
 
 MAX_READ = 4 * 1024 * 1024
@@ -65,6 +71,9 @@ MAX_WRITE_CHUNK = 4 * 1024 * 1024
 MAX_TRANSFER_BYTES = 64 * 1024 * 1024 * 1024
 TRANSFER_ID_RE = re.compile(r"[a-f0-9]{8,32}")
 MAX_PREVIEW_BYTES = 8 * 1024 * 1024
+MAX_RAW_IMAGE_BYTES = 32 * 1024 * 1024
+IMAGE_PREVIEW_CACHE_MAX_ITEMS = 48
+IMAGE_PREVIEW_CACHE_MAX_BYTES = 48 * 1024 * 1024
 MAX_PREVIEW_TEXT = 512 * 1024
 MAX_XLSX_SHEETS = 20
 MAX_XLSX_ROWS = 1000
@@ -610,6 +619,9 @@ class FsService:
         self.preview_cache_dir = data_dir / "preview-cache"
         self.preview_cache_dir.mkdir(parents=True, exist_ok=True)
         self._office_lock = threading.Lock()
+        self._image_preview_lock = threading.Lock()
+        self._image_preview_cache: OrderedDict[tuple[str, int, int, int], tuple[int, dict[str, Any]]] = OrderedDict()
+        self._image_preview_cache_bytes = 0
         self._croc_lock = threading.Lock()
         self.croc = None
         self._croc_context: dict[str, Any] = {}
@@ -2003,8 +2015,67 @@ class FsService:
             if size > MAX_PREVIEW_BYTES:
                 raise FsError("file too large to preview", "too_large")
             mime = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
-            result.update({"kind": "image", "mime": mime,
-                           "base64": base64.b64encode(p.read_bytes()).decode("ascii")})
+            meta_only = bool(args.get("meta_only"))
+            raw_max_dim = args.get("max_dim")
+            max_dim = 0
+            if isinstance(raw_max_dim, int) and not isinstance(raw_max_dim, bool) and raw_max_dim > 0:
+                max_dim = max(64, min(4096, raw_max_dim))
+            if meta_only:
+                with p.open("rb") as stream:
+                    head = stream.read(65536)
+                dims = self._probe_image_dimensions(head, suffix)
+                result.update({"kind": "image", "mime": mime})
+                if dims is not None:
+                    result["width"], result["height"] = dims
+                return result
+            cache_key = (str(p), st.st_mtime_ns, size, max_dim)
+            cached = self._image_preview_cache_get(cache_key)
+            if cached is not None:
+                result.update(cached)
+                return result
+            raw = p.read_bytes()
+            dims = self._probe_image_dimensions(raw, suffix)
+            payload = raw
+            out_mime = mime
+            scaled = False
+            if max_dim and _PILImage is not None and suffix not in {".svg", ".gif"}:
+                try:
+                    with _PILImage.open(io.BytesIO(raw)) as img:
+                        orig_w, orig_h = img.size
+                        if dims is None and orig_w > 0 and orig_h > 0:
+                            dims = (orig_w, orig_h)
+                        if max(orig_w, orig_h) > max_dim:
+                            resized = img.copy()
+                            resized.thumbnail((max_dim, max_dim))
+                            buf = io.BytesIO()
+                            has_alpha = resized.mode in {"RGBA", "LA", "PA"} or (
+                                resized.mode == "P" and "transparency" in resized.info
+                            )
+                            if has_alpha:
+                                resized.save(buf, format="WEBP", quality=86)
+                                out_mime = "image/webp"
+                            else:
+                                if resized.mode != "RGB":
+                                    resized = resized.convert("RGB")
+                                resized.save(buf, format="JPEG", quality=86, optimize=True)
+                                out_mime = "image/jpeg"
+                            candidate = buf.getvalue()
+                            if len(candidate) < len(raw):
+                                payload = candidate
+                                scaled = True
+                except Exception:
+                    pass
+            entry_payload: dict[str, Any] = {
+                "kind": "image",
+                "mime": out_mime,
+                "base64": base64.b64encode(payload).decode("ascii"),
+            }
+            if dims is not None:
+                entry_payload["width"], entry_payload["height"] = dims
+            if scaled:
+                entry_payload["scaled"] = True
+            self._image_preview_cache_put(cache_key, entry_payload)
+            result.update(entry_payload)
             return result
         if suffix == ".pdf":
             if size > MAX_PREVIEW_BYTES:
@@ -2190,6 +2261,107 @@ class FsService:
             if len(rows) >= 2000:
                 break
         return rows
+
+    @staticmethod
+    def _probe_image_dimensions(raw: bytes, suffix: str) -> tuple[int, int] | None:
+        try:
+            if suffix == ".png" and len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR":
+                w, h = struct.unpack(">II", raw[16:24])
+                return (w, h) if w > 0 and h > 0 else None
+            if suffix == ".gif" and len(raw) >= 10 and raw[:6] in {b"GIF87a", b"GIF89a"}:
+                w, h = struct.unpack("<HH", raw[6:10])
+                return (w, h) if w > 0 and h > 0 else None
+            if suffix == ".bmp" and len(raw) >= 26 and raw[:2] == b"BM":
+                w, h = struct.unpack("<ii", raw[18:26])
+                return (w, abs(h)) if w > 0 and abs(h) > 0 else None
+            if suffix in {".jpg", ".jpeg"} and len(raw) >= 4 and raw[:2] == b"\xff\xd8":
+                i = 2
+                n = len(raw)
+                while i + 4 <= n:
+                    if raw[i] != 0xFF:
+                        i += 1
+                        continue
+                    while i < n and raw[i] == 0xFF:
+                        i += 1
+                    if i >= n:
+                        break
+                    marker = raw[i]
+                    i += 1
+                    if marker in {0xD8, 0xD9} or (0xD0 <= marker <= 0xD7):
+                        continue
+                    if i + 2 > n:
+                        break
+                    seg_len = struct.unpack(">H", raw[i:i + 2])[0]
+                    if seg_len < 2 or i + seg_len > n:
+                        break
+                    if (0xC0 <= marker <= 0xCF) and marker not in {0xC4, 0xC8, 0xCC}:
+                        if i + 7 <= n:
+                            h, w = struct.unpack(">HH", raw[i + 3:i + 7])
+                            return (w, h) if w > 0 and h > 0 else None
+                        break
+                    i += seg_len
+            if suffix == ".webp" and len(raw) >= 30 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+                chunk = raw[12:16]
+                if chunk == b"VP8X" and len(raw) >= 30:
+                    w = 1 + int.from_bytes(raw[24:27], "little")
+                    h = 1 + int.from_bytes(raw[27:30], "little")
+                    return (w, h) if w > 0 and h > 0 else None
+                if chunk == b"VP8L" and len(raw) >= 25:
+                    bits = int.from_bytes(raw[21:25], "little")
+                    w = (bits & 0x3FFF) + 1
+                    h = ((bits >> 14) & 0x3FFF) + 1
+                    return (w, h) if w > 0 and h > 0 else None
+                if chunk == b"VP8 " and len(raw) >= 30 and raw[23:26] == b"\x9d\x01\x2a":
+                    w, h = struct.unpack("<HH", raw[26:30])
+                    return (w & 0x3FFF, h & 0x3FFF)
+            if suffix == ".svg":
+                snippet = raw[:4096].decode("utf-8", errors="ignore")
+                m = re.search(r'viewBox\s*=\s*["\']\s*[-+]?\d*\.?\d+\s+[-+]?\d*\.?\d+\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)', snippet)
+                if m:
+                    return (max(1, int(float(m.group(1)))), max(1, int(float(m.group(2)))))
+        except Exception:
+            return None
+        return None
+
+    def _image_preview_cache_get(self, key: tuple[str, int, int, int]) -> dict[str, Any] | None:
+        with self._image_preview_lock:
+            entry = self._image_preview_cache.get(key)
+            if entry is None:
+                return None
+            self._image_preview_cache.move_to_end(key)
+            return dict(entry[1])
+
+    def _image_preview_cache_put(self, key: tuple[str, int, int, int], payload: dict[str, Any]) -> None:
+        approx_bytes = len(str(payload.get("base64") or ""))
+        if approx_bytes > IMAGE_PREVIEW_CACHE_MAX_BYTES // 2:
+            return
+        with self._image_preview_lock:
+            existing = self._image_preview_cache.pop(key, None)
+            if existing is not None:
+                self._image_preview_cache_bytes -= existing[0]
+            self._image_preview_cache[key] = (approx_bytes, dict(payload))
+            self._image_preview_cache_bytes += approx_bytes
+            while self._image_preview_cache and (
+                len(self._image_preview_cache) > IMAGE_PREVIEW_CACHE_MAX_ITEMS
+                or self._image_preview_cache_bytes > IMAGE_PREVIEW_CACHE_MAX_BYTES
+            ):
+                _old_key, (old_size, _old_val) = self._image_preview_cache.popitem(last=False)
+                self._image_preview_cache_bytes = max(0, self._image_preview_cache_bytes - old_size)
+
+    def read_raw_file(self, raw_path: Any, *, max_bytes: int = MAX_RAW_IMAGE_BYTES) -> tuple[Path, str, str, int, tuple[int, int] | None]:
+        p = self._resolve(raw_path)
+        self._read_guard(p)
+        if not p.is_file():
+            raise FsError("not a file", "not_file")
+        st = p.stat()
+        if st.st_size > max_bytes:
+            raise FsError("file too large to preview", "too_large")
+        mime = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+        dims: tuple[int, int] | None = None
+        if p.suffix.lower() in IMAGE_SUFFIXES:
+            with p.open("rb") as stream:
+                dims = self._probe_image_dimensions(stream.read(65536), p.suffix.lower())
+        return p, mime, _path_version(p), st.st_size, dims
 
     def _office_cache_path(self, source: Path, kind: str) -> Path:
         st = source.stat()

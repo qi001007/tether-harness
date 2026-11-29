@@ -3828,9 +3828,9 @@
         "resumeReasonLabel": "سبب الاستئناف",
         "detailTitle": "محادثة الوكيل الفرعي",
         "detailDescription": "عرض للقراءة فقط لمحادثة الوكيل الفرعي المُفوَّض.",
-        "waitForResult": "في انتظار نتيجة المهمة \u2066{task}\u2069",
+        "waitForResult": "في انتظار نتيجة المهمة ⁦{task}⁩",
         "waitForResultNoTask": "في انتظار نتيجة المهمة",
-        "cancelTask": "جارٍ إلغاء المهمة \u2066{task}\u2069",
+        "cancelTask": "جارٍ إلغاء المهمة ⁦{task}⁩",
         "cancelTaskNoTask": "جارٍ إلغاء المهمة",
         "resultPageOf": "{current} / {total}",
         "prevResult": "النتيجة السابقة",
@@ -3989,7 +3989,7 @@
           "monitor": "مراقبة",
           "networkAccess": "الوصول إلى الشبكة",
           "codexScript": "نص برمجي",
-          "background": "في الخلفية · \u2066#{id}\u2069",
+          "background": "في الخلفية · ⁦#{id}⁩",
           "backgroundShort": "في الخلفية",
           "sessionWait": "انتظار",
           "sessionTerminate": "إيقاف",
@@ -4281,9 +4281,9 @@
         "tokens": "{count} رمز",
         "stopDeclined": "تعذّر إيقاف هذه المهمة، ربما تكون قد انتهت بالفعل.",
         "stopFailed": "فشل إيقاف المهمة: {error}",
-        "agentWorking": "\u2066{agent}\u2069 يعمل",
+        "agentWorking": "⁦{agent}⁩ يعمل",
         "scheduledWakeup": "تنبيه مجدول",
-        "scheduledWakeupAt": "تنبيه مجدول في \u2066{time}\u2069",
+        "scheduledWakeupAt": "تنبيه مجدول في ⁦{time}⁩",
         "scheduledTask": "مهمة مجدولة"
       },
       "remoteControl": {
@@ -6618,8 +6618,8 @@
       "fetch": "جلب النماذج",
       "needKey": "أدخل مفتاح API أولًا.",
       "needBaseUrl": "أدخل عنوان API بصيغة http(s) أولًا.",
-      "summaryModels": "{count, plural, zero {لا نماذج} one {نموذج واحد} two {نموذجان} few {# نماذج} many {# نموذجًا} other {# نموذج}} · \u2066{host}\u2069",
-      "summaryPicked": "تم اختيار {picked} من {total} · \u2066{host}\u2069",
+      "summaryModels": "{count, plural, zero {لا نماذج} one {نموذج واحد} two {نموذجان} few {# نماذج} many {# نموذجًا} other {# نموذج}} · ⁦{host}⁩",
+      "summaryPicked": "تم اختيار {picked} من {total} · ⁦{host}⁩",
       "summaryRemoved": "أُزيل {count}",
       "fromPublished": "القائمة المطبّقة",
       "fromCache": "قائمة جُلبت سابقًا",
@@ -6700,7 +6700,7 @@
   "ProviderModels": {
     "fetch": "جلب النماذج",
     "fetching": "جارٍ جلب النماذج…",
-    "fromHost": "{count, plural, zero {لا نماذج} one {نموذج واحد} two {نموذجان} few {# نماذج} many {# نموذجًا} other {# نموذج}} · \u2066{host}\u2069",
+    "fromHost": "{count, plural, zero {لا نماذج} one {نموذج واحد} two {نموذجان} few {# نماذج} many {# نموذجًا} other {# نموذج}} · ⁦{host}⁩",
     "retry": "إعادة المحاولة",
     "needKey": "أدخل مفتاح API أولًا: تُجلب النماذج به.",
     "needBaseUrl": "أدخل عنوان API أولًا.",
@@ -7661,6 +7661,118 @@
         "bypassed": "يرسل محرك المتصفح في هذا الكمبيوتر بعض العناوين خارج النفق، لذا تبقى صفحات المضيف البعيد مغلقة بدل تحميلها من هذا الكمبيوتر.",
         "probeFailed": "تعذّر على المتصفح المدمج التأكد من أنه يصل إلى المضيف البعيد عبر النفق. حاول مرة أخرى بعد قليل."
       }
+    }
+  },
+  "TetherAgentHome": {
+    "title": "Agents",
+    "backToSession": "Back to Session",
+    "refreshAgent": "Refresh",
+    "resizeRail": "Resize agents rail",
+    "tablistAria": "Agent view switch",
+    "noEnabledAgents": "No enabled agents",
+    "noAvailableAgents": "No available agents",
+    "status": {
+      "ready": "Ready",
+      "notInstalled": "Not Installed",
+      "notInstalledShort": "Missing",
+      "disabled": "Disabled",
+      "terminalOnly": "CLI Only",
+      "preflightFailed": "Preflight Failed",
+      "needsApiKey": "API Key Needed"
+    },
+    "distribution": {
+      "builtin": "Built-in",
+      "npm": "npm",
+      "system": "System",
+      "custom": "Custom"
+    },
+    "harnessPrefix": "Harness · {kind}",
+    "harnessAcp": "ACP",
+    "harnessNative": "Native",
+    "conn": {
+      "deepseekApi": "DeepSeek API",
+      "apiProviders": "API · {count} providers",
+      "accountProviders": "Account · {count} providers",
+      "customEnv": "Custom Env",
+      "accountCli": "Account · CLI",
+      "goAuth": "Auth & Models"
+    },
+    "tabs": {
+      "launch": "Launch",
+      "auth": "Auth & Models",
+      "extensions": "MCP & Skills"
+    },
+    "modes": {
+      "aria": "Launch mode",
+      "default": "Standard",
+      "plan": "Plan",
+      "debug": "Debug",
+      "subagent": "Subagents"
+    },
+    "actions": {
+      "structured": "Structured",
+      "terminal": "Terminal",
+      "moreTerminals": "More terminal options",
+      "agentTerminal": "Agent Terminal",
+      "blankTerminal": "Blank Terminal",
+      "terminalTab": "Top Terminal Tab",
+      "splitTerminals": "Split Terminals",
+      "detect": "Check",
+      "install": "Install",
+      "update": "Update",
+      "add": "Add",
+      "delete": "Delete",
+      "save": "Save",
+      "saving": "Saving…",
+      "jsonConfig": "JSON Config",
+      "advancedJson": "Advanced JSON",
+      "cancel": "Cancel",
+      "retry": "Retry",
+      "copyCode": "Copy code",
+      "startLogin": "Sign in"
+    },
+    "hints": {
+      "selectProject": "Select or open a project from the left sidebar.",
+      "openCodeV2": "OpenCode 2.x is required for structured sessions",
+      "deepseekNeedKeyBanner": "Configure DEEPSEEK_API_KEY (or a verified Magpie gateway) to send messages and switch models in DeepSeek Harness.",
+      "deepseekAuthBanner": "Enter DEEPSEEK_API_KEY and save to enable DeepSeek Harness chat and model switching.",
+      "runtimeEnv": "Runtime",
+      "preflightReady": "Preflight passed",
+      "preflightReadyVersion": "Ready · {version}",
+      "preflightComplete": "Runtime check complete",
+      "preflightFailed": "Runtime preflight failed",
+      "installDone": "Install / update complete",
+      "agentUpdated": "{name} updated",
+      "loadingProviders": "Loading providers…",
+      "loadingPanel": "Loading panel…",
+      "loadingExtensions": "Loading…",
+      "envAndPrefs": "Environment & Preferences",
+      "defaultEnv": "Using default environment variables.",
+      "jsonError": "Invalid JSON",
+      "saved": "Saved",
+      "extensionsBanner": "Manage local Codeg configs · Cross-agent configs are shown read-only without overwriting external files"
+    },
+    "codex": {
+      "loginTitle": "ChatGPT Sign-In (Device Code)",
+      "requesting": "Requesting device code…",
+      "waitingConfirm": "Waiting for browser confirmation…",
+      "copiedCode": "Code copied",
+      "loginSuccess": "Signed in to ChatGPT",
+      "loginTimeout": "Login timed out, please retry",
+      "authFailed": "Authorization failed",
+      "loginFailed": "Sign-in failed"
+    },
+    "magpie": {
+      "verified": "Magpie Local Gateway Verified",
+      "modelsReachable": "{count} models reachable"
+    },
+    "extensions": {
+      "mcp": "MCP Servers",
+      "skills": "Skills",
+      "overviewTitle": "Cross-Agent Read-Only Overview",
+      "readonly": "Read-only",
+      "mcpCount": "{count} MCP",
+      "skillsCount": "{count} Skills"
     }
   }
 }

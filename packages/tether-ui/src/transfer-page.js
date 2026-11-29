@@ -2,6 +2,23 @@ import { newTransferId, transferCrocViaHub, transferFile, transferFileCroc, tran
 import { TargetFileExplorer } from './target-file-explorer.js'
 import { invalidateDirectory, loadDirectory } from './file-cache.js'
 import { createUiControls } from './ui-controls.js'
+import { ICON_METRICS, MOTION_TOKENS, RADIUS_SCALE, SPACING_SCALE, TYPOGRAPHY_SCALE } from './design-tokens.js'
+
+const TRANSFER_UI = {
+  space1: typeof SPACING_SCALE !== 'undefined' ? SPACING_SCALE[1] : 4,
+  space2: typeof SPACING_SCALE !== 'undefined' ? SPACING_SCALE[2] : 8,
+  space3: typeof SPACING_SCALE !== 'undefined' ? SPACING_SCALE[3] : 12,
+  space4: typeof SPACING_SCALE !== 'undefined' ? SPACING_SCALE[4] : 16,
+  radiusSm: typeof RADIUS_SCALE !== 'undefined' ? RADIUS_SCALE.sm : 6,
+  radiusMd: typeof RADIUS_SCALE !== 'undefined' ? RADIUS_SCALE.md : 10,
+  radiusLg: typeof RADIUS_SCALE !== 'undefined' ? RADIUS_SCALE.lg : 16,
+  radiusPill: typeof RADIUS_SCALE !== 'undefined' ? RADIUS_SCALE.pill : 999,
+  fontXs: typeof TYPOGRAPHY_SCALE !== 'undefined' ? TYPOGRAPHY_SCALE.xs : '11px',
+  fontSm: typeof TYPOGRAPHY_SCALE !== 'undefined' ? TYPOGRAPHY_SCALE.sm : '12.5px',
+  titleLg: typeof TYPOGRAPHY_SCALE !== 'undefined' ? TYPOGRAPHY_SCALE.titleLg : '18px',
+  iconControl: typeof ICON_METRICS !== 'undefined' ? ICON_METRICS.sizes.control : 15,
+  ease: typeof MOTION_TOKENS !== 'undefined' ? MOTION_TOKENS.ease : 'cubic-bezier(0.22, 1, 0.36, 1)'
+}
 
 const NATIVE_TRANSFER_MAX_ITEMS = 1024 // Matches the Controller's request limit.
 const CROC_ROUTE_PREFERENCE_MS = 120_000
@@ -232,17 +249,17 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
     onDragOver: (event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' },
     onDrop: (event) => { event.preventDefault(); if (onDropItems) onDropItems() },
     style: {
-      flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', background: C.bg,
-      borderRadius: 10, overflow: 'hidden', outline: active ? '1px solid ' + C.blue : undefined, outlineOffset: -1
+      position: 'relative', flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', background: C.bg,
+      borderRadius: TRANSFER_UI.radiusMd, overflow: 'hidden'
     }
   },
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, padding: '6px 8px', background: C.panel, flex: '0 0 auto' } },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space1, padding: TRANSFER_UI.space2 + 'px', background: C.panel, flex: '0 0 auto' } },
       h(StyledSelect, {
         value: deviceId || '',
         ariaLabel: '设备',
         title: '选择这台电脑',
         placeholder: '选择设备…',
-        style: { height: 26, border: 0, borderRadius: 6, background: C.bg, color: C.ink, flex: '1 1 auto' },
+        style: { height: 28, border: 0, borderRadius: TRANSFER_UI.radiusSm, background: C.bg, color: C.ink, flex: '1 1 auto', fontSize: TRANSFER_UI.fontSm },
         options: devices.map((item) => ({
           value: item.device_id,
           disabled: (!item.online && item.device_id !== deviceId) || item.device_id === otherDeviceId,
@@ -291,7 +308,19 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
       expanded,
       onToggleTree: (item) => { void toggleTree(item) },
       layoutKey: side
-    }))
+    }),
+    active ? h('div', {
+      'aria-hidden': true,
+      'data-active-ring': side,
+      style: {
+        pointerEvents: 'none',
+        position: 'absolute',
+        inset: 0,
+        borderRadius: TRANSFER_UI.radiusMd,
+        boxShadow: 'inset 0 0 0 1.5px ' + C.blue,
+        zIndex: 4
+      }
+    }) : null)
 }
 
 export function createTransferPage({ React, Glyph, api, post, C, devices = [], localDevice = '', userId,
@@ -299,8 +328,8 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
   const h = React.createElement
   const { StyledSelect } = React.useMemo(() => createUiControls(React), [React])
   const field = {
-    height: 26, boxSizing: 'border-box', border: 0, borderRadius: 6,
-    background: C.soft, color: C.ink, fontSize: 12, padding: '0 8px', outline: 'none'
+    height: 28, boxSizing: 'border-box', border: 0, borderRadius: TRANSFER_UI.radiusSm,
+    background: C.soft, color: C.ink, fontSize: TRANSFER_UI.fontSm, padding: '0 8px', outline: 'none'
   }
   const onlineDevices = devices.filter((item) => item && item.online)
   const deviceIds = devices.map((item) => item && item.device_id).filter(Boolean)
@@ -449,11 +478,11 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     onClick: () => { if (!disabled && onClick) onClick() },
     className: 'tether-hover',
     style: {
-      width: 26, height: 26, flex: '0 0 auto', display: 'grid', placeItems: 'center',
-      border: 0, borderRadius: 6, background: 'transparent', color: disabled ? C.mute : C.sub,
+      width: 28, height: 28, flex: '0 0 auto', display: 'grid', placeItems: 'center',
+      border: 0, borderRadius: TRANSFER_UI.radiusSm, background: 'transparent', color: disabled ? C.mute : C.sub,
       cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.4 : 1
     }
-  }, h(Glyph, { name, size: 15 }))
+  }, h(Glyph, { name, size: TRANSFER_UI.iconControl }))
 
   const [leftDevice, setLeftDevice] = React.useState(initialLeft)
   const [rightDevice, setRightDevice] = React.useState(initialRight)
@@ -1082,50 +1111,50 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
       }, '松开，转移到这里') : null)
   }
 
-  return h('div', { className: 'tether-transfer-page', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 14px', gap: 10, background: C.bg } },
+  return h('div', { className: 'tether-transfer-page', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 16px', gap: TRANSFER_UI.space3, background: C.bg } },
     h('style', null, `
       @media (prefers-reduced-motion: no-preference) {
-        .tether-swap-icon { transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
-        .tether-transfer-page .tether-pop-in { animation: tether-transfer-pop-in 160ms cubic-bezier(0.22, 1, 0.36, 1); }
+        .tether-swap-icon { transition: transform 240ms ${TRANSFER_UI.ease}; }
+        .tether-transfer-page .tether-pop-in { animation: tether-transfer-pop-in 160ms ${TRANSFER_UI.ease}; }
       }
       @keyframes tether-transfer-pop-in {
         from { opacity: 0; transform: translateY(4px) scale(.98); }
       }
     `),
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flex: '0 0 auto' } },
-      h('div', { style: { fontSize: 17, fontWeight: 600, color: C.ink } }, '文件转移'),
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space3, flex: '0 0 auto', minHeight: 28 } },
+      h('div', { style: { fontSize: TRANSFER_UI.titleLg, fontWeight: 600, color: C.ink, whiteSpace: 'nowrap' } }, '文件转移'),
       canOfferRelay ? h('button', { type: 'button', className: 'tether-hover',
         onClick: () => void onLocalRelay(relaySource, target.device),
-        style: { height: 26, padding: '0 8px', border: 0, borderRadius: 6, background: C.panel, color: C.sub } },
+        style: { height: 28, padding: '0 8px', border: 0, borderRadius: TRANSFER_UI.radiusSm, background: C.panel, color: C.sub, fontSize: TRANSFER_UI.fontSm } },
       '自动中转') : null,
-      h('div', { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, color: C.mute, fontSize: 11.5 } },
-        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
-          h('span', { style: { width: 6, height: 6, borderRadius: 3, background: C.blue } }),
+      h('div', { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space2, color: C.mute, fontSize: TRANSFER_UI.fontXs } },
+        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+          h('span', { style: { width: 6, height: 6, borderRadius: TRANSFER_UI.radiusPill, background: C.blue } }),
           (devices.find((item) => item.device_id === leftDevice) || {}).name || '左侧'),
-        h(Glyph, { name: 'transfer', size: 14 }),
-        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
-          h('span', { style: { width: 6, height: 6, borderRadius: 3, background: C.green } }),
+        h(Glyph, { name: 'transfer', size: TRANSFER_UI.iconControl }),
+        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+          h('span', { style: { width: 6, height: 6, borderRadius: TRANSFER_UI.radiusPill, background: C.green } }),
           (devices.find((item) => item.device_id === rightDevice) || {}).name || '右侧'))),
-    h('div', { style: { display: 'flex', gap: 8, flex: '1 1 auto', minHeight: 0 } },
+    h('div', { style: { display: 'flex', gap: TRANSFER_UI.space2, flex: '1 1 auto', minHeight: 0 } },
       renderPane('left', panesSwapped ? secondPane : firstPane),
       h('button', {
         key: 'swap', type: 'button', onClick: swap, title: '交换两侧电脑', 'aria-label': '交换两侧电脑',
         className: 'tether-hover', disabled: !leftDevice || !rightDevice,
         style: { alignSelf: 'center', width: 28, height: 28, flex: '0 0 auto', display: 'grid', placeItems: 'center',
-          position: 'relative', zIndex: 1, border: 0, borderRadius: 6, background: C.soft, color: C.sub,
+          position: 'relative', zIndex: 1, border: 0, borderRadius: TRANSFER_UI.radiusSm, background: C.soft, color: C.sub,
           cursor: leftDevice && rightDevice ? 'pointer' : 'default', opacity: leftDevice && rightDevice ? 1 : 0.4 }
       }, h('span', {
         className: 'tether-swap-icon', style: { display: 'grid', placeItems: 'center', transform: 'rotate(' + swapAnim * 180 + 'deg)' }
-      }, h(Glyph, { name: 'swap', size: 16 }))),
+      }, h(Glyph, { name: 'swap', size: TRANSFER_UI.iconControl }))),
       renderPane('right', panesSwapped ? firstPane : secondPane)),
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 10, background: C.panel, flex: '0 0 auto', minWidth: 0 } },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space3, padding: '8px 12px', borderRadius: TRANSFER_UI.radiusMd, background: C.panel, flex: '0 0 auto', minWidth: 0 } },
       h('div', { style: { flex: '1 1 auto', minWidth: 0, display: 'grid', gap: 2 } },
         h('div', { title: job && job.state === 'unconfirmed' ? footerText : undefined,
-          style: { fontSize: 12, color: C.sub, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, footerText),
-        job ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          h('div', { style: { flex: '1 1 auto', height: 5, borderRadius: 999, background: C.soft, overflow: 'hidden' } },
+          style: { fontSize: TRANSFER_UI.fontSm, color: C.sub, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, footerText),
+        job ? h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space2 } },
+          h('div', { style: { flex: '1 1 auto', height: 5, borderRadius: TRANSFER_UI.radiusPill, background: C.soft, overflow: 'hidden' } },
             h('div', { style: { width: progress + '%', height: '100%', background: job.state === 'error' ? C.red : C.blue, transition: 'width 150ms ease' } })),
-          h('span', { className: 'tether-num', style: { fontSize: 10.5, color: C.mute, whiteSpace: 'nowrap' } }, progress + '% · ' + formatBytes(job.transferred || 0) + ' / ' + formatBytes(job.total || 0))) : null),
+          h('span', { className: 'tether-num', style: { fontSize: TRANSFER_UI.fontXs, color: C.mute, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' } }, progress + '% · ' + formatBytes(job.transferred || 0) + ' / ' + formatBytes(job.total || 0))) : null),
       job && job.state === 'running'
         ? h('button', { type: 'button', onClick: cancel, style: { ...field, height: 28, padding: '0 12px', cursor: 'pointer' } }, '取消')
         : job && job.state === 'unconfirmed'

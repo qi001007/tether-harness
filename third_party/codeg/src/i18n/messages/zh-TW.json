@@ -7662,5 +7662,117 @@
         "probeFailed": "內建瀏覽器無法確認它能透過通道連到遠端主機。請稍後再試。"
       }
     }
+  },
+  "TetherAgentHome": {
+    "title": "智能體",
+    "backToSession": "返回當前工作階段",
+    "refreshAgent": "重新整理",
+    "resizeRail": "調整智能體列表寬度",
+    "tablistAria": "智能體檢視切換",
+    "noEnabledAgents": "暫無已啟用智能體",
+    "noAvailableAgents": "暫無可用智能體",
+    "status": {
+      "ready": "可用",
+      "notInstalled": "未安裝",
+      "notInstalledShort": "未裝",
+      "disabled": "已停用",
+      "terminalOnly": "僅終端",
+      "preflightFailed": "預檢未通過",
+      "needsApiKey": "需設定 API Key"
+    },
+    "distribution": {
+      "builtin": "內建",
+      "npm": "npm",
+      "system": "系統",
+      "custom": "自訂"
+    },
+    "harnessPrefix": "Harness · {kind}",
+    "harnessAcp": "ACP",
+    "harnessNative": "原生",
+    "conn": {
+      "deepseekApi": "DeepSeek API",
+      "apiProviders": "API · {count} 供應商",
+      "accountProviders": "帳號 · {count} 供應商",
+      "customEnv": "自訂環境變數",
+      "accountCli": "帳號 · CLI",
+      "goAuth": "前往認證與模型"
+    },
+    "tabs": {
+      "launch": "啟動",
+      "auth": "認證與模型",
+      "extensions": "MCP 與 Skills"
+    },
+    "modes": {
+      "aria": "啟動模式",
+      "default": "常規",
+      "plan": "方案規劃",
+      "debug": "系統排錯",
+      "subagent": "並行子代理"
+    },
+    "actions": {
+      "structured": "結構化",
+      "terminal": "終端",
+      "moreTerminals": "更多終端選項",
+      "agentTerminal": "Agent 終端",
+      "blankTerminal": "空白終端",
+      "terminalTab": "頂部終端分頁",
+      "splitTerminals": "分割終端",
+      "detect": "偵測",
+      "install": "安裝",
+      "update": "更新",
+      "add": "新增",
+      "delete": "刪除",
+      "save": "儲存",
+      "saving": "儲存中…",
+      "jsonConfig": "JSON 設定",
+      "advancedJson": "進階 JSON",
+      "cancel": "取消",
+      "retry": "重試",
+      "copyCode": "複製授權碼",
+      "startLogin": "發起登入"
+    },
+    "hints": {
+      "selectProject": "從左側選擇或開啟一個專案。",
+      "openCodeV2": "OpenCode 需 2.x 才支援結構化工作階段",
+      "deepseekNeedKeyBanner": "DeepSeek Harness 需先設定 DEEPSEEK_API_KEY（或接入 Magpie 本機閘道）後方可傳送訊息與切換模型",
+      "deepseekAuthBanner": "填寫 DEEPSEEK_API_KEY 並儲存即可啟用 DeepSeek Harness 對話與模型切換。",
+      "runtimeEnv": "執行環境",
+      "preflightReady": "預檢通過",
+      "preflightReadyVersion": "已就緒 · {version}",
+      "preflightComplete": "環境偵測完成",
+      "preflightFailed": "環境預檢未通過",
+      "installDone": "安裝 / 更新完成",
+      "agentUpdated": "{name} 已更新",
+      "loadingProviders": "正在載入供應商…",
+      "loadingPanel": "正在載入設定…",
+      "loadingExtensions": "正在載入…",
+      "envAndPrefs": "環境變數與偏好",
+      "defaultEnv": "使用預設環境變數。",
+      "jsonError": "JSON 格式錯誤",
+      "saved": "已儲存",
+      "extensionsBanner": "管理本機原生設定 · 跨代理設定以唯讀總覽顯示，不覆寫其他工具原檔"
+    },
+    "codex": {
+      "loginTitle": "ChatGPT 帳號登入（Device Code）",
+      "requesting": "正在申請授權碼…",
+      "waitingConfirm": "等待瀏覽器確認…",
+      "copiedCode": "已複製授權碼",
+      "loginSuccess": "已登入 ChatGPT 訂閱帳號",
+      "loginTimeout": "登入逾時，請重試",
+      "authFailed": "授權失敗",
+      "loginFailed": "登入失敗"
+    },
+    "magpie": {
+      "verified": "Magpie 本機閘道已驗證",
+      "modelsReachable": "{count} 個模型可達"
+    },
+    "extensions": {
+      "mcp": "MCP 服務",
+      "skills": "Skills",
+      "overviewTitle": "跨代理唯讀總覽",
+      "readonly": "唯讀",
+      "mcpCount": "{count} MCP",
+      "skillsCount": "{count} Skills"
+    }
   }
 }

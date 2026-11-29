@@ -51,6 +51,15 @@ function crumbsFor(path, root) {
 const treePaneWidths = new Map()
 const TREE_PANE_MIN = 120
 const TREE_PANE_LIST_RESERVE = 180
+export const SIDEBAR_COMPACT_THRESHOLD = 188
+
+export function formatRootGroupTitle(label, deviceName, sidebarWidth) {
+  if (!deviceName) return label
+  if (Number.isFinite(sidebarWidth) && sidebarWidth > 0 && sidebarWidth < SIDEBAR_COMPACT_THRESHOLD) {
+    return label
+  }
+  return label + ' · ' + deviceName
+}
 
 function clampTreePaneWidth(value, hostWidth, fallback) {
   const width = Number.isFinite(value) ? value : fallback
@@ -95,6 +104,36 @@ export function TargetFileExplorer({
   // file size, so rows are never disabled or greyed by size.
   const [innerMenu, setInnerMenu] = React.useState(null)
   const [band, setBand] = React.useState(null)
+  const defaultTreeWidth = compact ? 148 : 224
+  const treeWidth = treePaneWidths.has(layoutKey) ? treePaneWidths.get(layoutKey) : defaultTreeWidth
+  const treePaneRef = React.useRef(null)
+  const [compactSidebarHeader, setCompactSidebarHeader] = React.useState(() => treeWidth < SIDEBAR_COMPACT_THRESHOLD)
+  const [draggingTreeSplit, setDraggingTreeSplit] = React.useState(false)
+  React.useEffect(() => {
+    setCompactSidebarHeader(treeWidth < SIDEBAR_COMPACT_THRESHOLD)
+    const node = treePaneRef.current
+    if (!node) return undefined
+    const syncCompact = (nextWidth) => {
+      const rounded = Math.round(nextWidth)
+      if (rounded > 0) {
+        const nextCompact = rounded < SIDEBAR_COMPACT_THRESHOLD
+        setCompactSidebarHeader((prev) => (prev === nextCompact ? prev : nextCompact))
+      }
+    }
+    if (typeof node.getBoundingClientRect === 'function') {
+      const rect = node.getBoundingClientRect()
+      if (rect && rect.width > 0) syncCompact(rect.width)
+    }
+    if (typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = entry.contentRect ? entry.contentRect.width : node.getBoundingClientRect().width
+        syncCompact(w)
+      }
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [layoutKey, treeWidth])
   React.useEffect(() => {
     if (!innerMenu) return undefined
     const close = () => setInnerMenu(null)
@@ -189,7 +228,7 @@ export function TargetFileExplorer({
       else if (onPath) onPath(item.path, { fromTree: true })
     }
     return h(ReactRuntime.Fragment, { key },
-      h('div', { style: { display: 'flex', alignItems: 'center', minWidth: 0, paddingLeft: depth * 14 } },
+      h('div', { style: { display: 'flex', alignItems: 'center', minWidth: 0, paddingLeft: depth * 14, whiteSpace: 'nowrap', overflow: 'hidden', contain: 'layout style' } },
         h('button', {
           type: 'button', title: item.path, disabled,
           'aria-expanded': item.dir ? isOpen : undefined,
@@ -197,9 +236,10 @@ export function TargetFileExplorer({
           className: 'tether-hover',
           style: {
             display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: '1 1 auto',
-            height: 26, padding: '0 6px', border: 0, borderRadius: 6,
+            height: 26, lineHeight: '26px', padding: '0 6px', border: 0, borderRadius: 6,
             background: path === item.path ? (C.hover || C.soft) : 'transparent', color: C.ink,
-            font: 'inherit', fontSize: 13, textAlign: 'left', cursor: disabled ? 'default' : 'pointer'
+            font: 'inherit', fontSize: 13, textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden',
+            contain: 'layout style', cursor: disabled ? 'default' : 'pointer'
           }
         },
           h('span', {
@@ -211,11 +251,34 @@ export function TargetFileExplorer({
             item.name))),
       isOpen && children ? children.map((child) => treeRow(child, group, depth + 1)) : null)
   }
-  const rootGroup = (label, items, empty) => h('div', { key: label, style: { marginBottom: 10 } },
-    h('div', { style: { padding: '8px 8px 4px', color: C.mute, fontSize: 11, fontWeight: 600, letterSpacing: 0.2 } },
-      deviceName ? label + ' · ' + deviceName : label),
-    items.length ? items.map((item) => treeRow(item, label))
-      : h('div', { style: { padding: '2px 8px 6px', color: C.mute, fontSize: 11.5 } }, empty))
+  const rootGroup = (label, items, empty) => {
+    const groupTitle = formatRootGroupTitle(
+      label,
+      deviceName,
+      compactSidebarHeader ? SIDEBAR_COMPACT_THRESHOLD - 1 : SIDEBAR_COMPACT_THRESHOLD
+    )
+    const fullTitle = deviceName ? label + ' · ' + deviceName : label
+    return h('div', { key: label, style: { marginBottom: 10, contain: 'layout style' } },
+      h('div', {
+        title: fullTitle,
+        style: {
+          height: 24,
+          padding: '0 8px',
+          color: C.mute,
+          fontSize: 11,
+          fontWeight: 600,
+          letterSpacing: 0.2,
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          display: 'flex',
+          alignItems: 'center',
+          minWidth: 0
+        }
+      }, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } }, groupTitle)),
+      items.length ? items.map((item) => treeRow(item, label))
+        : h('div', { style: { padding: '2px 8px 6px', color: C.mute, fontSize: 11.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, empty))
+  }
   const iconButton = (icon, label, onClick, disabled) => h('button', {
     type: 'button', title: label, 'aria-label': label, disabled,
     onClick: () => { if (!disabled && onClick) onClick() },
@@ -393,8 +456,6 @@ export function TargetFileExplorer({
       style: { width: 22, height: 22, flex: '0 0 auto', border: 0, borderRadius: 6, background: 'transparent', color: C.mute, fontSize: 15, lineHeight: '22px', padding: 0, cursor: 'pointer' }
     }, '×') : null
   ) : null
-  const defaultTreeWidth = compact ? 148 : 224
-  const treeWidth = treePaneWidths.has(layoutKey) ? treePaneWidths.get(layoutKey) : defaultTreeWidth
   const resizeTreePane = (event) => {
     if (event.button !== 0) return
     event.preventDefault()
@@ -406,6 +467,7 @@ export function TargetFileExplorer({
     const startX = event.clientX
     const startWidth = pane.getBoundingClientRect().width
     handle.setAttribute('data-active', 'true')
+    setDraggingTreeSplit(true)
     pane.style.transition = 'none'
     const previousCursor = document.body.style.cursor
     const previousSelect = document.body.style.userSelect
@@ -419,6 +481,8 @@ export function TargetFileExplorer({
       pane.style.width = next + 'px'
       pane.style.flexBasis = next + 'px'
       treePaneWidths.set(layoutKey, next)
+      const nextCompact = next < SIDEBAR_COMPACT_THRESHOLD
+      setCompactSidebarHeader((prev) => (prev === nextCompact ? prev : nextCompact))
     }
     const move = (ev) => {
       pendingX = ev.clientX
@@ -430,6 +494,7 @@ export function TargetFileExplorer({
       window.removeEventListener('pointerup', stop)
       window.removeEventListener('pointercancel', stop)
       handle.removeAttribute('data-active')
+      setDraggingTreeSplit(false)
       pane.style.transition = ''
       document.body.style.cursor = previousCursor
       document.body.style.userSelect = previousSelect
@@ -447,6 +512,7 @@ export function TargetFileExplorer({
     pane.style.transition = 'width 160ms cubic-bezier(0.22, 1, 0.36, 1), flex-basis 160ms cubic-bezier(0.22, 1, 0.36, 1)'
     pane.style.width = defaultTreeWidth + 'px'
     pane.style.flexBasis = defaultTreeWidth + 'px'
+    setCompactSidebarHeader(defaultTreeWidth < SIDEBAR_COMPACT_THRESHOLD)
     setTimeout(() => { if (pane) pane.style.transition = '' }, 180)
   }
   return h(ReactRuntime.Fragment, null,
@@ -461,10 +527,12 @@ export function TargetFileExplorer({
     `),
     h('div', { style: { display: 'flex', flex: '1 1 auto', minHeight: 0, minWidth: 0, overflow: 'hidden' } },
     h('div', {
+      ref: treePaneRef,
       style: {
         position: 'relative', width: treeWidth, flex: '0 0 ' + treeWidth + 'px', alignSelf: 'stretch',
         minWidth: TREE_PANE_MIN, maxWidth: 'calc(100% - ' + TREE_PANE_LIST_RESERVE + 'px)',
-        overflow: 'hidden', contain: 'layout style', borderRadius: 10, background: C.soft
+        overflow: 'hidden', contain: 'layout style', borderRadius: 10, background: C.soft,
+        ...(draggingTreeSplit ? { transition: 'none' } : {})
       }
     },
       h('div', {

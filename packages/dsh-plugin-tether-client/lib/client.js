@@ -36164,6 +36164,192 @@ monaco-editor/esm/vs/languages/definitions/swift/swift.js:
     const EditorRuntime = TetherMonacoRuntime
     const PANEL_ID = 'tether'
     const PLUGIN_VERSION = "0.4.2"
+// Single-source Design Tokens aligned with Owner UI Design & Codeg visual scales.
+const TYPOGRAPHY_SCALE = Object.freeze({
+  fontSans: '"Inter Variable", system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
+  fontMono: '"JetBrains Mono Variable", "Geist Mono Variable", ui-monospace, SFMono-Regular, Consolas, monospace',
+  xs: '11px',
+  sm: '12.5px',
+  base: '13.5px',
+  titleSm: '15px',
+  titleLg: '18px',
+  lineHeights: Object.freeze({
+    xs: 1.4,
+    sm: 1.45,
+    base: 1.5,
+    titleSm: 1.35,
+    titleLg: 1.3
+  }),
+  weights: Object.freeze({
+    body: 400,
+    medium: 500,
+    semibold: 600,
+    bold: 650
+  }),
+  tabularNums: 'tabular-nums'
+})
+
+const ICON_METRICS = Object.freeze({
+  viewBox: '0 0 24 24',
+  strokeWidth: 1.75,
+  strokeForSize(size = 16) {
+    if (size >= 20) return 1.6
+    if (size <= 13) return 2.0
+    return 1.75
+  },
+  sizes: Object.freeze({
+    micro: 13,
+    control: 15,
+    nav: 18,
+    entity: 20,
+    hero: 24
+  })
+})
+
+const SPACING_SCALE = Object.freeze({
+  1: 4,
+  2: 8,
+  3: 12,
+  4: 16,
+  6: 24,
+  8: 32
+})
+
+const RADIUS_SCALE = Object.freeze({
+  sm: 6,
+  md: 10,
+  lg: 16,
+  pill: 999
+})
+
+const MOTION_TOKENS = Object.freeze({
+  ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
+  fast: '150ms',
+  normal: '200ms'
+})
+
+const SURFACE_PALETTES = Object.freeze({
+  light: Object.freeze({
+    shell: '#F2F4F7',
+    sidebar: '#F5F6F8',
+    canvas: '#FFFFFF',
+    card: '#F8F9FB',
+    elevated: 'rgba(255,255,255,0.84)',
+    ink: '#101828',
+    sub: '#475467',
+    mute: '#667085'
+  }),
+  dark: Object.freeze({
+    shell: '#121418',
+    sidebar: '#16191F',
+    canvas: '#1B1E24',
+    card: '#20242C',
+    elevated: '#252931',
+    ink: '#E6E8EC',
+    sub: '#9CA3AF',
+    mute: '#6B7280'
+  })
+})
+
+const OS_NODE_PALETTE = Object.freeze({
+  center: Object.freeze({
+    color: '#121418',
+    bgLight: '#121418',
+    bgDark: '#121418',
+    rim: 'rgba(255,255,255,0.22)',
+    textLight: '#FFFFFF',
+    textDark: '#FFFFFF',
+    ink: '#FFFFFF'
+  }),
+  windows: Object.freeze({
+    color: '#2563EB',
+    bgLight: 'rgba(37,99,235,0.12)',
+    bgDark: 'rgba(59,130,246,0.22)',
+    rim: 'rgba(96,165,250,0.38)',
+    textLight: '#1E3A8A',
+    textDark: '#DBEAFE'
+  }),
+  linux: Object.freeze({
+    color: '#D97706',
+    bgLight: 'rgba(217,119,6,0.13)',
+    bgDark: 'rgba(245,158,11,0.22)',
+    rim: 'rgba(251,191,36,0.38)',
+    textLight: '#78350F',
+    textDark: '#FEF3C7'
+  }),
+  mac: Object.freeze({
+    color: '#7C3AED',
+    bgLight: 'rgba(124,58,237,0.12)',
+    bgDark: 'rgba(167,139,250,0.22)',
+    rim: 'rgba(196,181,253,0.38)',
+    textLight: '#4C1D95',
+    textDark: '#EDE9FE'
+  }),
+  offline: Object.freeze({
+    color: '#667085',
+    bgLight: 'rgba(102,112,133,0.10)',
+    bgDark: 'rgba(107,114,128,0.18)',
+    rim: 'rgba(148,163,184,0.28)',
+    textLight: '#475467',
+    textDark: '#9CA3AF'
+  })
+})
+
+const LIQUID_GLASS_STYLE = Object.freeze({
+  backdropFilter: 'blur(16px) saturate(165%)',
+  WebkitBackdropFilter: 'blur(16px) saturate(165%)',
+  boxShadow: '0 10px 28px -6px rgba(16,24,40,0.16), inset 0 1px 0 rgba(255,255,255,0.55)',
+  darkBoxShadow: '0 12px 32px -6px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.14)',
+  highlightInset: 'inset 0 1px 0 rgba(255,255,255,0.55)',
+  darkHighlightInset: 'inset 0 1px 0 rgba(255,255,255,0.14)',
+  border: '1px solid rgba(255,255,255,0.45)',
+  darkBorder: '1px solid rgba(255,255,255,0.12)'
+})
+
+const DESIGN_TOKENS = Object.freeze({
+  typography: TYPOGRAPHY_SCALE,
+  icons: ICON_METRICS,
+  spacing: SPACING_SCALE,
+  radius: RADIUS_SCALE,
+  motion: MOTION_TOKENS,
+  surfaces: SURFACE_PALETTES,
+  osNodes: OS_NODE_PALETTE,
+  liquidGlass: LIQUID_GLASS_STYLE
+})
+
+function injectDesignTokenVars(rootEl) {
+  const target = rootEl || (typeof document !== 'undefined' ? document.documentElement : null)
+  const vars = {
+    '--tether-font-sans': TYPOGRAPHY_SCALE.fontSans,
+    '--tether-font-mono': TYPOGRAPHY_SCALE.fontMono,
+    '--tether-text-xs': TYPOGRAPHY_SCALE.xs,
+    '--tether-text-sm': TYPOGRAPHY_SCALE.sm,
+    '--tether-text-base': TYPOGRAPHY_SCALE.base,
+    '--tether-text-title-sm': TYPOGRAPHY_SCALE.titleSm,
+    '--tether-text-title-lg': TYPOGRAPHY_SCALE.titleLg,
+    '--tether-space-1': SPACING_SCALE[1] + 'px',
+    '--tether-space-2': SPACING_SCALE[2] + 'px',
+    '--tether-space-3': SPACING_SCALE[3] + 'px',
+    '--tether-space-4': SPACING_SCALE[4] + 'px',
+    '--tether-space-6': SPACING_SCALE[6] + 'px',
+    '--tether-space-8': SPACING_SCALE[8] + 'px',
+    '--tether-radius-sm': RADIUS_SCALE.sm + 'px',
+    '--tether-radius-md': RADIUS_SCALE.md + 'px',
+    '--tether-radius-lg': RADIUS_SCALE.lg + 'px',
+    '--tether-radius-pill': RADIUS_SCALE.pill + 'px',
+    '--tether-ease': MOTION_TOKENS.ease,
+    '--tether-duration-fast': MOTION_TOKENS.fast,
+    '--tether-duration-normal': MOTION_TOKENS.normal,
+    '--tether-icon-stroke': String(ICON_METRICS.strokeWidth),
+    '--tether-glass-blur': LIQUID_GLASS_STYLE.backdropFilter
+  }
+  if (target && target.style && typeof target.style.setProperty === 'function') {
+    for (const [name, value] of Object.entries(vars)) {
+      target.style.setProperty(name, value)
+    }
+  }
+  return vars
+}
 // 24px stroke icons shared by the Tether shell and target file picker.
 const GLOBE_PATH = 'M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0ZM2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20Z'
 const FOLDER_PATH = 'M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z'
@@ -36222,19 +36408,488 @@ const TETHER_GLYPHS = {
   folderClose: [FOLDER_PATH, 'M6 11h12'],
   terminal: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 4 4 4-4 4m7 0h5'],
   globe: [GLOBE_PATH],
-  swap: ['M17 3l4 4-4 4M21 7H3m4 6-4 4 4 4M3 17h18']
+  swap: ['M17 3l4 4-4 4M21 7H3m4 6-4 4 4 4M3 17h18'],
+  panelLeft: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z', 'M9 4v16'],
+  zoomIn: ['M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21', 'M11 8v6M8 11h6'],
+  zoomOut: ['M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21', 'M8 11h6'],
+  rotateCw: ['M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8', 'M21 3v5h-5'],
+  flipH: ['M12 3v18', 'M16 7l5 5-5 5V7Z', 'M8 7l-5 5 5 5V7Z'],
+  maximize: ['M8 3H5a2 2 0 0 0-2 2v3', 'M21 8V5a2 2 0 0 0-2-2h-3', 'M3 16v3a2 2 0 0 0 2 2h3', 'M16 21h3a2 2 0 0 0 2-2v-3'],
+  copy: ['M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z', 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2']
 }
 
 function createGlyph(React) {
   const h = React.createElement
+  const defaultStrokeWidth = typeof ICON_METRICS !== 'undefined' && ICON_METRICS && typeof ICON_METRICS.strokeWidth === 'number'
+    ? ICON_METRICS.strokeWidth
+    : 1.75
   return function Glyph({ name, size = 16, stroke }) {
     const parts = Object.hasOwn(TETHER_GLYPHS, name) ? TETHER_GLYPHS[name] : []
     return h('svg', {
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-      strokeWidth: stroke == null ? 1.75 : stroke, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true
+      strokeWidth: stroke == null ? defaultStrokeWidth : stroke, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true
     }, parts.map((part, index) => h('path', {
       key: index, ...(typeof part === 'string' ? { d: part } : part)
     })))
+  }
+}
+const IMAGE_VIEWER_MIN_ZOOM = 0.1
+const IMAGE_VIEWER_MAX_ZOOM = 8
+const IMAGE_VIEWER_IDLE_MS = 2000
+
+function clampImageZoom(value) {
+  return Math.max(IMAGE_VIEWER_MIN_ZOOM, Math.min(IMAGE_VIEWER_MAX_ZOOM, value))
+}
+
+function formatImageViewerBytes(n) {
+  if (n == null || !Number.isFinite(Number(n))) return ''
+  const v = Number(n)
+  if (v < 1024) return v + ' B'
+  if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB'
+  return (v / 1024 / 1024).toFixed(1) + ' MB'
+}
+
+function createImageViewer(React) {
+  const h = React.createElement
+  const controlIconSize = (typeof ICON_METRICS !== 'undefined' && ICON_METRICS && ICON_METRICS.sizes && ICON_METRICS.sizes.control) || 15
+  const easeCurve = (typeof MOTION_TOKENS !== 'undefined' && MOTION_TOKENS && MOTION_TOKENS.ease) || 'cubic-bezier(0.22, 1, 0.36, 1)'
+  const glassBackdrop = (typeof LIQUID_GLASS_STYLE !== 'undefined' && LIQUID_GLASS_STYLE && LIQUID_GLASS_STYLE.backdropFilter) || 'blur(16px) saturate(165%)'
+
+  return function ImageViewer({
+    src = '',
+    fallbackSrc = '',
+    file = null,
+    Glyph,
+    C = {},
+    siblings = [],
+    onNavigate,
+    onCopy,
+    onDownload,
+    onClose,
+    onSrcError
+  }) {
+    const stageRef = React.useRef(null)
+    const imgRef = React.useRef(null)
+    const dragRef = React.useRef(null)
+    const idleTimerRef = React.useRef(null)
+    const barHoveredRef = React.useRef(false)
+
+    const [activeSrc, setActiveSrc] = React.useState(src)
+    const [failed, setFailed] = React.useState(false)
+    const [naturalSize, setNaturalSize] = React.useState(() => ({
+      w: Number(file && file.width) || 0,
+      h: Number(file && file.height) || 0
+    }))
+    const [stageSize, setStageSize] = React.useState({ w: 0, h: 0 })
+    const [mode, setMode] = React.useState('fit') // 'fit' | 'manual'
+    const [zoom, setZoom] = React.useState(1)
+    const [pan, setPan] = React.useState({ x: 0, y: 0 })
+    const [rotation, setRotation] = React.useState(0)
+    const [flipX, setFlipX] = React.useState(false)
+    const [checkerboard, setCheckerboard] = React.useState(false)
+    const [dragging, setDragging] = React.useState(false)
+    const [smoothTransform, setSmoothTransform] = React.useState(false)
+    const [hudVisible, setHudVisible] = React.useState(true)
+    const [copied, setCopied] = React.useState(false)
+
+    const filePath = (file && file.path) || ''
+    React.useEffect(() => {
+      setActiveSrc(src)
+      setFailed(false)
+      setNaturalSize({
+        w: Number(file && file.width) || 0,
+        h: Number(file && file.height) || 0
+      })
+      setMode('fit')
+      setZoom(1)
+      setPan({ x: 0, y: 0 })
+      setRotation(0)
+      setFlipX(false)
+      setSmoothTransform(false)
+    }, [filePath, src])
+
+    const pingHud = React.useCallback(() => {
+      setHudVisible(true)
+      if (idleTimerRef.current) clearTimeout(idleTimerRef.current)
+      idleTimerRef.current = setTimeout(() => {
+        if (!barHoveredRef.current) setHudVisible(false)
+      }, IMAGE_VIEWER_IDLE_MS)
+    }, [])
+
+    React.useEffect(() => {
+      pingHud()
+      return () => {
+        if (idleTimerRef.current) clearTimeout(idleTimerRef.current)
+      }
+    }, [pingHud, filePath])
+
+    React.useEffect(() => {
+      const el = stageRef.current
+      if (!el || typeof ResizeObserver !== 'function') return undefined
+      const measure = () => {
+        const rect = el.getBoundingClientRect()
+        setStageSize({ w: rect.width || 0, h: rect.height || 0 })
+      }
+      measure()
+      const ro = new ResizeObserver(measure)
+      ro.observe(el)
+      return () => ro.disconnect()
+    }, [])
+
+    const rotatedQuarter = ((rotation % 180) + 180) % 180 === 90
+    const effW = rotatedQuarter ? naturalSize.h : naturalSize.w
+    const effH = rotatedQuarter ? naturalSize.w : naturalSize.h
+    const fitScale = React.useMemo(() => {
+      if (!effW || !effH || !stageSize.w || !stageSize.h) return 1
+      const pad = 48
+      const availW = Math.max(80, stageSize.w - pad)
+      const availH = Math.max(80, stageSize.h - pad)
+      return clampImageZoom(Math.min(1, availW / effW, availH / effH))
+    }, [effW, effH, stageSize.w, stageSize.h])
+
+    const displayScale = mode === 'fit' ? fitScale : zoom
+
+    const siblingIndex = React.useMemo(() => {
+      if (!Array.isArray(siblings) || !siblings.length || !filePath) return -1
+      return siblings.findIndex((item) => item && item.path === filePath)
+    }, [siblings, filePath])
+    const hasSiblings = Array.isArray(siblings) && siblings.length > 1 && siblingIndex >= 0
+    const stepSibling = React.useCallback((delta) => {
+      if (!hasSiblings || typeof onNavigate !== 'function') return
+      const nextIdx = (siblingIndex + delta + siblings.length) % siblings.length
+      if (siblings[nextIdx]) onNavigate(siblings[nextIdx])
+    }, [hasSiblings, siblingIndex, siblings, onNavigate])
+
+    const setManualZoomCentered = React.useCallback((nextScale, anchorClientX, anchorClientY, animate = false) => {
+      const target = clampImageZoom(nextScale)
+      const el = stageRef.current
+      setSmoothTransform(!!animate)
+      if (!el || anchorClientX == null || anchorClientY == null) {
+        setMode('manual')
+        setZoom(target)
+        return
+      }
+      const rect = el.getBoundingClientRect()
+      const cx = anchorClientX - (rect.left + rect.width / 2)
+      const cy = anchorClientY - (rect.top + rect.height / 2)
+      const ratio = displayScale > 0 ? target / displayScale : 1
+      setPan((prev) => ({
+        x: cx - (cx - prev.x) * ratio,
+        y: cy - (cy - prev.y) * ratio
+      }))
+      setMode('manual')
+      setZoom(target)
+    }, [displayScale])
+
+    const zoomBy = React.useCallback((factor, animate = true) => {
+      pingHud()
+      setSmoothTransform(!!animate)
+      setMode('manual')
+      setZoom(clampImageZoom(displayScale * factor))
+    }, [displayScale, pingHud])
+
+    const resetFit = React.useCallback(() => {
+      pingHud()
+      setSmoothTransform(true)
+      setMode('fit')
+      setZoom(fitScale)
+      setPan({ x: 0, y: 0 })
+    }, [fitScale, pingHud])
+
+    const zoomActual = React.useCallback(() => {
+      pingHud()
+      setSmoothTransform(true)
+      setMode('manual')
+      setZoom(1)
+      setPan({ x: 0, y: 0 })
+    }, [pingHud])
+
+    const rotateClockwise = React.useCallback(() => {
+      pingHud()
+      setSmoothTransform(true)
+      setRotation((value) => (value + 90) % 360)
+    }, [pingHud])
+
+    const toggleFlip = React.useCallback(() => {
+      pingHud()
+      setSmoothTransform(true)
+      setFlipX((value) => !value)
+    }, [pingHud])
+
+    const handleCopy = React.useCallback(async () => {
+      pingHud()
+      let ok = false
+      if (typeof onCopy === 'function') {
+        ok = await Promise.resolve(onCopy(file, activeSrc, imgRef.current))
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard && file && file.path) {
+        try { await navigator.clipboard.writeText(file.path); ok = true } catch (_) { ok = false }
+      }
+      if (ok) {
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1200)
+      }
+    }, [file, activeSrc, onCopy, pingHud])
+
+    const handleDownload = React.useCallback(() => {
+      pingHud()
+      if (typeof onDownload === 'function') { onDownload(file, activeSrc); return }
+      if (!activeSrc || typeof document === 'undefined') return
+      const a = document.createElement('a')
+      a.href = activeSrc
+      a.download = (file && file.name) || 'image'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    }, [file, activeSrc, onDownload, pingHud])
+
+    React.useEffect(() => {
+      const el = stageRef.current
+      if (!el) return undefined
+      const onWheel = (event) => {
+        event.preventDefault()
+        pingHud()
+        const factor = Math.pow(0.9982, event.deltaY)
+        setManualZoomCentered(displayScale * factor, event.clientX, event.clientY, false)
+      }
+      el.addEventListener('wheel', onWheel, { passive: false })
+      return () => el.removeEventListener('wheel', onWheel)
+    }, [displayScale, setManualZoomCentered, pingHud])
+
+    React.useEffect(() => {
+      const onKeyDown = (event) => {
+        const target = event.target
+        const tag = target && target.tagName
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable)) return
+        if (event.ctrlKey || event.metaKey || event.altKey) return
+        if (event.key === 'Escape') {
+          if (typeof onClose === 'function') { event.preventDefault(); onClose() }
+          return
+        }
+        if (event.key === 'ArrowLeft') {
+          if (hasSiblings) { event.preventDefault(); pingHud(); stepSibling(-1) }
+          return
+        }
+        if (event.key === 'ArrowRight') {
+          if (hasSiblings) { event.preventDefault(); pingHud(); stepSibling(1) }
+          return
+        }
+        if (event.key === '+' || event.key === '=') { event.preventDefault(); zoomBy(1.25, true); return }
+        if (event.key === '-' || event.key === '_') { event.preventDefault(); zoomBy(1 / 1.25, true); return }
+        if (event.key === '0') { event.preventDefault(); resetFit(); return }
+        if (event.key === '1') { event.preventDefault(); zoomActual(); return }
+        if (event.key === 'r' || event.key === 'R') { event.preventDefault(); rotateClockwise(); return }
+        if (event.key === 'h' || event.key === 'H') { event.preventDefault(); toggleFlip(); return }
+        if (event.key === 'b' || event.key === 'B') { event.preventDefault(); pingHud(); setCheckerboard((v) => !v) }
+      }
+      window.addEventListener('keydown', onKeyDown)
+      return () => window.removeEventListener('keydown', onKeyDown)
+    }, [hasSiblings, stepSibling, zoomBy, resetFit, zoomActual, rotateClockwise, toggleFlip, onClose, pingHud])
+
+    const onPointerDown = (event) => {
+      if (event.button !== 0) return
+      if (event.target && event.target.closest && event.target.closest('[data-iv-hud="true"]')) return
+      event.preventDefault()
+      pingHud()
+      setSmoothTransform(false)
+      setDragging(true)
+      dragRef.current = { startX: event.clientX, startY: event.clientY, originX: pan.x, originY: pan.y, moved: false }
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+    }
+    const onPointerMove = (event) => {
+      pingHud()
+      const drag = dragRef.current
+      if (!drag) return
+      const dx = event.clientX - drag.startX
+      const dy = event.clientY - drag.startY
+      if (!drag.moved && Math.hypot(dx, dy) >= 3) drag.moved = true
+      setPan({ x: drag.originX + dx, y: drag.originY + dy })
+    }
+    const onPointerUp = () => {
+      dragRef.current = null
+      setDragging(false)
+    }
+    const onDoubleClick = (event) => {
+      if (event.target && event.target.closest && event.target.closest('[data-iv-hud="true"]')) return
+      pingHud()
+      if (mode === 'fit') setManualZoomCentered(1, event.clientX, event.clientY, true)
+      else resetFit()
+    }
+
+    const glyph = (name, size = controlIconSize) => Glyph
+      ? h(Glyph, { name, size })
+      : h('span', { style: { fontSize: 12 } }, name)
+
+    const hudBtn = (iconName, title, onClick, disabled = false, active = false, customIcon = null) => h('button', {
+      type: 'button',
+      title,
+      'aria-label': title,
+      'aria-pressed': active ? 'true' : undefined,
+      disabled,
+      onClick: (event) => { event.stopPropagation(); onClick(event) },
+      className: 'tether-hover tether-press',
+      style: {
+        width: 28, height: 28, border: 0, borderRadius: 999,
+        display: 'grid', placeItems: 'center', flex: '0 0 auto',
+        background: active ? (C.active || 'rgba(38,49,72,0.12)') : 'transparent',
+        color: disabled ? (C.mute || '#667085') : (active ? (C.blue || '#2563eb') : (C.ink || '#101828')),
+        opacity: disabled ? 0.38 : 1,
+        cursor: disabled ? 'default' : 'pointer', padding: 0
+      }
+    }, customIcon || glyph(iconName))
+
+    const divider = () => h('span', {
+      'aria-hidden': true,
+      style: { width: 1, height: 14, background: C.line || 'rgba(16,24,40,0.12)', margin: '0 2px', flex: '0 0 auto' }
+    })
+
+    const checkerIcon = h('svg', {
+      width: controlIconSize, height: controlIconSize, viewBox: '0 0 24 24',
+      fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true
+    },
+      h('rect', { x: 4, y: 4, width: 16, height: 16, rx: 3 }),
+      h('path', { d: 'M12 4v16M4 12h16' }),
+      h('rect', { x: 5, y: 5, width: 6, height: 6, fill: 'currentColor', opacity: 0.28, stroke: 'none' }),
+      h('rect', { x: 13, y: 13, width: 6, height: 6, fill: 'currentColor', opacity: 0.28, stroke: 'none' })
+    )
+
+    const darkTheme = typeof document !== 'undefined' && !!document.body && document.body.hasAttribute('data-ds-dark-theme')
+    const checkerTint = darkTheme ? 'rgba(255,255,255,0.045)' : 'rgba(16,24,40,0.045)'
+    const checkerStyle = checkerboard ? {
+      backgroundColor: darkTheme ? '#181B21' : '#F5F6F8',
+      backgroundImage: `linear-gradient(45deg, ${checkerTint} 25%, transparent 25%), linear-gradient(-45deg, ${checkerTint} 25%, transparent 25%), linear-gradient(45deg, transparent 75%, ${checkerTint} 75%), linear-gradient(-45deg, transparent 75%, ${checkerTint} 75%)`,
+      backgroundSize: '18px 18px',
+      backgroundPosition: '0 0, 0 9px, 9px -9px, -9px 0'
+    } : { background: C.panel || '#f5f6f8' }
+
+    const dimText = naturalSize.w && naturalSize.h ? `${naturalSize.w}×${naturalSize.h}` : ''
+    const sizeText = formatImageViewerBytes(file && file.size)
+    const metaText = [dimText, sizeText].filter(Boolean).join(' · ')
+
+    return h('div', {
+      ref: stageRef,
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      onPointerCancel: onPointerUp,
+      onDoubleClick,
+      style: {
+        position: 'relative', flex: '1 1 auto', minHeight: 0, minWidth: 0,
+        overflow: 'hidden', display: 'grid', placeItems: 'center',
+        userSelect: 'none', touchAction: 'none',
+        cursor: dragging ? 'grabbing' : 'grab',
+        ...checkerStyle
+      }
+    },
+      activeSrc && !failed ? h('img', {
+        ref: imgRef,
+        src: activeSrc,
+        alt: (file && file.name) || '',
+        draggable: false,
+        onDragStart: (event) => event.preventDefault(),
+        onLoad: (event) => {
+          const el = event.currentTarget
+          if (el && el.naturalWidth && el.naturalHeight) {
+            setNaturalSize({ w: el.naturalWidth, h: el.naturalHeight })
+          }
+        },
+        onError: () => {
+          if (fallbackSrc && activeSrc !== fallbackSrc) {
+            setActiveSrc(fallbackSrc)
+            return
+          }
+          if (typeof onSrcError === 'function') {
+            onSrcError(file, activeSrc)
+            return
+          }
+          setFailed(true)
+        },
+        style: {
+          maxWidth: 'none', maxHeight: 'none',
+          width: naturalSize.w ? naturalSize.w + 'px' : 'auto',
+          height: naturalSize.h ? naturalSize.h + 'px' : 'auto',
+          transformOrigin: 'center center',
+          transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${displayScale}) rotate(${rotation}deg) scaleX(${flipX ? -1 : 1})`,
+          transition: smoothTransform ? `transform 160ms ${easeCurve}` : 'none',
+          willChange: 'transform',
+          pointerEvents: 'none',
+          borderRadius: 2
+        }
+      }) : h('span', { style: { color: C.mute || '#667085', fontSize: 12.5 } }, '图片预览失败'),
+
+      metaText ? h('div', {
+        'data-iv-hud': 'true',
+        className: 'tether-num tether-glass',
+        style: {
+          position: 'absolute', top: 12, left: 12, zIndex: 5,
+          padding: '5px 11px', borderRadius: 999, fontSize: 12, fontWeight: 500,
+          color: C.ink || '#101828', pointerEvents: 'none',
+          backdropFilter: glassBackdrop, WebkitBackdropFilter: glassBackdrop,
+          opacity: hudVisible ? 1 : 0.25,
+          transition: `opacity 220ms ${easeCurve}`
+        }
+      }, metaText) : null,
+
+      h('div', {
+        'data-iv-hud': 'true',
+        onPointerEnter: () => { barHoveredRef.current = true; setHudVisible(true) },
+        onPointerLeave: () => { barHoveredRef.current = false; pingHud() },
+        onPointerDown: (event) => event.stopPropagation(),
+        className: 'tether-glass',
+        style: {
+          position: 'absolute', left: '50%', bottom: 14, zIndex: 6,
+          transform: 'translateX(-50%)',
+          display: 'inline-flex', alignItems: 'center', gap: 2,
+          padding: '4px 8px', borderRadius: 999, maxWidth: 'calc(100% - 24px)',
+          overflowX: 'auto', scrollbarWidth: 'none',
+          backdropFilter: glassBackdrop, WebkitBackdropFilter: glassBackdrop,
+          opacity: hudVisible ? 1 : 0.22,
+          transition: `opacity 220ms ${easeCurve}`
+        }
+      },
+        hasSiblings ? h(React.Fragment, null,
+          hudBtn('chevronLeft', '上一张 (←)', () => stepSibling(-1)),
+          h('span', { className: 'tether-num', style: { fontSize: 12, fontWeight: 500, color: C.sub || '#475467', padding: '0 4px', whiteSpace: 'nowrap' } },
+            `${siblingIndex + 1}/${siblings.length}`),
+          hudBtn('chevronRight', '下一张 (→)', () => stepSibling(1)),
+          divider()
+        ) : null,
+        hudBtn('zoomOut', '缩小 (-)', () => zoomBy(1 / 1.25, true), displayScale <= IMAGE_VIEWER_MIN_ZOOM + 0.001),
+        h('button', {
+          type: 'button',
+          title: '切换适应窗口 / 100%',
+          onClick: (event) => { event.stopPropagation(); if (mode === 'fit') zoomActual(); else resetFit() },
+          className: 'tether-hover tether-num',
+          style: {
+            border: 0, background: 'transparent', borderRadius: 999, height: 26, padding: '0 7px',
+            fontSize: 12, fontWeight: 500, color: C.ink || '#101828', cursor: 'pointer', whiteSpace: 'nowrap'
+          }
+        }, Math.round(displayScale * 100) + '%'),
+        hudBtn('zoomIn', '放大 (+)', () => zoomBy(1.25, true), displayScale >= IMAGE_VIEWER_MAX_ZOOM - 0.001),
+        divider(),
+        hudBtn('maximize', '适应窗口 (0)', resetFit, false, mode === 'fit'),
+        h('button', {
+          type: 'button',
+          title: '原始大小 100% (1)',
+          'aria-label': '原始大小 100% (1)',
+          'aria-pressed': mode === 'manual' && Math.abs(zoom - 1) < 0.01 ? 'true' : undefined,
+          onClick: (event) => { event.stopPropagation(); zoomActual() },
+          className: 'tether-hover tether-press tether-num',
+          style: {
+            height: 26, padding: '0 6px', border: 0, borderRadius: 999,
+            background: mode === 'manual' && Math.abs(zoom - 1) < 0.01 ? (C.active || 'rgba(38,49,72,0.12)') : 'transparent',
+            color: mode === 'manual' && Math.abs(zoom - 1) < 0.01 ? (C.blue || '#2563eb') : (C.ink || '#101828'),
+            fontSize: 11, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap'
+          }
+        }, '1:1'),
+        divider(),
+        hudBtn('rotateCw', '顺时针旋转 90° (R)', rotateClockwise),
+        hudBtn('flipH', '水平翻转 (H)', toggleFlip, false, flipX),
+        hudBtn('checker', '切换透明棋盘底 (B)', () => { pingHud(); setCheckerboard((v) => !v) }, false, checkerboard, checkerIcon),
+        divider(),
+        hudBtn('copy', copied ? '已复制' : '复制路径', handleCopy, false, copied),
+        hudBtn('download', '下载图片', handleDownload)
+      )
+    )
   }
 }
 // Shared custom UI controls following Owner UI Design rules (no raw <select> or checkbox).
@@ -36249,8 +36904,28 @@ function pointInSafeTriangle(point, apex, corner1, corner2) {
   return !(hasNeg && hasPos)
 }
 
+function computeSelectPlacement(rect, viewport, itemCount, useSearch = false, menuMinWidth = 180) {
+  if (!rect) return null
+  const vw = (viewport && viewport.width) || 1200
+  const vh = (viewport && viewport.height) || 800
+  const spaceBelow = Math.max(0, vh - rect.bottom - 10)
+  const spaceAbove = Math.max(0, rect.top - 10)
+  const estHeight = Math.min(260, Math.max(60, itemCount * 32 + (useSearch ? 38 : 8)))
+  const flipUp = spaceBelow < Math.min(180, estHeight) && spaceAbove > spaceBelow
+  const maxHeight = Math.max(110, Math.min(260, flipUp ? spaceAbove : spaceBelow))
+  const width = Math.min(360, Math.max(rect.width, menuMinWidth))
+  const left = Math.max(8, Math.min(rect.left, vw - width - 8))
+  return {
+    left,
+    width,
+    maxHeight,
+    ...(flipUp ? { bottom: Math.max(8, vh - rect.top + 4) } : { top: Math.max(8, rect.bottom + 4) })
+  }
+}
+
 function createUiControls(React) {
   const h = React.createElement
+  const useIsomorphicLayoutEffect = React.useLayoutEffect || React.useEffect
 
   function chevronSvg(open) {
     return h('svg', {
@@ -36288,6 +36963,7 @@ function createUiControls(React) {
     const [activeIndex, setActiveIndex] = React.useState(-1)
     const [placement, setPlacement] = React.useState(null)
     const rootRef = React.useRef(null)
+    const triggerRef = React.useRef(null)
     const listRef = React.useRef(null)
 
     const normalized = React.useMemo(() => (options || []).map((item) => (
@@ -36303,32 +36979,57 @@ function createUiControls(React) {
       if (!useSearch || !term) return normalized
       return normalized.filter((item) => item.label.toLowerCase().includes(term) || item.value.toLowerCase().includes(term))
     }, [normalized, query, useSearch])
+    const filteredCountRef = React.useRef(filtered.length)
+    filteredCountRef.current = filtered.length
 
-    const updatePlacement = React.useCallback(() => {
-      if (!rootRef.current || typeof window === 'undefined') return
-      const rect = rootRef.current.getBoundingClientRect()
-      const vw = window.innerWidth || 1200
-      const vh = window.innerHeight || 800
-      const spaceBelow = Math.max(0, vh - rect.bottom - 10)
-      const spaceAbove = Math.max(0, rect.top - 10)
-      const estHeight = Math.min(260, Math.max(60, filtered.length * 32 + (useSearch ? 38 : 8)))
-      const flipUp = spaceBelow < Math.min(180, estHeight) && spaceAbove > spaceBelow
-      const maxHeight = Math.max(110, Math.min(260, flipUp ? spaceAbove : spaceBelow))
-      const width = Math.min(360, Math.max(rect.width, menuMinWidth))
-      const left = Math.max(8, Math.min(rect.left, vw - width - 8))
-      setPlacement({
-        left,
-        width,
-        maxHeight,
-        ...(flipUp ? { bottom: Math.max(8, vh - rect.top + 4) } : { top: Math.max(8, rect.bottom + 4) })
+    const resolvePlacement = React.useCallback((itemCount = filteredCountRef.current) => {
+      const anchor = triggerRef.current || rootRef.current
+      if (!anchor || typeof window === 'undefined') return null
+      return computeSelectPlacement(
+        anchor.getBoundingClientRect(),
+        { width: window.innerWidth || 1200, height: window.innerHeight || 800 },
+        itemCount,
+        useSearch,
+        menuMinWidth
+      )
+    }, [useSearch, menuMinWidth])
+
+    const commitPlacement = React.useCallback((next) => {
+      if (!next) return
+      setPlacement((prev) => {
+        if (
+          prev &&
+          prev.left === next.left &&
+          prev.width === next.width &&
+          prev.maxHeight === next.maxHeight &&
+          prev.top === next.top &&
+          prev.bottom === next.bottom
+        ) {
+          return prev
+        }
+        return next
       })
-    }, [filtered.length, useSearch, menuMinWidth])
+    }, [])
+
+    const openMenu = React.useCallback(() => {
+      const selectedIdx = normalized.findIndex((item) => item.value === String(value ?? '') && !item.disabled)
+      setActiveIndex(selectedIdx >= 0 ? selectedIdx : normalized.findIndex((item) => !item.disabled))
+      const next = resolvePlacement(normalized.length)
+      if (next) commitPlacement(next)
+      setOpen(true)
+    }, [normalized, value, resolvePlacement, commitPlacement])
+
+    useIsomorphicLayoutEffect(() => {
+      if (!open) return undefined
+      const next = resolvePlacement(filtered.length)
+      if (next) commitPlacement(next)
+      return undefined
+    }, [open, filtered.length, resolvePlacement, commitPlacement])
 
     React.useEffect(() => {
       if (!open) { setQuery(''); setPlacement(null); return undefined }
       const selectedIdx = filtered.findIndex((item) => item.value === String(value ?? '') && !item.disabled)
       setActiveIndex(selectedIdx >= 0 ? selectedIdx : filtered.findIndex((item) => !item.disabled))
-      updatePlacement()
       const onPointerDown = (event) => {
         if (rootRef.current && rootRef.current.contains(event.target)) return
         if (listRef.current && listRef.current.contains(event.target)) return
@@ -36338,20 +37039,43 @@ function createUiControls(React) {
         if (event.key === 'Escape') { setOpen(false); event.stopPropagation() }
       }
       const onBlur = () => setOpen(false)
-      const onReposition = () => updatePlacement()
+      let rafId = 0
+      let lastTriggerKey = ''
+      const scheduleReposition = (event) => {
+        if (event && event.type === 'scroll' && listRef.current && event.target && (listRef.current === event.target || listRef.current.contains(event.target))) return
+        if (rafId) return
+        const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16)
+        rafId = schedule(() => {
+          rafId = 0
+          const anchor = triggerRef.current || rootRef.current
+          if (!anchor || typeof window === 'undefined') return
+          const rect = anchor.getBoundingClientRect()
+          const nextKey = [
+            Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height),
+            window.innerWidth || 0, window.innerHeight || 0
+          ].join(':')
+          if (nextKey === lastTriggerKey) return
+          lastTriggerKey = nextKey
+          commitPlacement(resolvePlacement(filteredCountRef.current))
+        })
+      }
       document.addEventListener('pointerdown', onPointerDown)
       document.addEventListener('keydown', onKeyDown, true)
       window.addEventListener('blur', onBlur)
-      window.addEventListener('resize', onReposition)
-      window.addEventListener('scroll', onReposition, true)
+      window.addEventListener('resize', scheduleReposition)
+      window.addEventListener('scroll', scheduleReposition, true)
       return () => {
+        if (rafId) {
+          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+          else clearTimeout(rafId)
+        }
         document.removeEventListener('pointerdown', onPointerDown)
         document.removeEventListener('keydown', onKeyDown, true)
         window.removeEventListener('blur', onBlur)
-        window.removeEventListener('resize', onReposition)
-        window.removeEventListener('scroll', onReposition, true)
+        window.removeEventListener('resize', scheduleReposition)
+        window.removeEventListener('scroll', scheduleReposition, true)
       }
-    }, [open, updatePlacement])
+    }, [open, resolvePlacement, commitPlacement])
 
     const selectValue = (nextValue) => {
       setOpen(false)
@@ -36362,14 +37086,14 @@ function createUiControls(React) {
       if (disabled) return
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
-        if (!open) { setOpen(true); return }
+        if (!open) { openMenu(); return }
         const pick = filtered[activeIndex]
         if (pick && !pick.disabled) selectValue(pick.value)
         return
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
-        if (!open) { setOpen(true); return }
+        if (!open) { openMenu(); return }
         if (!filtered.length) return
         const step = event.key === 'ArrowDown' ? 1 : -1
         let next = activeIndex
@@ -36396,6 +37120,7 @@ function createUiControls(React) {
       }
     },
       h('button', {
+        ref: triggerRef,
         type: 'button',
         role: 'combobox',
         'aria-expanded': open,
@@ -36403,7 +37128,7 @@ function createUiControls(React) {
         'aria-label': ariaLabel || title || placeholder,
         title: title || (current ? current.label : placeholder),
         disabled,
-        onClick: () => { if (!disabled) setOpen((prev) => !prev) },
+        onClick: () => { if (!disabled) { if (open) setOpen(false); else openMenu() } },
         onKeyDown: onTriggerKeyDown,
         className: 'tether-hover',
         style: {
@@ -36431,10 +37156,11 @@ function createUiControls(React) {
           current ? current.label : placeholder),
         chevronSvg(open)
       ),
-      open ? (() => {
-        const portalFn = typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
-          && typeof document !== 'undefined' && document.body
-          ? globalThis.__tetherCreatePortal
+      open && placement ? (() => {
+        const portalFn = typeof document !== 'undefined' && document.body
+          ? ((typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function' && globalThis.__tetherCreatePortal)
+            || (typeof globalThis !== 'undefined' && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === 'function' && globalThis.ReactDOM.createPortal)
+            || null)
           : null
         const backdropEl = h('div', {
           onPointerDown: (event) => { event.preventDefault(); event.stopPropagation(); setOpen(false) },
@@ -36445,23 +37171,13 @@ function createUiControls(React) {
           role: 'listbox',
           className: 'tether-glass tether-scroll',
           style: {
-            position: placement ? 'fixed' : 'absolute',
-            ...(placement
-              ? {
-                left: placement.left,
-                minWidth: placement.width,
-                maxWidth: 360,
-                maxHeight: placement.maxHeight,
-                ...(placement.top !== undefined ? { top: placement.top } : {}),
-                ...(placement.bottom !== undefined ? { bottom: placement.bottom } : {})
-              }
-              : {
-                top: 'calc(100% + 4px)',
-                left: 0,
-                minWidth: 'max(100%, ' + menuMinWidth + 'px)',
-                maxWidth: 360,
-                maxHeight: 240
-              }),
+            position: 'fixed',
+            left: placement.left,
+            minWidth: placement.width,
+            maxWidth: 360,
+            maxHeight: placement.maxHeight,
+            ...(placement.top !== undefined ? { top: placement.top } : {}),
+            ...(placement.bottom !== undefined ? { bottom: placement.bottom } : {}),
             overflowY: 'auto',
             zIndex: 9999,
             padding: 4,
@@ -38596,6 +39312,15 @@ function crumbsFor(path, root) {
 const treePaneWidths = new Map()
 const TREE_PANE_MIN = 120
 const TREE_PANE_LIST_RESERVE = 180
+const SIDEBAR_COMPACT_THRESHOLD = 188
+
+function formatRootGroupTitle(label, deviceName, sidebarWidth) {
+  if (!deviceName) return label
+  if (Number.isFinite(sidebarWidth) && sidebarWidth > 0 && sidebarWidth < SIDEBAR_COMPACT_THRESHOLD) {
+    return label
+  }
+  return label + ' · ' + deviceName
+}
 
 function clampTreePaneWidth(value, hostWidth, fallback) {
   const width = Number.isFinite(value) ? value : fallback
@@ -38640,6 +39365,36 @@ function TargetFileExplorer({
   // file size, so rows are never disabled or greyed by size.
   const [innerMenu, setInnerMenu] = React.useState(null)
   const [band, setBand] = React.useState(null)
+  const defaultTreeWidth = compact ? 148 : 224
+  const treeWidth = treePaneWidths.has(layoutKey) ? treePaneWidths.get(layoutKey) : defaultTreeWidth
+  const treePaneRef = React.useRef(null)
+  const [compactSidebarHeader, setCompactSidebarHeader] = React.useState(() => treeWidth < SIDEBAR_COMPACT_THRESHOLD)
+  const [draggingTreeSplit, setDraggingTreeSplit] = React.useState(false)
+  React.useEffect(() => {
+    setCompactSidebarHeader(treeWidth < SIDEBAR_COMPACT_THRESHOLD)
+    const node = treePaneRef.current
+    if (!node) return undefined
+    const syncCompact = (nextWidth) => {
+      const rounded = Math.round(nextWidth)
+      if (rounded > 0) {
+        const nextCompact = rounded < SIDEBAR_COMPACT_THRESHOLD
+        setCompactSidebarHeader((prev) => (prev === nextCompact ? prev : nextCompact))
+      }
+    }
+    if (typeof node.getBoundingClientRect === 'function') {
+      const rect = node.getBoundingClientRect()
+      if (rect && rect.width > 0) syncCompact(rect.width)
+    }
+    if (typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = entry.contentRect ? entry.contentRect.width : node.getBoundingClientRect().width
+        syncCompact(w)
+      }
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [layoutKey, treeWidth])
   React.useEffect(() => {
     if (!innerMenu) return undefined
     const close = () => setInnerMenu(null)
@@ -38734,7 +39489,7 @@ function TargetFileExplorer({
       else if (onPath) onPath(item.path, { fromTree: true })
     }
     return h(ReactRuntime.Fragment, { key },
-      h('div', { style: { display: 'flex', alignItems: 'center', minWidth: 0, paddingLeft: depth * 14 } },
+      h('div', { style: { display: 'flex', alignItems: 'center', minWidth: 0, paddingLeft: depth * 14, whiteSpace: 'nowrap', overflow: 'hidden', contain: 'layout style' } },
         h('button', {
           type: 'button', title: item.path, disabled,
           'aria-expanded': item.dir ? isOpen : undefined,
@@ -38742,9 +39497,10 @@ function TargetFileExplorer({
           className: 'tether-hover',
           style: {
             display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: '1 1 auto',
-            height: 26, padding: '0 6px', border: 0, borderRadius: 6,
+            height: 26, lineHeight: '26px', padding: '0 6px', border: 0, borderRadius: 6,
             background: path === item.path ? (C.hover || C.soft) : 'transparent', color: C.ink,
-            font: 'inherit', fontSize: 13, textAlign: 'left', cursor: disabled ? 'default' : 'pointer'
+            font: 'inherit', fontSize: 13, textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden',
+            contain: 'layout style', cursor: disabled ? 'default' : 'pointer'
           }
         },
           h('span', {
@@ -38756,11 +39512,34 @@ function TargetFileExplorer({
             item.name))),
       isOpen && children ? children.map((child) => treeRow(child, group, depth + 1)) : null)
   }
-  const rootGroup = (label, items, empty) => h('div', { key: label, style: { marginBottom: 10 } },
-    h('div', { style: { padding: '8px 8px 4px', color: C.mute, fontSize: 11, fontWeight: 600, letterSpacing: 0.2 } },
-      deviceName ? label + ' · ' + deviceName : label),
-    items.length ? items.map((item) => treeRow(item, label))
-      : h('div', { style: { padding: '2px 8px 6px', color: C.mute, fontSize: 11.5 } }, empty))
+  const rootGroup = (label, items, empty) => {
+    const groupTitle = formatRootGroupTitle(
+      label,
+      deviceName,
+      compactSidebarHeader ? SIDEBAR_COMPACT_THRESHOLD - 1 : SIDEBAR_COMPACT_THRESHOLD
+    )
+    const fullTitle = deviceName ? label + ' · ' + deviceName : label
+    return h('div', { key: label, style: { marginBottom: 10, contain: 'layout style' } },
+      h('div', {
+        title: fullTitle,
+        style: {
+          height: 24,
+          padding: '0 8px',
+          color: C.mute,
+          fontSize: 11,
+          fontWeight: 600,
+          letterSpacing: 0.2,
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          display: 'flex',
+          alignItems: 'center',
+          minWidth: 0
+        }
+      }, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } }, groupTitle)),
+      items.length ? items.map((item) => treeRow(item, label))
+        : h('div', { style: { padding: '2px 8px 6px', color: C.mute, fontSize: 11.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, empty))
+  }
   const iconButton = (icon, label, onClick, disabled) => h('button', {
     type: 'button', title: label, 'aria-label': label, disabled,
     onClick: () => { if (!disabled && onClick) onClick() },
@@ -38938,8 +39717,6 @@ function TargetFileExplorer({
       style: { width: 22, height: 22, flex: '0 0 auto', border: 0, borderRadius: 6, background: 'transparent', color: C.mute, fontSize: 15, lineHeight: '22px', padding: 0, cursor: 'pointer' }
     }, '×') : null
   ) : null
-  const defaultTreeWidth = compact ? 148 : 224
-  const treeWidth = treePaneWidths.has(layoutKey) ? treePaneWidths.get(layoutKey) : defaultTreeWidth
   const resizeTreePane = (event) => {
     if (event.button !== 0) return
     event.preventDefault()
@@ -38951,6 +39728,7 @@ function TargetFileExplorer({
     const startX = event.clientX
     const startWidth = pane.getBoundingClientRect().width
     handle.setAttribute('data-active', 'true')
+    setDraggingTreeSplit(true)
     pane.style.transition = 'none'
     const previousCursor = document.body.style.cursor
     const previousSelect = document.body.style.userSelect
@@ -38964,6 +39742,8 @@ function TargetFileExplorer({
       pane.style.width = next + 'px'
       pane.style.flexBasis = next + 'px'
       treePaneWidths.set(layoutKey, next)
+      const nextCompact = next < SIDEBAR_COMPACT_THRESHOLD
+      setCompactSidebarHeader((prev) => (prev === nextCompact ? prev : nextCompact))
     }
     const move = (ev) => {
       pendingX = ev.clientX
@@ -38975,6 +39755,7 @@ function TargetFileExplorer({
       window.removeEventListener('pointerup', stop)
       window.removeEventListener('pointercancel', stop)
       handle.removeAttribute('data-active')
+      setDraggingTreeSplit(false)
       pane.style.transition = ''
       document.body.style.cursor = previousCursor
       document.body.style.userSelect = previousSelect
@@ -38992,6 +39773,7 @@ function TargetFileExplorer({
     pane.style.transition = 'width 160ms cubic-bezier(0.22, 1, 0.36, 1), flex-basis 160ms cubic-bezier(0.22, 1, 0.36, 1)'
     pane.style.width = defaultTreeWidth + 'px'
     pane.style.flexBasis = defaultTreeWidth + 'px'
+    setCompactSidebarHeader(defaultTreeWidth < SIDEBAR_COMPACT_THRESHOLD)
     setTimeout(() => { if (pane) pane.style.transition = '' }, 180)
   }
   return h(ReactRuntime.Fragment, null,
@@ -39006,10 +39788,12 @@ function TargetFileExplorer({
     `),
     h('div', { style: { display: 'flex', flex: '1 1 auto', minHeight: 0, minWidth: 0, overflow: 'hidden' } },
     h('div', {
+      ref: treePaneRef,
       style: {
         position: 'relative', width: treeWidth, flex: '0 0 ' + treeWidth + 'px', alignSelf: 'stretch',
         minWidth: TREE_PANE_MIN, maxWidth: 'calc(100% - ' + TREE_PANE_LIST_RESERVE + 'px)',
-        overflow: 'hidden', contain: 'layout style', borderRadius: 10, background: C.soft
+        overflow: 'hidden', contain: 'layout style', borderRadius: 10, background: C.soft,
+        ...(draggingTreeSplit ? { transition: 'none' } : {})
       }
     },
       h('div', {
@@ -40439,7 +41223,7 @@ const AVATAR_OUTPUT = 256
 function createSettingsPanel(React) {
   const h = React.createElement
   const { FloatingWindow } = createFloatingWindow(React)
-  const { SegmentedControl } = createUiControls(React)
+  const { StyledSelect, SegmentedControl } = createUiControls(React)
   const ink = 'var(--dsw-alias-label-primary, #101828)'
   const sub = 'var(--dsw-alias-label-secondary, #475467)'
   const mute = 'var(--dsw-alias-label-tertiary, #667085)'
@@ -40477,8 +41261,8 @@ function createSettingsPanel(React) {
   }))
 
   function SettingsPanel({ open, onClose, Glyph, accountEmail = '', accountRole = '', accountName = '',
-    accountAvatar = '', onAvatarChange, onAccountNameChange, initialSection = 'general',
-    server = '', connection = {}, device = {}, versions = {}, update = null, dsh = null, dshBusy = '',
+    accountAvatar = '', accountStats = null, onAvatarChange, onAccountNameChange, initialSection = 'general',
+    server = '', adminPortalUrl = '', connection = {}, device = {}, versions = {}, update = null, dsh = null, dshBusy = '',
     onDshStart, onDshInstall, extraSections = [],
     onRefreshConnection, onConfigureConnection, onOpenNetworkLinks, onOpenRelay,
     onRestartNode, onLogout, onPasswordChanged, passwordChangeAvailable = true,
@@ -40531,6 +41315,46 @@ function createSettingsPanel(React) {
     const [chatWidthPref, setChatWidthPref] = React.useState(() => {
       try { const v = Number(localStorage.getItem('tether.chatWidth')); return Number.isFinite(v) && v >= 480 ? v : 768 } catch (_) { return 768 }
     })
+    const [densityPref, setDensityPref] = React.useState(() => {
+      try { return localStorage.getItem('tether.density') || 'comfortable' } catch (_) { return 'comfortable' }
+    })
+    const [fontScalePref, setFontScalePref] = React.useState(() => {
+      try { const v = Number(localStorage.getItem('tether.fontScale')); return Number.isFinite(v) && v >= 80 ? v : 100 } catch (_) { return 100 }
+    })
+    const [desktopNotifications, setDesktopNotifications] = React.useState(() => {
+      try { return localStorage.getItem('tether.notifications') !== '0' } catch (_) { return true }
+    })
+    const [closeBehavior, setCloseBehavior] = React.useState(() => {
+      try {
+        const raw = localStorage.getItem('tether.closeBehavior') || 'minimize'
+        return raw === 'tray' ? 'minimize' : raw === 'quit' ? 'exit' : raw
+      } catch (_) { return 'minimize' }
+    })
+    const [defaultShell, setDefaultShell] = React.useState(() => {
+      try {
+        const raw = localStorage.getItem('tether.defaultShell') || 'system'
+        return raw === 'auto' ? 'system' : raw
+      } catch (_) { return 'system' }
+    })
+    const [colorizeCommandOutput, setColorizeCommandOutput] = React.useState(() => {
+      try { return localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) { return true }
+    })
+    const [autoCheckUpdates, setAutoCheckUpdates] = React.useState(() => {
+      try { return localStorage.getItem('tether.autoCheckUpdates') !== '0' } catch (_) { return true }
+    })
+    const [showReasoning, setShowReasoning] = React.useState(() => {
+      try { return localStorage.getItem('tether.showReasoning') !== '0' } catch (_) { return true }
+    })
+    const [delegationEnabled, setDelegationEnabled] = React.useState(() => {
+      try { return localStorage.getItem('tether.delegationEnabled') !== '0' } catch (_) { return true }
+    })
+    const [delegationDepthLimit, setDelegationDepthLimit] = React.useState(() => {
+      try { const v = Number(localStorage.getItem('tether.delegationDepthLimit')); return Number.isFinite(v) && v >= 1 ? v : 3 } catch (_) { return 3 }
+    })
+    const [delegationCacheMb, setDelegationCacheMb] = React.useState(() => {
+      try { const v = Number(localStorage.getItem('tether.delegationCacheMb')); return Number.isFinite(v) && v >= 16 ? v : 128 } catch (_) { return 128 }
+    })
+    const [adminCopied, setAdminCopied] = React.useState(false)
     const emitSettingsSync = React.useCallback((patch) => {
       if (typeof window === 'undefined') return
       try {
@@ -40873,16 +41697,44 @@ function createSettingsPanel(React) {
           style: { ...secondary, height: 28, padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 6 }
         }, Glyph ? h(Glyph, { name: 'pencil', size: 13 }) : null, '修改密码')
           : h('span', { style: { color: mute, fontSize: 11.5 } }, '由统一登录服务管理')))
+    const resolvedAdminUrl = (() => {
+      if (adminPortalUrl) return adminPortalUrl
+      if (!server) return ''
+      try { return new URL('/admin', server).href } catch (_) { return '' }
+    })()
+    const openAdminPortal = () => {
+      if (!resolvedAdminUrl || typeof window === 'undefined') return
+      window.open(resolvedAdminUrl, '_blank', 'noopener,noreferrer')
+    }
+    const copyAdminPortal = async () => {
+      if (!resolvedAdminUrl || typeof navigator === 'undefined' || !navigator.clipboard) return
+      try {
+        await navigator.clipboard.writeText(resolvedAdminUrl)
+        setAdminCopied(true)
+        setTimeout(() => setAdminCopied(false), 1500)
+      } catch (_) { /* clipboard unavailable */ }
+    }
+    const identityCard = card([
+      ['认证方式', passwordChangeAvailable ? '本地密码 / 令牌' : 'OIDC 统一身份'],
+      ['本地绑定', device && device.device_id ? ((device.name || device.device_id) + (device.online ? ' · 在线' : ' · 离线')) : '未绑定本机'],
+      ['在线设备', accountStats ? h('span', { className: 'tether-num' }, String(accountStats.online || 0) + ' / ' + String(accountStats.total || 0)) : '—'],
+      ['Hub 服务', server || '未配置']
+    ])
     const accountSection = h('div', { style: { display: 'grid', gap: 18, maxWidth: 520 } },
       h('input', { ref: avatarInputRef, type: 'file', accept: 'image/*', onChange: loadAvatar, style: { display: 'none' } }),
       h('div', { style: { display: 'grid', gap: 8 } }, groupTitle('个人资料'), profileCard),
+      h('div', { style: { display: 'grid', gap: 8 } }, groupTitle('身份与设备绑定'), identityCard),
       h('div', { style: { display: 'grid', gap: 8 } }, groupTitle('登录与安全'), securityCard),
       accountSignedIn && typeof onLogout === 'function'
-        ? h('div', { style: { borderTop: '1px solid ' + line, paddingTop: 14 } },
+        ? h('div', { style: { borderTop: '1px solid ' + line, paddingTop: 14, display: 'flex', alignItems: 'center', gap: 16 } },
+          h('button', {
+            type: 'button', onClick: onLogout, className: 'tether-hover',
+            style: { ...secondary, height: 28, padding: '0 10px' }
+          }, '切换账号'),
           h('button', {
             type: 'button', onClick: onLogout, className: 'tether-hover',
             style: { border: 0, background: 'transparent', padding: 0, color: danger, fontSize: 12.5, cursor: 'pointer' }
-          }, '退出登录'))
+          }, '安全退出登录'))
         : h('div', { style: { borderTop: '1px solid ' + line, paddingTop: 14, color: mute, fontSize: 12, lineHeight: 1.5 } },
           '尚未登录'))
     const cropModal = crop ? h('div', {
@@ -41085,7 +41937,98 @@ function createSettingsPanel(React) {
               try { localStorage.setItem('tether.zoom', String(num)) } catch (_) { /* storage unavailable */ }
               emitSettingsSync({ zoomLevel: num })
             }
-          }))))
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '字体密度'),
+          h(SegmentedControl, {
+            value: densityPref,
+            ariaLabel: '字体密度',
+            options: [
+              { value: 'compact', label: '紧凑' },
+              { value: 'comfortable', label: '标准' },
+              { value: 'spacious', label: '宽松' }
+            ],
+            onChange: (next) => {
+              setDensityPref(next)
+              try { localStorage.setItem('tether.density', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ density: next })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '界面字号'),
+          h(SegmentedControl, {
+            value: String(fontScalePref),
+            ariaLabel: '界面字号',
+            options: [
+              { value: '90', label: '90%' },
+              { value: '100', label: '100%' },
+              { value: '110', label: '110%' },
+              { value: '120', label: '120%' }
+            ],
+            onChange: (next) => {
+              const num = Number(next) || 100
+              setFontScalePref(num)
+              try { localStorage.setItem('tether.fontScale', String(num)) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ fontScale: num })
+            }
+          }))),
+      h('div', { style: settingGroupStyle },
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '桌面通知提醒'),
+          toggle(desktopNotifications, (next) => {
+            setDesktopNotifications(next)
+            try { localStorage.setItem('tether.notifications', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ desktopNotifications: next })
+          }, '桌面通知提醒')),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '关闭窗口行为'),
+          h(SegmentedControl, {
+            value: closeBehavior,
+            ariaLabel: '关闭窗口行为',
+            options: [
+              { value: 'minimize', label: '最小化托盘' },
+              { value: 'exit', label: '直接退出' },
+              { value: 'ask', label: '询问' }
+            ],
+            onChange: (next) => {
+              setCloseBehavior(next)
+              try { localStorage.setItem('tether.closeBehavior', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ closeBehavior: next })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '默认终端 Shell'),
+          h(StyledSelect, {
+            value: defaultShell,
+            ariaLabel: '默认终端 Shell',
+            options: [
+              { value: 'system', label: '系统默认' },
+              { value: 'pwsh', label: 'PowerShell 7' },
+              { value: 'powershell', label: 'Windows PowerShell' },
+              { value: 'cmd', label: 'CMD' },
+              { value: 'bash', label: 'Bash' },
+              { value: 'zsh', label: 'Zsh' }
+            ],
+            onChange: (next) => {
+              setDefaultShell(next)
+              try { localStorage.setItem('tether.defaultShell', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ defaultShell: next === 'system' ? null : next })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '命令输出着色'),
+          toggle(colorizeCommandOutput, (next) => {
+            setColorizeCommandOutput(next)
+            try { localStorage.setItem('tether.colorizeCommandOutput', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ colorizeCommandOutput: next })
+          }, '命令输出着色')),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '自动检查更新'),
+          toggle(autoCheckUpdates, (next) => {
+            setAutoCheckUpdates(next)
+            try { localStorage.setItem('tether.autoCheckUpdates', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ autoCheckUpdates: next })
+          }, '自动检查更新'))))
     const connectionSection = h('div', { style: { display: 'grid', gap: 12, maxWidth: 560 } },
       scopeHeader('连接与网络', '私网'),
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 24 } },
@@ -41100,7 +42043,8 @@ function createSettingsPanel(React) {
         ['状态', h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
           h('span', { style: { width: 7, height: 7, borderRadius: 4, background: dotColor } }), statusLabel)],
         ['最近检测', timeText(connection.checkedAt)],
-        ['响应', Number.isFinite(connection.durationMs) ? connection.durationMs + ' ms' : '—']
+        ['响应', Number.isFinite(connection.durationMs) ? connection.durationMs + ' ms' : '—'],
+        resolvedAdminUrl ? ['Web 后台', resolvedAdminUrl] : null
       ]),
       h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
         typeof onConfigureConnection === 'function' ? h('button', {
@@ -41111,7 +42055,14 @@ function createSettingsPanel(React) {
         }, Glyph ? h(Glyph, { name: 'link', size: 13 }) : null, '连接管理') : null,
         typeof onOpenRelay === 'function' ? h('button', {
           type: 'button', onClick: onOpenRelay, style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
-        }, Glyph ? h(Glyph, { name: 'transfer', size: 13 }) : null, '自动中转') : null))
+        }, Glyph ? h(Glyph, { name: 'transfer', size: 13 }) : null, '自动中转') : null,
+        resolvedAdminUrl ? h('button', {
+          type: 'button', onClick: openAdminPortal, style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
+        }, Glyph ? h(Glyph, { name: 'globe', size: 13 }) : null, '打开 Web 管理后台') : null,
+        resolvedAdminUrl ? h('button', {
+          type: 'button', onClick: copyAdminPortal, title: '复制后台地址',
+          style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
+        }, Glyph ? h(Glyph, { name: 'copy', size: 13 }) : null, adminCopied ? '已复制' : '复制后台 URL') : null))
     const workspaceSection = h('div', { style: { display: 'grid', gap: 16, maxWidth: 560 } },
       scopeHeader('工作区与智能体', '本机 · 双端同步'),
       h('div', { style: settingGroupStyle },
@@ -41151,6 +42102,58 @@ function createSettingsPanel(React) {
               setChatWidthPref(num)
               try { localStorage.setItem('tether.chatWidth', String(num)) } catch (_) { /* storage unavailable */ }
               emitSettingsSync({ chatContentWidth: num })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '显示推理过程'),
+          toggle(showReasoning, (next) => {
+            setShowReasoning(next)
+            try { localStorage.setItem('tether.showReasoning', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ showReasoning: next })
+          }, '显示推理过程'))),
+      groupTitle('智能体委派设置'),
+      h('div', { style: settingGroupStyle },
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '允许 Agent 委派子任务'),
+          toggle(delegationEnabled, (next) => {
+            setDelegationEnabled(next)
+            try { localStorage.setItem('tether.delegationEnabled', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ delegation: { enabled: next, depth_limit: delegationDepthLimit, completed_cache_max_mb: delegationCacheMb } })
+          }, '允许 Agent 委派子任务')),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '委派深度上限'),
+          h(SegmentedControl, {
+            value: String(delegationDepthLimit),
+            ariaLabel: '委派深度上限',
+            options: [
+              { value: '1', label: '1' },
+              { value: '2', label: '2' },
+              { value: '3', label: '3' },
+              { value: '5', label: '5' }
+            ],
+            onChange: (next) => {
+              const num = Number(next) || 3
+              setDelegationDepthLimit(num)
+              try { localStorage.setItem('tether.delegationDepthLimit', String(num)) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ delegation: { enabled: delegationEnabled, depth_limit: num, completed_cache_max_mb: delegationCacheMb } })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '完成态缓存上限'),
+          h(SegmentedControl, {
+            value: String(delegationCacheMb),
+            ariaLabel: '完成态缓存上限',
+            options: [
+              { value: '64', label: '64 MB' },
+              { value: '128', label: '128 MB' },
+              { value: '256', label: '256 MB' },
+              { value: '512', label: '512 MB' }
+            ],
+            onChange: (next) => {
+              const num = Number(next) || 128
+              setDelegationCacheMb(num)
+              try { localStorage.setItem('tether.delegationCacheMb', String(num)) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ delegation: { enabled: delegationEnabled, depth_limit: delegationDepthLimit, completed_cache_max_mb: num } })
             }
           }))))
     const dshKnown = !!(dsh && typeof dsh.installed === 'boolean')
@@ -41194,7 +42197,11 @@ function createSettingsPanel(React) {
       ['DSH 插件', versions.plugin || '—']
     ]
     const aboutSection = h('div', { style: { display: 'grid', gap: 14 } },
-      h('div', { style: { fontSize: 17, fontWeight: 600, color: ink } }, 'Tether'),
+      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 } },
+        h('div', { style: { fontSize: 17, fontWeight: 600, color: ink } }, 'Tether'),
+        resolvedAdminUrl ? h('button', {
+          type: 'button', onClick: openAdminPortal, style: { ...secondary, height: 28, padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 6 }
+        }, Glyph ? h(Glyph, { name: 'globe', size: 13 }) : null, 'Hub 管理后台') : null),
       card(versionRows),
       h('div', { style: { display: 'grid', gap: 8 } },
         h('div', { style: { fontSize: 13, fontWeight: 600, color: ink } }, '组件来源与许可'),
@@ -42130,6 +43137,22 @@ async function transferFile({
     throw failure('传输已取消', 'aborted')
   }
 }
+const TRANSFER_UI = {
+  space1: typeof SPACING_SCALE !== 'undefined' ? SPACING_SCALE[1] : 4,
+  space2: typeof SPACING_SCALE !== 'undefined' ? SPACING_SCALE[2] : 8,
+  space3: typeof SPACING_SCALE !== 'undefined' ? SPACING_SCALE[3] : 12,
+  space4: typeof SPACING_SCALE !== 'undefined' ? SPACING_SCALE[4] : 16,
+  radiusSm: typeof RADIUS_SCALE !== 'undefined' ? RADIUS_SCALE.sm : 6,
+  radiusMd: typeof RADIUS_SCALE !== 'undefined' ? RADIUS_SCALE.md : 10,
+  radiusLg: typeof RADIUS_SCALE !== 'undefined' ? RADIUS_SCALE.lg : 16,
+  radiusPill: typeof RADIUS_SCALE !== 'undefined' ? RADIUS_SCALE.pill : 999,
+  fontXs: typeof TYPOGRAPHY_SCALE !== 'undefined' ? TYPOGRAPHY_SCALE.xs : '11px',
+  fontSm: typeof TYPOGRAPHY_SCALE !== 'undefined' ? TYPOGRAPHY_SCALE.sm : '12.5px',
+  titleLg: typeof TYPOGRAPHY_SCALE !== 'undefined' ? TYPOGRAPHY_SCALE.titleLg : '18px',
+  iconControl: typeof ICON_METRICS !== 'undefined' ? ICON_METRICS.sizes.control : 15,
+  ease: typeof MOTION_TOKENS !== 'undefined' ? MOTION_TOKENS.ease : 'cubic-bezier(0.22, 1, 0.36, 1)'
+}
+
 const NATIVE_TRANSFER_MAX_ITEMS = 1024 // Matches the Controller's request limit.
 const CROC_ROUTE_PREFERENCE_MS = 120_000
 const CROC_LARGE_UPLOAD_BYTES = 32 * 1024 * 1024
@@ -42359,17 +43382,17 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
     onDragOver: (event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' },
     onDrop: (event) => { event.preventDefault(); if (onDropItems) onDropItems() },
     style: {
-      flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', background: C.bg,
-      borderRadius: 10, overflow: 'hidden', outline: active ? '1px solid ' + C.blue : undefined, outlineOffset: -1
+      position: 'relative', flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', background: C.bg,
+      borderRadius: TRANSFER_UI.radiusMd, overflow: 'hidden'
     }
   },
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, padding: '6px 8px', background: C.panel, flex: '0 0 auto' } },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space1, padding: TRANSFER_UI.space2 + 'px', background: C.panel, flex: '0 0 auto' } },
       h(StyledSelect, {
         value: deviceId || '',
         ariaLabel: '设备',
         title: '选择这台电脑',
         placeholder: '选择设备…',
-        style: { height: 26, border: 0, borderRadius: 6, background: C.bg, color: C.ink, flex: '1 1 auto' },
+        style: { height: 28, border: 0, borderRadius: TRANSFER_UI.radiusSm, background: C.bg, color: C.ink, flex: '1 1 auto', fontSize: TRANSFER_UI.fontSm },
         options: devices.map((item) => ({
           value: item.device_id,
           disabled: (!item.online && item.device_id !== deviceId) || item.device_id === otherDeviceId,
@@ -42418,7 +43441,19 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
       expanded,
       onToggleTree: (item) => { void toggleTree(item) },
       layoutKey: side
-    }))
+    }),
+    active ? h('div', {
+      'aria-hidden': true,
+      'data-active-ring': side,
+      style: {
+        pointerEvents: 'none',
+        position: 'absolute',
+        inset: 0,
+        borderRadius: TRANSFER_UI.radiusMd,
+        boxShadow: 'inset 0 0 0 1.5px ' + C.blue,
+        zIndex: 4
+      }
+    }) : null)
 }
 
 function createTransferPage({ React, Glyph, api, post, C, devices = [], localDevice = '', userId,
@@ -42426,8 +43461,8 @@ function createTransferPage({ React, Glyph, api, post, C, devices = [], localDev
   const h = React.createElement
   const { StyledSelect } = React.useMemo(() => createUiControls(React), [React])
   const field = {
-    height: 26, boxSizing: 'border-box', border: 0, borderRadius: 6,
-    background: C.soft, color: C.ink, fontSize: 12, padding: '0 8px', outline: 'none'
+    height: 28, boxSizing: 'border-box', border: 0, borderRadius: TRANSFER_UI.radiusSm,
+    background: C.soft, color: C.ink, fontSize: TRANSFER_UI.fontSm, padding: '0 8px', outline: 'none'
   }
   const onlineDevices = devices.filter((item) => item && item.online)
   const deviceIds = devices.map((item) => item && item.device_id).filter(Boolean)
@@ -42576,11 +43611,11 @@ function createTransferPage({ React, Glyph, api, post, C, devices = [], localDev
     onClick: () => { if (!disabled && onClick) onClick() },
     className: 'tether-hover',
     style: {
-      width: 26, height: 26, flex: '0 0 auto', display: 'grid', placeItems: 'center',
-      border: 0, borderRadius: 6, background: 'transparent', color: disabled ? C.mute : C.sub,
+      width: 28, height: 28, flex: '0 0 auto', display: 'grid', placeItems: 'center',
+      border: 0, borderRadius: TRANSFER_UI.radiusSm, background: 'transparent', color: disabled ? C.mute : C.sub,
       cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.4 : 1
     }
-  }, h(Glyph, { name, size: 15 }))
+  }, h(Glyph, { name, size: TRANSFER_UI.iconControl }))
 
   const [leftDevice, setLeftDevice] = React.useState(initialLeft)
   const [rightDevice, setRightDevice] = React.useState(initialRight)
@@ -43209,50 +44244,50 @@ function createTransferPage({ React, Glyph, api, post, C, devices = [], localDev
       }, '松开，转移到这里') : null)
   }
 
-  return h('div', { className: 'tether-transfer-page', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 14px', gap: 10, background: C.bg } },
+  return h('div', { className: 'tether-transfer-page', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: '12px 16px 16px', gap: TRANSFER_UI.space3, background: C.bg } },
     h('style', null, `
       @media (prefers-reduced-motion: no-preference) {
-        .tether-swap-icon { transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
-        .tether-transfer-page .tether-pop-in { animation: tether-transfer-pop-in 160ms cubic-bezier(0.22, 1, 0.36, 1); }
+        .tether-swap-icon { transition: transform 240ms ${TRANSFER_UI.ease}; }
+        .tether-transfer-page .tether-pop-in { animation: tether-transfer-pop-in 160ms ${TRANSFER_UI.ease}; }
       }
       @keyframes tether-transfer-pop-in {
         from { opacity: 0; transform: translateY(4px) scale(.98); }
       }
     `),
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flex: '0 0 auto' } },
-      h('div', { style: { fontSize: 17, fontWeight: 600, color: C.ink } }, '文件转移'),
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space3, flex: '0 0 auto', minHeight: 28 } },
+      h('div', { style: { fontSize: TRANSFER_UI.titleLg, fontWeight: 600, color: C.ink, whiteSpace: 'nowrap' } }, '文件转移'),
       canOfferRelay ? h('button', { type: 'button', className: 'tether-hover',
         onClick: () => void onLocalRelay(relaySource, target.device),
-        style: { height: 26, padding: '0 8px', border: 0, borderRadius: 6, background: C.panel, color: C.sub } },
+        style: { height: 28, padding: '0 8px', border: 0, borderRadius: TRANSFER_UI.radiusSm, background: C.panel, color: C.sub, fontSize: TRANSFER_UI.fontSm } },
       '自动中转') : null,
-      h('div', { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, color: C.mute, fontSize: 11.5 } },
-        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
-          h('span', { style: { width: 6, height: 6, borderRadius: 3, background: C.blue } }),
+      h('div', { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space2, color: C.mute, fontSize: TRANSFER_UI.fontXs } },
+        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+          h('span', { style: { width: 6, height: 6, borderRadius: TRANSFER_UI.radiusPill, background: C.blue } }),
           (devices.find((item) => item.device_id === leftDevice) || {}).name || '左侧'),
-        h(Glyph, { name: 'transfer', size: 14 }),
-        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
-          h('span', { style: { width: 6, height: 6, borderRadius: 3, background: C.green } }),
+        h(Glyph, { name: 'transfer', size: TRANSFER_UI.iconControl }),
+        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+          h('span', { style: { width: 6, height: 6, borderRadius: TRANSFER_UI.radiusPill, background: C.green } }),
           (devices.find((item) => item.device_id === rightDevice) || {}).name || '右侧'))),
-    h('div', { style: { display: 'flex', gap: 8, flex: '1 1 auto', minHeight: 0 } },
+    h('div', { style: { display: 'flex', gap: TRANSFER_UI.space2, flex: '1 1 auto', minHeight: 0 } },
       renderPane('left', panesSwapped ? secondPane : firstPane),
       h('button', {
         key: 'swap', type: 'button', onClick: swap, title: '交换两侧电脑', 'aria-label': '交换两侧电脑',
         className: 'tether-hover', disabled: !leftDevice || !rightDevice,
         style: { alignSelf: 'center', width: 28, height: 28, flex: '0 0 auto', display: 'grid', placeItems: 'center',
-          position: 'relative', zIndex: 1, border: 0, borderRadius: 6, background: C.soft, color: C.sub,
+          position: 'relative', zIndex: 1, border: 0, borderRadius: TRANSFER_UI.radiusSm, background: C.soft, color: C.sub,
           cursor: leftDevice && rightDevice ? 'pointer' : 'default', opacity: leftDevice && rightDevice ? 1 : 0.4 }
       }, h('span', {
         className: 'tether-swap-icon', style: { display: 'grid', placeItems: 'center', transform: 'rotate(' + swapAnim * 180 + 'deg)' }
-      }, h(Glyph, { name: 'swap', size: 16 }))),
+      }, h(Glyph, { name: 'swap', size: TRANSFER_UI.iconControl }))),
       renderPane('right', panesSwapped ? firstPane : secondPane)),
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 10, background: C.panel, flex: '0 0 auto', minWidth: 0 } },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space3, padding: '8px 12px', borderRadius: TRANSFER_UI.radiusMd, background: C.panel, flex: '0 0 auto', minWidth: 0 } },
       h('div', { style: { flex: '1 1 auto', minWidth: 0, display: 'grid', gap: 2 } },
         h('div', { title: job && job.state === 'unconfirmed' ? footerText : undefined,
-          style: { fontSize: 12, color: C.sub, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, footerText),
-        job ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          h('div', { style: { flex: '1 1 auto', height: 5, borderRadius: 999, background: C.soft, overflow: 'hidden' } },
+          style: { fontSize: TRANSFER_UI.fontSm, color: C.sub, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, footerText),
+        job ? h('div', { style: { display: 'flex', alignItems: 'center', gap: TRANSFER_UI.space2 } },
+          h('div', { style: { flex: '1 1 auto', height: 5, borderRadius: TRANSFER_UI.radiusPill, background: C.soft, overflow: 'hidden' } },
             h('div', { style: { width: progress + '%', height: '100%', background: job.state === 'error' ? C.red : C.blue, transition: 'width 150ms ease' } })),
-          h('span', { className: 'tether-num', style: { fontSize: 10.5, color: C.mute, whiteSpace: 'nowrap' } }, progress + '% · ' + formatBytes(job.transferred || 0) + ' / ' + formatBytes(job.total || 0))) : null),
+          h('span', { className: 'tether-num', style: { fontSize: TRANSFER_UI.fontXs, color: C.mute, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' } }, progress + '% · ' + formatBytes(job.transferred || 0) + ' / ' + formatBytes(job.total || 0))) : null),
       job && job.state === 'running'
         ? h('button', { type: 'button', onClick: cancel, style: { ...field, height: 28, padding: '0 12px', cursor: 'pointer' } }, '取消')
         : job && job.state === 'unconfirmed'
@@ -44868,10 +45903,23 @@ function createAgentsPage(props) {
     if (target) setTargets((current) => current.includes(target) ? current : [...current, target])
     if (props.onDeviceChange) props.onDeviceChange(target)
   }
-  return h('div', { style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, position: 'relative' } },
-    ...targets.map((target) => h('div', { key: target, style: { position: 'absolute', inset: 0, display: target === activeDevice || (!activeDevice && target === initial) ? 'flex' : 'none', minWidth: 0, minHeight: 0 } },
-      h(AgentTargetPage, { ...props, isActive: isActive && (target === activeDevice || (!activeDevice && target === initial)),
-        initialDevice: target, activeDevice: target, onDeviceChange: onTargetChange }))))
+  return h('div', { style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, position: 'relative', overflow: 'hidden' } },
+    ...targets.map((target) => {
+      const targetActive = target === activeDevice || (!activeDevice && target === initial)
+      return h('div', {
+        key: target,
+        'aria-hidden': !targetActive ? 'true' : undefined,
+        style: {
+          position: 'absolute', inset: 0, display: 'flex', minWidth: 0, minHeight: 0,
+          visibility: targetActive ? 'visible' : 'hidden',
+          opacity: targetActive ? 1 : 0,
+          pointerEvents: targetActive ? 'auto' : 'none',
+          zIndex: targetActive ? 2 : -1
+        }
+      },
+      h(AgentTargetPage, { ...props, isActive: isActive && targetActive,
+        initialDevice: target, activeDevice: target, onDeviceChange: onTargetChange }))
+    }))
 }
 
 function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, devices = [], localDevice = '', activeDevice = '', initialDevice = '', onDeviceChange, onOpenWorkbench, onError }) {
@@ -44923,6 +45971,45 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   const codegOpenRevision = React.useRef(0)
   const codegRedirected = React.useRef('')
   const handledAgentLaunchRequests = React.useRef(new Set())
+  const handledAgentAccountRequests = React.useRef(new Set())
+  const AGENT_ACCOUNT_BRIDGE_OPS = {
+    list: 'agents_accounts',
+    save: 'agents_account_save',
+    switch: 'agents_account_switch',
+    delete: 'agents_account_delete',
+    login_start: 'agents_account_login_start',
+    login_status: 'agents_account_login_status',
+    login_cancel: 'agents_account_login_cancel',
+    logout: 'agents_account_logout',
+    probe: 'agents_account_probe'
+  }
+  const runAgentAccountsBridge = async ({ id, op, agent: agentName = '', args = {}, mode, source, guest }) => {
+    const fsOp = AGENT_ACCOUNT_BRIDGE_OPS[String(op || '')]
+    const sendReply = (reply) => {
+      if (mode === 'iframe') {
+        try {
+          const frame = runtimeFrame.current
+          if (source && (!frame || source === frame.contentWindow) && typeof source.postMessage === 'function') {
+            source.postMessage(reply, '*')
+          }
+        } catch (_) {}
+      } else if (guest && guest === serviceWebviewRef.current && typeof guest.executeJavaScript === 'function') {
+        try { void guest.executeJavaScript('window.postMessage(' + JSON.stringify(reply) + ", '*')").catch(() => {}) } catch (_) {}
+      }
+    }
+    if (!fsOp || !device) {
+      sendReply({ type: 'tether:agent-accounts-result', id, ok: false, error: fsOp ? '目标设备未就绪' : '不支持的账号操作' })
+      return
+    }
+    try {
+      const body = { ...(args && typeof args === 'object' ? args : {}) }
+      if (agentName && body.id == null) body.id = String(agentName)
+      const data = await post('/api/devices/' + encodeURIComponent(device) + '/fs/' + fsOp, body)
+      sendReply({ type: 'tether:agent-accounts-result', id, ok: true, data })
+    } catch (error) {
+      sendReply({ type: 'tether:agent-accounts-result', id, ok: false, error: String((error && error.message) || error || '操作失败') })
+    }
+  }
   // An open tether:pick-folder request from the embedded Codeg page:
   // { id, mode: 'iframe' | 'webview', source, kind: 'folder' | 'file', multiple }.
   // The reply goes back over the same channel the request came from — a frame's
@@ -45249,7 +46336,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   }
 
   React.useEffect(() => {
-    if (!session) return undefined
+    if (!session || !isActive) return undefined
     let disposed = false
     let inFlight = false
     const tick = async () => {
@@ -45336,7 +46423,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
     const timer = setInterval(tick, 250)
     void tick()
     return () => { disposed = true; clearInterval(timer) }
-  }, [session, device])
+  }, [session, device, isActive])
 
   React.useEffect(() => {
     if (session) tabCache.current[session] = { items, ready, agent, models, model, commands, pending, since: since.current }
@@ -45426,6 +46513,16 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
             deviceId: device, openRevision: (serviceView && serviceView.openRevision) || 0,
             kind: data.kind === 'file' ? 'file' : 'folder',
             multiple: data.multiple === true
+          })
+        }
+      }
+      if (data && data.type === 'tether:agent-accounts') {
+        const id = String((data && data.id) || '')
+        if (id && id.length <= 128) {
+          void runAgentAccountsBridge({
+            id, op: data.op, agent: data.agent || '',
+            args: data.args || data.payload || {},
+            mode: 'iframe', source: event.source || null, guest: null
           })
         }
       }
@@ -45536,7 +46633,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   }, [device, catalogOpen, homeRetry])
 
   React.useEffect(() => {
-    if (!device || catalogOpen || (host && host.kind === 'app' && host.workbench)) return undefined
+    if (!isActive || !device || catalogOpen || (host && host.kind === 'app' && host.workbench)) return undefined
     let alive = true
     let timer = null
     const check = async () => {
@@ -45545,7 +46642,6 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
         if (result && result.running && result.url && alive) {
           if (result.magpie && typeof result.magpie === 'object') setMagpieStatus(result.magpie)
           if (result.extensions_overview && typeof result.extensions_overview === 'object') setExtensionsOverview(result.extensions_overview)
-        if (result.extensions_overview && typeof result.extensions_overview === 'object') setExtensionsOverview(result.extensions_overview)
           const nextUrl = String(result.url)
           setHomeError('')
           setPanes((current) => {
@@ -45570,7 +46666,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
     }
     timer = setTimeout(check, 5000)
     return () => { alive = false; if (timer) clearTimeout(timer) }
-  }, [device, catalogOpen])
+  }, [isActive, device, catalogOpen])
 
   const retryAgentsHome = () => {
     homeOpenedRef.current = ''
@@ -45857,7 +46953,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
       } catch (_) { return }
       const params = new URLSearchParams(actionUrl.hash.slice(1))
       const action = params.get('tether_action')
-      if (action !== 'open_herdr' && action !== 'open_cli' && action !== 'pick_folder') return
+      if (action !== 'open_herdr' && action !== 'open_cli' && action !== 'pick_folder' && action !== 'agent_accounts') return
       const requestIds = params.getAll('request_id')
       const requestId = requestIds[0] || ''
       const actionKeys = Array.from(params.keys()).sort().join(',')
@@ -45868,6 +46964,34 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
         void guest.executeJavaScript(
           "history.replaceState(history.state, '', location.pathname + location.search)"
         ).catch(() => {})
+      }
+      if (action === 'agent_accounts') {
+        const op = params.get('op') || ''
+        const agentParam = params.get('agent') || ''
+        const validBridge = requestIds.length === 1 && /^[0-9a-f-]{36}$/i.test(requestId)
+          && !!AGENT_ACCOUNT_BRIDGE_OPS[op]
+        if (validBridge && !handledAgentAccountRequests.current.has(requestId)) {
+          handledAgentAccountRequests.current.add(requestId)
+          if (handledAgentAccountRequests.current.size > 128) {
+            handledAgentAccountRequests.current.delete(handledAgentAccountRequests.current.values().next().value)
+          }
+          let bridgeArgs = {}
+          const payloadStr = params.get('payload')
+          if (payloadStr) {
+            try {
+              const parsed = JSON.parse(payloadStr)
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) bridgeArgs = parsed
+            } catch (_) { /* ignore malformed payload */ }
+          }
+          for (const key of ['profile', 'name', 'login_id']) {
+            const val = params.get(key)
+            if (val != null && bridgeArgs[key] == null) bridgeArgs[key] = val
+          }
+          if (params.get('fresh') === '1' && bridgeArgs.fresh == null) bridgeArgs.fresh = true
+          void runAgentAccountsBridge({ id: requestId, op, agent: agentParam, args: bridgeArgs, mode: 'webview', source: null, guest })
+        }
+        clearActionHash()
+        return
       }
       if (action === 'pick_folder') {
         // The pick request may name what it wants (folder or file) and whether
@@ -45923,12 +47047,14 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   React.useEffect(() => {
     const capPatch = {
       herdrAvailable: !!herdrAvailable,
+      agentAccountsBridge: true,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
       ...(extensionsOverview ? { extensionsOverview } : {}),
     }
     const postPayload = {
       type: 'tether:host-capabilities',
       herdrAvailable: !!herdrAvailable,
+      agentAccountsBridge: true,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
       ...(extensionsOverview ? { extensionsOverview } : {}),
     }
@@ -46051,6 +47177,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
             frame.contentWindow.postMessage({
               type: 'tether:host-capabilities',
               herdrAvailable: !!herdrAvailable,
+              agentAccountsBridge: true,
               ...(magpieStatus ? { magpie: magpieStatus } : {}),
               ...(extensionsOverview ? { extensionsOverview } : {}),
             }, '*')
@@ -46058,15 +47185,49 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
             let locale = 'zh_cn'
             let themeColor = 'neutral'
             let zoomLevel = 100
+            let fontScale = 100
+            let density = 'comfortable'
             let chatAnimations = true
             let chatContentWidth = 768
+            let desktopNotifications = true
+            let closeBehavior = 'minimize'
+            let defaultShell = null
+            let colorizeCommandOutput = true
+            let autoCheckUpdates = true
+            let showReasoning = true
+            let delegationEnabled = true
+            let delegationDepthLimit = 3
+            let delegationCacheMb = 128
             try { theme = window.localStorage.getItem('tether.theme') || 'system' } catch (_) {}
             try { locale = window.localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) {}
             try { themeColor = window.localStorage.getItem('tether.accent') || 'neutral' } catch (_) {}
             try { const z = Number(window.localStorage.getItem('tether.zoom')); if (Number.isFinite(z) && z >= 80) zoomLevel = z } catch (_) {}
+            try { const fs = Number(window.localStorage.getItem('tether.fontScale')); if (Number.isFinite(fs) && fs >= 80) fontScale = fs } catch (_) {}
+            try { density = window.localStorage.getItem('tether.density') || 'comfortable' } catch (_) {}
             try { chatAnimations = window.localStorage.getItem('tether.chatAnimations') !== '0' } catch (_) {}
             try { const w = Number(window.localStorage.getItem('tether.chatWidth')); if (Number.isFinite(w) && w >= 480) chatContentWidth = w } catch (_) {}
-            frame.contentWindow.postMessage({ type: 'tether:sync-settings', theme, locale, themeColor, zoomLevel, chatAnimations, chatContentWidth }, '*')
+            try { desktopNotifications = window.localStorage.getItem('tether.notifications') !== '0' } catch (_) {}
+            try {
+              const cb = window.localStorage.getItem('tether.closeBehavior') || 'minimize'
+              closeBehavior = cb === 'tray' ? 'minimize' : cb === 'quit' ? 'exit' : cb
+            } catch (_) {}
+            try {
+              const ds = window.localStorage.getItem('tether.defaultShell') || 'system'
+              defaultShell = (!ds || ds === 'system' || ds === 'auto') ? null : ds
+            } catch (_) {}
+            try { colorizeCommandOutput = window.localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) {}
+            try { autoCheckUpdates = window.localStorage.getItem('tether.autoCheckUpdates') !== '0' } catch (_) {}
+            try { showReasoning = window.localStorage.getItem('tether.showReasoning') !== '0' } catch (_) {}
+            try { delegationEnabled = window.localStorage.getItem('tether.delegationEnabled') !== '0' } catch (_) {}
+            try { const dl = Number(window.localStorage.getItem('tether.delegationDepthLimit')); if (Number.isFinite(dl) && dl >= 1) delegationDepthLimit = dl } catch (_) {}
+            try { const dc = Number(window.localStorage.getItem('tether.delegationCacheMb')); if (Number.isFinite(dc) && dc >= 16) delegationCacheMb = dc } catch (_) {}
+            frame.contentWindow.postMessage({
+              type: 'tether:sync-settings',
+              theme, locale, themeColor, zoomLevel, fontScale, density,
+              chatAnimations, chatContentWidth, desktopNotifications, closeBehavior,
+              defaultShell, colorizeCommandOutput, autoCheckUpdates, showReasoning,
+              delegation: { enabled: delegationEnabled, depth_limit: delegationDepthLimit, completed_cache_max_mb: delegationCacheMb }
+            }, '*')
           }
         } catch (_) {}
       } : undefined,
@@ -46099,7 +47260,13 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
   const showWorkspaceHeader = !!activePane && (activePane !== 'codeg:home' || serviceView && serviceView.serviceId === 'desktop')
   const workspace = panes.length ? h('div', {
     key: 'workspace',
-    style: { flex: '1 1 auto', minHeight: 0, display: workspaceOpen ? 'flex' : 'none', flexDirection: 'column', background: C.bg }
+    'aria-hidden': !workspaceOpen ? 'true' : undefined,
+    style: {
+      flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg,
+      visibility: workspaceOpen ? 'visible' : 'hidden',
+      opacity: workspaceOpen ? 1 : 0,
+      pointerEvents: workspaceOpen ? 'auto' : 'none'
+    }
   },
     showWorkspaceHeader ? h('div', { style: { display: 'flex', alignItems: 'center', height: 42, flex: '0 0 42px', padding: '0 12px', borderBottom: '1px solid ' + C.line } },
       activePane && activePane !== 'codeg:home' ? h('button', {
@@ -46120,11 +47287,21 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
         style: { marginLeft: serviceView.serviceId === 'desktop' ? 10 : 'auto', height: 28, padding: '0 10px', border: '1px solid ' + C.line, borderRadius: 8,
           background: C.bg, color: C.sub, fontSize: 11.5, cursor: 'pointer' }
       }, '结束远程桌面并撤销授权') : null) : null,
-    h('div', { style: { flex: '1 1 auto', minHeight: 0, position: 'relative', display: 'flex' } },
-      ...panes.map((pane) => h('div', {
-        key: pane.key,
-        style: { position: 'absolute', inset: 0, display: pane.key === activePane ? 'flex' : 'none', flexDirection: 'column', minWidth: 0, minHeight: 0 }
-      }, paneBody(pane)))))
+    h('div', { style: { flex: '1 1 auto', minHeight: 0, position: 'relative', display: 'flex', overflow: 'hidden' } },
+      ...panes.map((pane) => {
+        const paneActive = pane.key === activePane
+        return h('div', {
+          key: pane.key,
+          'aria-hidden': !paneActive ? 'true' : undefined,
+          style: {
+            position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0,
+            visibility: paneActive ? 'visible' : 'hidden',
+            opacity: paneActive ? 1 : 0,
+            pointerEvents: paneActive ? 'auto' : 'none',
+            zIndex: paneActive ? 2 : -1
+          }
+        }, paneBody(pane))
+      })))
     : null
   const homeButton = { height: 28, padding: '0 10px', border: '1px solid ' + C.line, borderRadius: 8,
     background: C.bg, color: C.ink, fontSize: 11.5, cursor: 'pointer' }
@@ -46237,6 +47414,8 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, de
 // Shared Tether panel UI. Hosts: DSH plugin (packages/dsh-plugin-tether-client/lib/client.js),
 // Electron APP and browser WebUI. Keep the 4-space body indentation: the DSH plugin bundle is
 // generated by concatenation from this file and tests locate functions by their exact indent.
+
+
 
 
 
@@ -47487,6 +48666,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
     const { StyledSelect, ToggleSwitch } = createUiControls(React)
     const { FloatingWindow } = createFloatingWindow(React)
     const SpreadsheetEditor = createSpreadsheetEditor(React)
+    const ImageViewer = createImageViewer(React)
     const PANEL_ID = 'tether'
     const BASE = host.apiBase()
 
@@ -47625,30 +48805,31 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       return 'other'
     }
     const DEVICE_OS_THEME = {
-      windows: { color: '#2563eb', soft: C.panel, label: 'Windows' },
-      linux: { color: '#667085', soft: C.panel, label: 'Linux' },
-      mac: { color: '#667085', soft: C.panel, label: 'macOS' },
-      other: { color: '#98a2b3', soft: C.panel, label: '其他' }
+      windows: { ...OS_NODE_PALETTE.windows, soft: OS_NODE_PALETTE.windows.bgLight, label: 'Windows' },
+      linux: { ...OS_NODE_PALETTE.linux, soft: OS_NODE_PALETTE.linux.bgLight, label: 'Linux' },
+      mac: { ...OS_NODE_PALETTE.mac, soft: OS_NODE_PALETTE.mac.bgLight, label: 'macOS' },
+      other: { ...OS_NODE_PALETTE.offline, soft: OS_NODE_PALETTE.offline.bgLight, label: '其他' }
     }
     function deviceOsTheme(device) { return DEVICE_OS_THEME[deviceOsKind(device)] || DEVICE_OS_THEME.other }
-    function deviceOsBadge(device, size = 13) {
+    function deviceOsBadge(device, size = 13, colorOverride = '') {
       const kind = deviceOsKind(device)
       const label = DEVICE_OS_THEME[kind]?.label || '其他'
+      const badgeColor = colorOverride || DEVICE_OS_THEME[kind]?.color || C.sub
       if (kind === 'windows') {
-        return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-label': label, style: { flex: '0 0 auto', color: C.sub, opacity: 0.85 } },
+        return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-label': label, style: { flex: '0 0 auto', color: badgeColor, opacity: 0.92 } },
           h('rect', { x: 2, y: 2, width: 5.5, height: 5.5, rx: 0.8 }),
           h('rect', { x: 8.5, y: 2, width: 5.5, height: 5.5, rx: 0.8 }),
           h('rect', { x: 2, y: 8.5, width: 5.5, height: 5.5, rx: 0.8 }),
           h('rect', { x: 8.5, y: 8.5, width: 5.5, height: 5.5, rx: 0.8 }))
       }
       if (kind === 'linux') {
-        return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-label': label, style: { flex: '0 0 auto', color: C.sub, opacity: 0.85 } },
+        return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-label': label, style: { flex: '0 0 auto', color: badgeColor, opacity: 0.92 } },
           h('rect', { x: 2, y: 2.5, width: 12, height: 11, rx: 2 }),
           h('path', { d: 'M5 6.5l2.2 2L5 10.5' }),
           h('path', { d: 'M8.5 10.5H11' }))
       }
       if (kind === 'mac') {
-        return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-label': label, style: { flex: '0 0 auto', color: C.sub, opacity: 0.85 } },
+        return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-label': label, style: { flex: '0 0 auto', color: badgeColor, opacity: 0.92 } },
           h('rect', { x: 2.5, y: 3, width: 11, height: 8, rx: 1.6 }),
           h('path', { d: 'M1.5 13h13' }))
       }
@@ -48154,12 +49335,12 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
 
 
     const SCROLL_CSS = `
-      .tether-root { --tether-strong: 600; --tether-strong-2: 650; --tether-body: 400;
-        --tether-space-1: 4px; --tether-space-2: 8px; --tether-space-3: 12px;
-        --tether-space-4: 16px; --tether-space-6: 24px; --tether-space-8: 32px;
-        --tether-radius-sm: 6px; --tether-radius-md: 10px; --tether-radius-lg: 16px;
-        --tether-ease: cubic-bezier(0.22, 1, 0.36, 1);
-        --tether-duration-fast: 150ms; --tether-duration-normal: 220ms;
+      .tether-root { font-family: ${TYPOGRAPHY_SCALE.fontSans}; --tether-strong: ${TYPOGRAPHY_SCALE.weights.semibold}; --tether-strong-2: ${TYPOGRAPHY_SCALE.weights.bold}; --tether-body: ${TYPOGRAPHY_SCALE.weights.body};
+        --tether-space-1: ${SPACING_SCALE[1]}px; --tether-space-2: ${SPACING_SCALE[2]}px; --tether-space-3: ${SPACING_SCALE[3]}px;
+        --tether-space-4: ${SPACING_SCALE[4]}px; --tether-space-6: ${SPACING_SCALE[6]}px; --tether-space-8: ${SPACING_SCALE[8]}px;
+        --tether-radius-sm: ${RADIUS_SCALE.sm}px; --tether-radius-md: ${RADIUS_SCALE.md}px; --tether-radius-lg: ${RADIUS_SCALE.lg}px;
+        --tether-ease: ${MOTION_TOKENS.ease};
+        --tether-duration-fast: ${MOTION_TOKENS.fast}; --tether-duration-normal: ${MOTION_TOKENS.normal};
         --tether-glass-bg: rgba(255, 255, 255, 0.86);
         --tether-glass-border: rgba(16, 24, 40, 0.10);
         --tether-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.65);
@@ -48353,12 +49534,13 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
     const UI = {
       activity: 48,
       row: 32,
-      pad: 8,
-      radius: 'var(--dsw-radius-md, 8px)',
-      radiusCard: 8,
-      icon: 16,
-      font: 14,
-      header: 12,
+      pad: SPACING_SCALE[2],
+      radius: 'var(--tether-radius-md, ' + RADIUS_SCALE.md + 'px)',
+      radiusCard: RADIUS_SCALE.md,
+      icon: ICON_METRICS.sizes.control,
+      navIcon: ICON_METRICS.sizes.nav,
+      font: TYPOGRAPHY_SCALE.base,
+      header: TYPOGRAPHY_SCALE.sm,
       gapRow: 1,
       gapGroup: 10,
       minSide: 210,
@@ -48455,8 +49637,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           action,
           h('button', {
             title: '收起侧栏', 'aria-label': '收起侧栏', onClick: onCollapse, className: 'tether-hover',
-            style: { width: 26, height: 26, display: 'grid', placeItems: 'center', border: 0, borderRadius: UI.radius, background: 'transparent', color: C.mute, cursor: 'pointer' }
-          }, h(Glyph, { name: 'chevronLeft', size: 14 }))
+            style: { width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: RADIUS_SCALE.sm, background: 'transparent', color: C.mute, cursor: 'pointer' }
+          }, h(Glyph, { name: 'panelLeft', size: ICON_METRICS.sizes.nav }))
         )
       )
     }
@@ -48519,7 +49701,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       return (edges || []).some((edge) => edge && networkEdgeKey(edge.from, edge.to) === key)
     }
 
-    function NetworkGraph({ devices, edges = [], localId, selectedId, connectRequest = null, onSelect, onOpen, onOpenDetails, onToggleEdge, onContextMenu }) {
+    function NetworkGraph({ devices, edges = [], localId, selectedId, detailOpen = false, connectRequest = null, onSelect, onOpen, onOpenDetails, onToggleEdge, onContextMenu }) {
       const stage = React.useRef(null)
       const nodesRef = React.useRef([])
       const dragRef = React.useRef(null)
@@ -48527,10 +49709,29 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const centerIdRef = React.useRef('')
       const [nodes, setNodes] = React.useState([])
       const [zoom, setZoom] = React.useState(1)
+      const [pan, setPan] = React.useState({ x: 0, y: 0 })
+      const [panning, setPanning] = React.useState(false)
+      const [stageSize, setStageSize] = React.useState({ w: 1000, h: 650 })
       const [connectMode, setConnectMode] = React.useState(false)
       const [connectFrom, setConnectFrom] = React.useState('')
       const [selectedEdgeKey, setSelectedEdgeKey] = React.useState('')
       const [dragLine, setDragLine] = React.useState(null)
+      const fitToViewport = React.useCallback(() => {
+        setZoom(1)
+        setPan({ x: 0, y: 0 })
+      }, [])
+      React.useEffect(() => {
+        const el = stage.current
+        if (!el || typeof ResizeObserver !== 'function') return undefined
+        const measure = () => {
+          const rect = el.getBoundingClientRect()
+          if (rect.width > 0 && rect.height > 0) setStageSize({ w: rect.width, h: rect.height })
+        }
+        measure()
+        const ro = new ResizeObserver(measure)
+        ro.observe(el)
+        return () => ro.disconnect()
+      }, [])
       React.useEffect(() => {
         if (!connectRequest || !connectRequest.deviceId) return
         setConnectMode(true)
@@ -48544,7 +49745,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
       }, [connectMode])
-      const posZoom = zoom <= 1 ? 0.72 + 0.28 * zoom : zoom
+      const posZoom = zoom <= 1 ? 0.72 + 0.28 * zoom : 1 + (zoom - 1) * 0.45
       const key = devices.map((item) => item.device_id).join('|')
       React.useEffect(() => {
         if (connectFrom && !devices.some((item) => item.device_id === connectFrom)) setConnectFrom('')
@@ -48603,11 +49804,29 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         if (!el) return undefined
         const onWheel = (event) => {
           event.preventDefault()
-          setZoom((value) => clamp(value * Math.pow(0.998, event.deltaY), 0.4, 1.2))
+          if (event.shiftKey) {
+            const rect = el.getBoundingClientRect()
+            const dx = (-event.deltaX || -event.deltaY) / Math.max(320, rect.width) * 18
+            const dy = event.deltaX ? (-event.deltaY / Math.max(240, rect.height) * 18) : 0
+            setPan((prev) => ({ x: clamp(prev.x + dx, -65, 65), y: clamp(prev.y + dy, -65, 65) }))
+            return
+          }
+          setZoom((value) => clamp(value * Math.pow(0.998, event.deltaY), 0.45, 1.65))
         }
         el.addEventListener('wheel', onWheel, { passive: false })
         return () => el.removeEventListener('wheel', onWheel)
       }, [])
+      React.useEffect(() => {
+        const onKey = (event) => {
+          const target = event.target
+          const tag = target && target.tagName
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable)) return
+          if (event.ctrlKey || event.metaKey || event.altKey) return
+          if (event.key === '0') { event.preventDefault(); fitToViewport() }
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [fitToViewport])
       function animate() {
         const list = nodesRef.current.map((node) => ({ ...node }))
         if (!list.length) { frameRef.current = 0; return }
@@ -48658,6 +49877,46 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         update(list)
         frameRef.current = moving ? requestAnimationFrame(animate) : 0
       }
+      const compact = zoom < (devices.length > 12 ? 0.95 : 0.75)
+      const glassCard = zoom >= 1.12
+      const darkTheme = typeof document !== 'undefined' && !!document.body && document.body.hasAttribute('data-ds-dark-theme')
+      const cardHalfW = glassCard ? 114 : (compact ? 18 : 82)
+      const cardHalfH = glassCard ? 36 : (compact ? 18 : 22)
+      const padLeftPx = cardHalfW + 16
+      const padRightPx = (detailOpen ? 316 : 0) + cardHalfW + 16
+      const padTopPx = cardHalfH + 16
+      const padBottomPx = cardHalfH + 46
+      const minX = clamp((padLeftPx / Math.max(360, stageSize.w)) * 100, 8, 42)
+      const maxX = Math.max(minX + 12, clamp(100 - (padRightPx / Math.max(360, stageSize.w)) * 100, 40, 92))
+      const minY = clamp((padTopPx / Math.max(260, stageSize.h)) * 100, 8, 40)
+      const maxY = Math.max(minY + 12, clamp(100 - (padBottomPx / Math.max(260, stageSize.h)) * 100, 52, 92))
+      const viewCenterX = (minX + maxX) / 2
+      const viewCenterY = (minY + maxY) / 2
+      let fitFactor = 1
+      for (const node of nodes) {
+        const dx = (node.x - 50) * posZoom
+        const dy = (node.y - 50) * posZoom
+        if (dx < -0.01) fitFactor = Math.min(fitFactor, (viewCenterX - minX) / (-dx))
+        if (dx > 0.01) fitFactor = Math.min(fitFactor, (maxX - viewCenterX) / dx)
+        if (dy < -0.01) fitFactor = Math.min(fitFactor, (viewCenterY - minY) / (-dy))
+        if (dy > 0.01) fitFactor = Math.min(fitFactor, (maxY - viewCenterY) / dy)
+      }
+      fitFactor = clamp(fitFactor, 0.25, 1)
+      const screen = (node) => ({
+        x: viewCenterX + (node.x - 50) * posZoom * fitFactor + pan.x,
+        y: viewCenterY + (node.y - 50) * posZoom * fitFactor + pan.y
+      })
+      const startPan = (event) => {
+        if (event.button !== 0 && event.button !== 1) return
+        if (event.target && event.target.closest && event.target.closest('button, [data-network-node="true"]')) return
+        event.preventDefault()
+        setPanning(true)
+        dragRef.current = {
+          kind: 'pan', startX: event.clientX, startY: event.clientY,
+          originX: pan.x, originY: pan.y, moved: false
+        }
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+      }
       const chooseConnect = (item) => {
         if (!item) return
         if (onSelect) onSelect(item)
@@ -48673,7 +49932,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         if (connectMode) { chooseConnect(item); return }
         const node = nodesRef.current.find((candidate) => candidate.id === item.device_id)
         if (event.shiftKey) {
-          const fromPos = node ? screen(node) : { x: 50, y: 50 }
+          const fromPos = node ? screen(node) : { x: viewCenterX, y: viewCenterY }
           dragRef.current = {
             kind: 'connect', id: item.device_id, item,
             fromX: fromPos.x, fromY: fromPos.y, toX: fromPos.x, toY: fromPos.y, moved: false
@@ -48694,6 +49953,13 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         if (!drag || !stage.current) return
         const rect = stage.current.getBoundingClientRect()
         if (!rect.width || !rect.height) return
+        if (drag.kind === 'pan') {
+          const dxPct = (event.clientX - drag.startX) / rect.width * 100
+          const dyPct = (event.clientY - drag.startY) / rect.height * 100
+          if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 3) drag.moved = true
+          setPan({ x: clamp(drag.originX + dxPct, -65, 65), y: clamp(drag.originY + dyPct, -65, 65) })
+          return
+        }
         if (drag.kind === 'connect') {
           const px = clamp((event.clientX - rect.left) / rect.width * 100, 2, 98)
           const py = clamp((event.clientY - rect.top) / rect.height * 100, 3, 97)
@@ -48701,8 +49967,9 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           setDragLine({ fromId: drag.id, x1: drag.fromX, y1: drag.fromY, x2: px, y2: py })
           return
         }
-        const x = clamp(50 + (((event.clientX - rect.left) / rect.width * 100) - 50) / posZoom, 4, 96)
-        const y = clamp(50 + (((event.clientY - rect.top) / rect.height * 100) - 50) / posZoom, 7, 93)
+        const scale = Math.max(0.1, posZoom * fitFactor)
+        const x = clamp(50 + (((event.clientX - rect.left) / rect.width * 100) - viewCenterX - pan.x) / scale, 4, 96)
+        const y = clamp(50 + (((event.clientY - rect.top) / rect.height * 100) - viewCenterY - pan.y) / scale, 7, 93)
         if (Math.hypot(x - drag.startX, y - drag.startY) > 0.8) drag.moved = true
         drag.vx = x - drag.lastX
         drag.vy = y - drag.lastY
@@ -48714,6 +49981,10 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const drag = dragRef.current
         if (!drag) return
         dragRef.current = null
+        if (drag.kind === 'pan') {
+          setPanning(false)
+          return
+        }
         if (drag.kind === 'connect') {
           setDragLine(null)
           let targetNode = null
@@ -48732,16 +50003,13 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         }
         if (!drag.moved && drag.item) {
           if (onSelect) onSelect(drag.item)
-          if (onOpenDetails) onOpenDetails(drag.item)
         }
         saveStoredPositions(centerIdRef.current, nodesRef.current)
         kick()
       }
-      const screen = (node) => ({ x: 50 + (node.x - 50) * posZoom, y: 50 + (node.y - 50) * posZoom })
       const center = nodes.find((node) => node.id === centerId) || nodes[0]
       const remotes = center ? nodes.filter((node) => node.id !== center.id) : []
       const lookup = new Map(devices.map((item) => [item.device_id, item]))
-      const compact = zoom < (devices.length > 12 ? 1.05 : 0.72)
       const linkPoints = (from, to, fromId, toId) => {
         const el = stage.current
         const rect = el && el.getBoundingClientRect()
@@ -48754,8 +50022,9 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         if (!length) return null
         const inset = (id) => {
           const isCenter = center && center.id === id
-          if (compact) return isCenter ? 9 : 6
-          return isCenter ? 14 : 3
+          if (compact) return isCenter ? 11 : 8
+          if (glassCard) return isCenter ? 22 : 18
+          return isCenter ? 14 : 10
         }
         const start = inset(fromId)
         const end = inset(toId)
@@ -48803,10 +50072,19 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
       }, [selectedPair, onToggleEdge])
+      const hudRight = detailOpen ? 320 : 12
       return h('div', {
         ref: stage,
+        onPointerDown: startPan,
+        onPointerMove: moveDrag,
+        onPointerUp: endDrag,
+        onPointerCancel: endDrag,
+        onDoubleClick: (event) => {
+          if (event.target && event.target.closest && event.target.closest('button, [data-network-node="true"]')) return
+          fitToViewport()
+        },
         onClick: () => { if (selectedEdgeKey) setSelectedEdgeKey('') },
-        style: { position: 'absolute', inset: 0, overflow: 'hidden', touchAction: 'none' }
+        style: { position: 'absolute', inset: 0, overflow: 'hidden', touchAction: 'none', cursor: panning ? 'grabbing' : 'default' }
       },
         h('button', {
           type: 'button', onClick: (event) => { event.stopPropagation(); setConnectMode((value) => !value); setConnectFrom('') },
@@ -48814,10 +50092,11 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           'aria-label': connectMode ? '取消连接模式' : '连接两台设备',
           className: 'tether-hover',
           style: {
-            position: 'absolute', right: 12, top: 12, zIndex: 5, display: 'grid', placeItems: 'center',
+            position: 'absolute', right: hudRight, top: 12, zIndex: 5, display: 'grid', placeItems: 'center',
             width: 28, height: 28, padding: 0, border: '1px solid ' + (connectMode ? C.blue : C.line),
             borderRadius: 999, background: connectMode ? C.soft : C.layer1,
-            color: connectMode ? C.blue : C.sub, cursor: 'pointer'
+            color: connectMode ? C.blue : C.sub, cursor: 'pointer',
+            transition: 'right 180ms ' + MOTION_TOKENS.ease
           }
         }, h(Glyph, { name: 'link', size: 13 })),
         h('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none', style: { position: 'absolute', inset: 0, width: '100%', height: '100%' } },
@@ -48877,32 +50156,74 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const isCenter = center && center.id === node.id
           const selected = node.id === selectedId
           const pos = screen(node)
+          const osKind = deviceOsKind(item)
+          const pal = isCenter ? OS_NODE_PALETTE.center : (OS_NODE_PALETTE[osKind] || OS_NODE_PALETTE.offline)
+          const glowColor = pal.color
+          const selectedGlow = '0 0 0 2px color-mix(in srgb, ' + glowColor + ' 46%, transparent), 0 0 20px color-mix(in srgb, ' + glowColor + ' 24%, transparent)'
+          const baseBg = isCenter ? pal.color : (darkTheme ? pal.bgDark : pal.bgLight)
+          const baseInk = isCenter ? pal.ink : (darkTheme ? pal.textDark : pal.textLight)
+          const glassBg = isCenter
+            ? 'linear-gradient(155deg, rgba(18,20,24,0.90), rgba(32,36,44,0.82))'
+            : (darkTheme
+              ? 'linear-gradient(155deg, color-mix(in srgb, ' + pal.color + ' 24%, rgba(27,30,36,0.82)), color-mix(in srgb, ' + pal.color + ' 12%, rgba(27,30,36,0.74)))'
+              : 'linear-gradient(155deg, color-mix(in srgb, ' + pal.color + ' 14%, rgba(255,255,255,0.88)), color-mix(in srgb, ' + pal.color + ' 6%, rgba(255,255,255,0.76)))')
+          const glassShadow = isCenter
+            ? '0 10px 28px -6px rgba(16,24,40,0.28), inset 0 1px 0 rgba(255,255,255,0.22)'
+            : '0 10px 28px -6px rgba(16,24,40,0.16), ' + (darkTheme ? LIQUID_GLASS_STYLE.darkHighlightInset : LIQUID_GLASS_STYLE.highlightInset)
+          const caps = item.capabilities || {}
+          const subMeta = [
+            deviceOs(item),
+            caps.node_version ? 'v' + caps.node_version : '',
+            item.online ? (isCenter ? '本机' : '直连/在线') : '离线'
+          ].filter(Boolean).join(' · ')
           return h('div', {
             key: 'node:' + node.id,
+            'data-network-node': 'true',
             onPointerDown: (event) => startDrag(event, item),
             onPointerMove: moveDrag,
             onPointerUp: endDrag,
             onPointerCancel: endDrag,
-            onDoubleClick: () => onOpen(item),
+            onDoubleClick: (event) => {
+              event.stopPropagation()
+              if (onOpenDetails) onOpenDetails(item)
+              else if (onOpen) onOpen(item)
+            },
             onContextMenu: (event) => { event.preventDefault(); event.stopPropagation(); if (onContextMenu) onContextMenu(event, item) },
             title: item.name || item.device_id,
             style: compact ? {
               position: 'absolute', left: pos.x + '%', top: pos.y + '%', transform: 'translate(-50%, -50%)',
               zIndex: isCenter ? 3 : 2, width: isCenter ? 22 : 16, height: isCenter ? 22 : 16,
               borderRadius: '50%', cornerShape: 'round', border: 0, padding: 0, background: 'transparent',
-              opacity: item.online ? 1 : 0.46, cursor: connectMode ? 'crosshair' : 'grab', userSelect: 'none',
-              outline: connectFrom === node.id ? '2px solid ' + C.blue : (selected ? '2px solid color-mix(in srgb, ' + C.blue + ' 55%, transparent)' : 'none'), outlineOffset: 2
+              opacity: item.online ? 1 : 0.48, cursor: connectMode ? 'crosshair' : 'grab', userSelect: 'none',
+              boxShadow: selected ? selectedGlow : 'none',
+              outline: connectFrom === node.id ? '2px solid ' + C.blue : 'none', outlineOffset: 2
+            } : glassCard ? {
+              position: 'absolute', left: pos.x + '%', top: pos.y + '%', transform: 'translate(-50%, -50%)',
+              zIndex: isCenter ? 3 : 2, display: 'flex', flexDirection: 'column', gap: 4,
+              minWidth: 148, maxWidth: 220, padding: '10px 14px', borderRadius: 14,
+              background: glassBg,
+              backdropFilter: LIQUID_GLASS_STYLE.backdropFilter,
+              WebkitBackdropFilter: LIQUID_GLASS_STYLE.WebkitBackdropFilter,
+              border: '1px solid ' + pal.rim,
+              color: baseInk,
+              boxShadow: selected ? (selectedGlow + ', ' + glassShadow) : glassShadow,
+              transition: 'background 180ms ' + MOTION_TOKENS.ease + ', box-shadow 200ms ' + MOTION_TOKENS.ease + ', border-color 180ms ' + MOTION_TOKENS.ease,
+              cursor: connectMode ? 'crosshair' : 'grab', whiteSpace: 'nowrap', opacity: item.online ? 1 : 0.6, userSelect: 'none',
+              outline: connectFrom === node.id ? '2px solid ' + C.blue : 'none', outlineOffset: 2
             } : {
               position: 'absolute', left: pos.x + '%', top: pos.y + '%', transform: 'translate(-50%, -50%)',
               zIndex: isCenter ? 3 : 2, display: 'flex', alignItems: 'center', gap: 6,
-              padding: isCenter ? '8px 12px' : '6px 9px', borderRadius: 999,
-              background: isCenter ? C.ink : C.layer1,
-              color: isCenter ? C.onPrimary : C.ink,
-              fontSize: isCenter ? 12 : 11, boxShadow: selected
-                ? (isCenter ? C.shadow + ', 0 0 0 2px color-mix(in srgb, ' + C.blue + ' 42%, transparent), 0 0 18px color-mix(in srgb, ' + C.blue + ' 26%, transparent)' : '0 0 0 2px color-mix(in srgb, ' + C.blue + ' 45%, transparent), 0 0 16px color-mix(in srgb, ' + C.blue + ' 26%, transparent), 0 2px 6px rgba(16,24,40,0.12)')
-                : (isCenter ? C.shadow : '0 1px 2px rgba(16,24,40,0.06)'),
-              transition: 'background-color 160ms ease, box-shadow 200ms var(--tether-ease)',
-              cursor: connectMode ? 'crosshair' : 'grab', whiteSpace: 'nowrap', opacity: item.online ? 1 : 0.55, userSelect: 'none',
+              padding: isCenter ? '7px 12px' : '6px 11px', borderRadius: 999,
+              background: baseBg,
+              border: '1px solid ' + pal.rim,
+              color: baseInk,
+              fontSize: isCenter ? 12.5 : 12,
+              fontWeight: isCenter ? 600 : 500,
+              boxShadow: selected
+                ? (selectedGlow + ', 0 2px 8px rgba(16,24,40,0.12)')
+                : (isCenter ? C.shadow : '0 1px 3px rgba(16,24,40,0.08)'),
+              transition: 'background-color 160ms ' + MOTION_TOKENS.ease + ', box-shadow 200ms ' + MOTION_TOKENS.ease,
+              cursor: connectMode ? 'crosshair' : 'grab', whiteSpace: 'nowrap', opacity: item.online ? 1 : 0.56, userSelect: 'none',
               outline: connectFrom === node.id ? '2px solid ' + C.blue : 'none', outlineOffset: 2
             }
           },
@@ -48912,16 +50233,48 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 'data-center': isCenter ? 'true' : undefined,
                 'data-selected': selected ? 'true' : undefined,
                 style: {
-                  background: isCenter ? C.ink : (selected ? C.blue : C.sub),
+                  background: pal.color,
                   borderRadius: '50%', cornerShape: 'round', pointerEvents: 'none'
                 }
               })
-              : (isCenter
-                ? h('span', { style: { width: 7, height: 7, borderRadius: 4, background: item.online ? C.green : C.mute, display: 'inline-block', flex: '0 0 auto' } })
-                : deviceOsBadge(item, 12)),
-            compact ? null : (item.name || item.device_id))
+              : glassCard
+                ? h(React.Fragment, null,
+                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 } },
+                    isCenter
+                      ? h('span', { style: { width: 8, height: 8, borderRadius: 999, background: item.online ? '#4ADE80' : C.mute, flex: '0 0 auto' } })
+                      : deviceOsBadge(item, 15, pal.color),
+                    h('span', { style: { fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name || item.device_id),
+                    !isCenter ? h('span', { style: { marginLeft: 'auto', width: 6, height: 6, borderRadius: 999, background: item.online ? C.green : C.mute, flex: '0 0 auto' } }) : null
+                  ),
+                  h('div', { className: 'tether-num', style: { fontSize: 11, opacity: isCenter ? 0.78 : 0.85, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, subMeta)
+                )
+                : h(React.Fragment, null,
+                  isCenter
+                    ? h('span', { style: { width: 7, height: 7, borderRadius: 4, background: item.online ? '#4ADE80' : C.mute, display: 'inline-block', flex: '0 0 auto' } })
+                    : deviceOsBadge(item, 14, pal.color),
+                  h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 160 } }, item.name || item.device_id),
+                  !isCenter ? h('span', { style: { width: 6, height: 6, borderRadius: 999, background: item.online ? C.green : C.mute, flex: '0 0 auto' } }) : null
+                ))
         }),
-        h('div', { onClick: () => setZoom(1), title: '重置缩放', style: { position: 'absolute', right: 12, bottom: 10, zIndex: 4, fontSize: 10, color: C.mute, background: C.layer1, borderRadius: 999, padding: '2px 7px', cursor: 'pointer' } }, Math.round(zoom * 100) + '%'),
+        h('div', {
+          className: 'tether-glass',
+          onPointerDown: (event) => event.stopPropagation(),
+          style: {
+            position: 'absolute', right: hudRight, bottom: 10, zIndex: 5,
+            display: 'inline-flex', alignItems: 'center', gap: 2, padding: '2px 4px',
+            borderRadius: 999, transition: 'right 180ms ' + MOTION_TOKENS.ease
+          }
+        },
+          h('button', {
+            type: 'button', onClick: fitToViewport, title: '适应全图 / 复位 (0)', 'aria-label': '适应全图',
+            className: 'tether-hover',
+            style: { width: 22, height: 22, display: 'grid', placeItems: 'center', border: 0, borderRadius: 999, background: 'transparent', color: C.mute, cursor: 'pointer', padding: 0 }
+          }, h(Glyph, { name: 'maximize', size: 12 })),
+          h('button', {
+            type: 'button', onClick: fitToViewport, title: '重置缩放与平移',
+            className: 'tether-hover tether-num',
+            style: { height: 22, padding: '0 6px', border: 0, borderRadius: 999, background: 'transparent', fontSize: 11, color: C.sub, cursor: 'pointer' }
+          }, Math.round(zoom * 100) + '%')),
         connectMode ? h('div', {
           'aria-live': 'polite',
           style: {
@@ -51025,15 +52378,48 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           let locale = 'zh_cn'
           let themeColor = 'neutral'
           let zoomLevel = 100
+          let fontScale = 100
+          let density = 'comfortable'
           let chatAnimations = true
           let chatContentWidth = 768
+          let desktopNotifications = true
+          let closeBehavior = 'minimize'
+          let defaultShell = null
+          let colorizeCommandOutput = true
+          let autoCheckUpdates = true
+          let showReasoning = true
+          let delegationEnabled = true
+          let delegationDepthLimit = 3
+          let delegationCacheMb = 128
           try { theme = window.localStorage.getItem('tether.theme') || 'system' } catch (_) { /* ignore */ }
           try { locale = window.localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) { /* ignore */ }
           try { themeColor = window.localStorage.getItem('tether.accent') || 'neutral' } catch (_) { /* ignore */ }
           try { const z = Number(window.localStorage.getItem('tether.zoom')); if (Number.isFinite(z) && z >= 80) zoomLevel = z } catch (_) { /* ignore */ }
+          try { const fs = Number(window.localStorage.getItem('tether.fontScale')); if (Number.isFinite(fs) && fs >= 80) fontScale = fs } catch (_) { /* ignore */ }
+          try { density = window.localStorage.getItem('tether.density') || 'comfortable' } catch (_) { /* ignore */ }
           try { chatAnimations = window.localStorage.getItem('tether.chatAnimations') !== '0' } catch (_) { /* ignore */ }
           try { const w = Number(window.localStorage.getItem('tether.chatWidth')); if (Number.isFinite(w) && w >= 480) chatContentWidth = w } catch (_) { /* ignore */ }
-          return { theme, locale, themeColor, zoomLevel, chatAnimations, chatContentWidth }
+          try { desktopNotifications = window.localStorage.getItem('tether.notifications') !== '0' } catch (_) { /* ignore */ }
+          try {
+            const cb = window.localStorage.getItem('tether.closeBehavior') || 'minimize'
+            closeBehavior = cb === 'tray' ? 'minimize' : cb === 'quit' ? 'exit' : cb
+          } catch (_) { /* ignore */ }
+          try {
+            const ds = window.localStorage.getItem('tether.defaultShell') || 'system'
+            defaultShell = (!ds || ds === 'system' || ds === 'auto') ? null : ds
+          } catch (_) { /* ignore */ }
+          try { colorizeCommandOutput = window.localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) { /* ignore */ }
+          try { autoCheckUpdates = window.localStorage.getItem('tether.autoCheckUpdates') !== '0' } catch (_) { /* ignore */ }
+          try { showReasoning = window.localStorage.getItem('tether.showReasoning') !== '0' } catch (_) { /* ignore */ }
+          try { delegationEnabled = window.localStorage.getItem('tether.delegationEnabled') !== '0' } catch (_) { /* ignore */ }
+          try { const dl = Number(window.localStorage.getItem('tether.delegationDepthLimit')); if (Number.isFinite(dl) && dl >= 1) delegationDepthLimit = dl } catch (_) { /* ignore */ }
+          try { const dc = Number(window.localStorage.getItem('tether.delegationCacheMb')); if (Number.isFinite(dc) && dc >= 16) delegationCacheMb = dc } catch (_) { /* ignore */ }
+          return {
+            theme, locale, themeColor, zoomLevel, fontScale, density,
+            chatAnimations, chatContentWidth, desktopNotifications, closeBehavior,
+            defaultShell, colorizeCommandOutput, autoCheckUpdates, showReasoning,
+            delegation: { enabled: delegationEnabled, depth_limit: delegationDepthLimit, completed_cache_max_mb: delegationCacheMb }
+          }
         }
         const pushSettingsToFrames = (detail) => {
           const payload = { type: 'tether:sync-settings', ...(detail || readSyncSnapshot()) }
@@ -51043,6 +52429,11 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 frame.contentWindow.postMessage(payload, '*')
               }
             })
+            Array.from(document.querySelectorAll('webview')).forEach((guest) => {
+              if (guest && typeof guest.executeJavaScript === 'function') {
+                void guest.executeJavaScript('window.postMessage(' + JSON.stringify(payload) + ", '*')").catch(() => {})
+              }
+            })
           } catch (_) { /* ignore frame postMessage error */ }
         }
         const applyThemeAndPreferences = (detail) => {
@@ -51050,9 +52441,12 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const dark = snap.theme === 'dark' || (snap.theme === 'system' && typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
           if (dark) document.body.setAttribute('data-ds-dark-theme', '')
           else document.body.removeAttribute('data-ds-dark-theme')
+          injectDesignTokenVars(document.documentElement)
           const accent = ACCENT_HEX[snap.themeColor] || ACCENT_HEX.neutral
           document.documentElement.style.setProperty('--dsw-alias-state-business-primary', accent)
           document.documentElement.style.setProperty('--dsh-chat-content-width', snap.chatContentWidth + 'px')
+          document.documentElement.style.setProperty('--tether-font-scale', String((Number(snap.fontScale) || 100) / 100))
+          document.documentElement.style.setProperty('--tether-density', String(snap.density || 'comfortable'))
           document.documentElement.lang = snap.locale === 'en' ? 'en' : 'zh-CN'
           pushSettingsToFrames(snap)
         }
@@ -51202,6 +52596,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       fileRef.current = file
       dirtyRef.current = dirty
       const [dirEntries, setDirEntries] = React.useState([])
+      const dirEntriesRef = React.useRef([])
+      dirEntriesRef.current = dirEntries
       const [dirLoading, setDirLoading] = React.useState(false)
       const [dirError, setDirError] = React.useState('')
       const [history, setHistory] = React.useState({ back: [], forward: [] })
@@ -52676,13 +54072,18 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const deviceOnline = !!(device && device.online)
       const safeSidebarWidth = clamp(sidebarWidth, UI.minSide, UI.maxSide)
       const previewUrl = React.useMemo(() => {
-        if (!file || !file.base64) return ''
+        if (!file) return ''
+        if (file.rawUrl) return file.rawUrl
+        if (!file.base64) return ''
         try {
-          const bytes = Uint8Array.from(atob(file.base64), (char) => char.charCodeAt(0))
+          const bin = atob(file.base64)
+          const len = bin.length
+          const bytes = new Uint8Array(len)
+          for (let i = 0; i < len; i += 1) bytes[i] = bin.charCodeAt(i)
           return URL.createObjectURL(new Blob([bytes], { type: file.mime || 'application/octet-stream' }))
         } catch (_) { return '' }
-      }, [file && file.path, file && file.base64, file && file.mime])
-      React.useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl) }, [previewUrl])
+      }, [file && file.path, file && file.rawUrl, file && file.base64, file && file.mime])
+      React.useEffect(() => () => { if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl) }, [previewUrl])
       const tablePreview = React.useMemo(() => (file && file.kind === 'text'
         ? buildTablePreview({ name: file.name || file.path, text: draft, sourceTruncated: !!file.truncated })
         : null), [file && file.path, file && file.name, file && file.kind, file && file.truncated, draft])
@@ -52727,13 +54128,19 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         return () => { alive = false }
       }, [deviceId])
 
+      const projectsRetryRef = React.useRef({ key: '', count: 0, timer: null })
       const loadProjects = React.useCallback(async () => {
         if (!deviceId || (host && host.kind === 'app' && !EXPLICIT_AUTHORITY && !workbenchAuthReadyRef.current)) {
           setProjects(null); setProject(null); setProjectsDevice(''); projectsRef.current = null; projectRef.current = null; projectsDeviceRef.current = ''; setProjectsError(''); return
         }
-        setProjectsError('')
         const requestDevice = deviceId
         const requestEpoch = treeDeviceEpochRef.current
+        const retryKey = requestDevice + ':' + requestEpoch
+        if (projectsRetryRef.current.key !== retryKey) {
+          if (projectsRetryRef.current.timer) clearTimeout(projectsRetryRef.current.timer)
+          projectsRetryRef.current = { key: retryKey, count: 0, timer: null }
+        }
+        setProjectsError('')
         const stillCurrent = () => treeResponseIsCurrent(requestDevice, deviceIdRef.current, requestEpoch, treeDeviceEpochRef.current)
         const cached = workspaceCacheRef.current.get(requestDevice)
         if (cached) {
@@ -52744,10 +54151,11 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         try {
           const data = validateWorkspaceResponse(await api('/api/devices/' + encodeURIComponent(requestDevice) + '/workspaces'))
           if (!stillCurrent()) return
+          projectsRetryRef.current.count = 0
           cacheStore(workspaceCacheRef.current, requestDevice, data, 32)
           setProjectsError('')
+          setNativeError('')
           setProjects(data); setProjectsDevice(requestDevice)
-          projectsRef.current = data
           projectsRef.current = data
           projectsDeviceRef.current = requestDevice
           setProject((current) => {
@@ -52762,19 +54170,50 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             projects: projectsRef.current, project: projectRef.current,
             loadedDeviceId: projectsDeviceRef.current, requestDeviceId: requestDevice, fallbackPath: fallback
           })
+          const code = e && e.code
+          const status = e && e.status
+          const isExplicitLegacy = code === 'node_update_required' || code === 'bad_op' || status === 404
+            || (dev && dev.capabilities && Object.keys(dev.capabilities).length > 0 && dev.capabilities.surface_protocol !== 1)
+          const isTransientHandshake = !isExplicitLegacy && (
+            !stateRef.current || stateRef.current.hubUnavailable || !initialCheckDoneRef.current
+            || (e && e.name === 'AbortError')
+            || !status || status >= 500 || status === 401 || status === 403 || status === 429
+            || ['device_offline', 'node_timeout', 'unauthorized', 'hub_unavailable', 'network_error', 'device_busy'].includes(code)
+          )
+          if (isTransientHandshake && projectsRetryRef.current.count < 3) {
+            projectsRetryRef.current.count += 1
+            if (failureState.synthetic) {
+              setProjects(failureState.projects); setProjectsDevice(requestDevice)
+              projectsRef.current = failureState.projects
+              projectsDeviceRef.current = requestDevice
+              setProject(failureState.project)
+              projectRef.current = failureState.project
+            }
+            if (projectsRetryRef.current.timer) clearTimeout(projectsRetryRef.current.timer)
+            projectsRetryRef.current.timer = setTimeout(() => {
+              if (stillCurrent()) void loadProjects()
+            }, 1200)
+            return
+          }
           if (failureState.synthetic) {
             setProjects(failureState.projects); setProjectsDevice(requestDevice)
             projectsRef.current = failureState.projects
             projectsDeviceRef.current = requestDevice
             setProject(failureState.project)
             projectRef.current = failureState.project
-            setProjectsError('节点工作区接口暂不可用，当前显示节点默认工作目录。')
-            setNativeError('节点未升级，原生会话不可用')
+            if (isExplicitLegacy) {
+              setProjectsError('节点工作区接口暂不可用，当前显示节点默认工作目录。')
+              setNativeError('节点未升级，原生会话不可用')
+            } else if (!isTransientHandshake) {
+              setProjectsError('读取工作区失败，请检查节点连接后重试。')
+            }
           } else {
             if (!cached) setProjectsDevice('')
-            setProjectsError(e && e.message === '工作区接口返回的数据格式无效'
-              ? '工作区接口返回的数据格式无效，请检查目标节点版本后重试。'
-              : '读取工作区失败，请检查节点连接和接口版本后重试。')
+            if (!isTransientHandshake) {
+              setProjectsError(e && e.message === '工作区接口返回的数据格式无效'
+                ? '工作区接口返回的数据格式无效，请检查目标节点版本后重试。'
+                : '读取工作区失败，请检查节点连接和接口版本后重试。')
+            }
           }
         }
       }, [deviceId, workbenchAuthReady])
@@ -53405,8 +54844,20 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setTreeSelected(treeNodeId(deviceId, info.groupId, info.workspaceId, selectedPath))
       }
 
+      const dirEntriesEqual = (left, right) => {
+        if (left === right) return true
+        if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
+        for (let i = 0; i < left.length; i += 1) {
+          const a = left[i] || {}
+          const b = right[i] || {}
+          if (a.path !== b.path || !!a.dir !== !!b.dir || a.size !== b.size || a.mtime !== b.mtime) return false
+        }
+        return true
+      }
+
       const loadDir = async (target, options) => {
         const opts = options || {}
+        const silent = opts.silent === true
         if (!deviceId || !target) return
         const requestDevice = deviceId
         const rawTarget = String(target)
@@ -53428,15 +54879,17 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             setSearch('')
             if (push !== false) setHistory((current) => explorerNavigate(current, from, nextPath))
           }
-          setDirEntries(entries)
+          if (!dirEntriesEqual(dirEntriesRef.current, entries)) setDirEntries(entries)
           setPath(nextPath); setPathDraft(nextPath); pathRef.current = nextPath
           loadedDirRef.current = requestDevice + '|' + normPath(nextPath)
           if (!opts.preserveSelection) setSelected(null)
           if (!opts.keepFile) { setFile(null); setEditMode(false); setDirty(false); setDraft(''); setWorkbookDraft(null) }
         }
-        setDirError('')
-        setDirLoading(true)
-        if (cached) {
+        if (!silent) {
+          setDirError('')
+          setDirLoading(true)
+        }
+        if (cached && !silent) {
           enter(cached.entries, opts.push)
           revealTree(nextPath, { path: nextPath, entries: cached.entries })
         }
@@ -53449,9 +54902,17 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const entries = (data.entries || []).map((entry) => ({ ...entry, path: joinPath(requestTarget, entry.name) }))
           cacheStore(dirCacheRef.current, key, { entries, at: Date.now() })
           rememberDirectory(requestDevice, nextPath, entries)
-          setTreeChildren((current) => ({ ...current, [key]: { status: 'loaded', entries } }))
-          if (cached) {
-            setDirEntries(entries)
+          const entriesChanged = !dirEntriesEqual(dirEntriesRef.current, entries)
+          if (!silent || entriesChanged) {
+            setTreeChildren((current) => ({ ...current, [key]: { status: 'loaded', entries } }))
+          }
+          if (silent) {
+            if (entriesChanged) {
+              setDirEntries(entries)
+              setDirError('')
+            }
+          } else if (cached) {
+            if (entriesChanged) setDirEntries(entries)
           } else {
             enter(entries, opts.push)
             revealTree(nextPath, { path: nextPath, entries })
@@ -53459,6 +54920,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         } catch (e) {
           if (controller.signal.aborted || (e && e.name === 'AbortError')) return
           if (deviceIdRef.current !== requestDevice || seq !== dirSeqRef.current) return
+          if (silent) return
           const denied = !!e && (e.code === 'denied' || e.status === 403)
           const message = denied ? '当前节点没有读取该目录的权限。请用管理员权限运行节点，或在设置中调整权限。' : String((e && e.message) || e)
           setDirError(cached
@@ -53468,8 +54930,19 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             setDirEntries([])
             setTreeChildren((current) => ({ ...current, [key]: { status: denied ? 'denied' : 'error', entries: [], reason: String((e && e.message) || '') } }))
           }
-        } finally { if (seq === dirSeqRef.current) setDirLoading(false) }
+        } finally { if (!silent && seq === dirSeqRef.current) setDirLoading(false) }
       }
+
+      const isImageFileName = (name) => /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(String(name || ''))
+      const canUseLocalRawImage = (requestDevice) => !!(
+        requestDevice && appLocalDevice && requestDevice === appLocalDevice
+        && host && (host.kind === 'app' || host.kind === 'web') && !EXPLICIT_AUTHORITY
+        && typeof window !== 'undefined' && window.location && window.location.protocol === 'http:'
+      )
+      const localRawImageUrl = (requestDevice, filePath, version) => (
+        '/api/devices/' + encodeURIComponent(requestDevice) + '/fs/raw?path=' + encodeURIComponent(filePath)
+        + (version ? '&v=' + encodeURIComponent(version) : '')
+      )
 
       const openPreview = async (entry, options) => {
         const opts = options || {}
@@ -53478,13 +54951,16 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const requestDevice = deviceId
         if (!requestDevice) return
         const key = previewCacheKey(requestDevice, entry.path)
-        if (previewOpeningKeyRef.current === key) return
+        if (previewOpeningKeyRef.current === key && !opts.forceBase64) return
         previewOpeningKeyRef.current = key
+        const isImg = isImageFileName(entry.name || entry.path)
+        const useRawFast = isImg && !opts.forceBase64 && canUseLocalRawImage(requestDevice)
         let cached = opts.fresh === true ? null : previewCacheRef.current.get(key)
         if (cached && !usablePreviewData(cached.data)) {
           previewCacheRef.current.delete(key)
           cached = null
         }
+        if (opts.forceBase64) cached = null
         const seq = previewSeqRef.current + 1
         previewSeqRef.current = seq
         if (previewAbortRef.current) previewAbortRef.current.abort()
@@ -53511,6 +54987,19 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           revealTree(parent)
         }
         try {
+          if (useRawFast) {
+            const rawUrl = localRawImageUrl(requestDevice, entry.path, entry.mtime || '')
+            apply({ kind: 'image', rawUrl, size: entry.size, mtime: entry.mtime, writable: true, device_id: requestDevice })
+            setPreviewBusy(false)
+            const meta = await postRetry('/api/devices/' + encodeURIComponent(requestDevice) + '/fs/preview', { path: entry.path, meta_only: true }, undefined, { signal: controller.signal })
+            if (seq !== previewSeqRef.current || deviceIdRef.current !== requestDevice) return
+            if (meta && meta.kind === 'image') {
+              const enriched = { ...meta, rawUrl: localRawImageUrl(requestDevice, entry.path, meta.version || entry.mtime || '') }
+              rememberPreview(key, enriched)
+              apply(enriched)
+            }
+            return
+          }
           if (cached) {
             apply(cached.data)
             setPreviewBusy(false)
@@ -53519,7 +55008,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           }
           const data = await resolvePreviewBody({
             pending: previewInflightRef.current.get(key),
-            fresh: opts.fresh === true,
+            fresh: opts.fresh === true || opts.forceBase64 === true,
             fetchFresh: () => postRetry('/api/devices/' + encodeURIComponent(requestDevice) + '/fs/preview', { path: entry.path }, undefined, { signal: controller.signal }),
             isAborted: (error) => controller.signal.aborted || (error && error.name === 'AbortError')
           })
@@ -53997,8 +55486,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const now = Date.now()
           if (now - focusDirRefreshAtRef.current < 1500) return
           focusDirRefreshAtRef.current = now
-          invalidateDir(deviceIdRef.current, pathRef.current)
-          void loadDirRef.current(pathRef.current, { push: false, keepFile: true, fresh: true, preserveSelection: true })
+          void loadDirRef.current(pathRef.current, { push: false, keepFile: true, fresh: true, preserveSelection: true, silent: true })
         }
         const onVisibility = () => { if (typeof document !== 'undefined' && !document.hidden) syncDir() }
         window.addEventListener('focus', syncDir)
@@ -54010,6 +55498,32 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
         }
       }, [view, deviceId, appLocalDevice, path, file])
+
+      React.useEffect(() => {
+        if (view !== 'files' || !file || file.kind !== 'image' || !deviceId) return undefined
+        const sortKey = EXPLORER_SORT_KEYS.includes(sort && sort.key) ? sort.key : 'name'
+        const sortDir = sort && sort.dir === 'desc' ? 'desc' : 'asc'
+        const siblings = filterExplorerEntries(sortExplorerEntries(dirEntries, sortKey, sortDir), search)
+          .filter((entry) => entry && !entry.dir && isImageFileName(entry.name || entry.path))
+        const idx = siblings.findIndex((entry) => entry.path === file.path)
+        if (idx < 0 || siblings.length <= 1) return undefined
+        const targets = [
+          siblings[(idx + 1) % siblings.length],
+          siblings.length > 2 ? siblings[(idx + 2) % siblings.length] : null,
+          siblings[(idx - 1 + siblings.length) % siblings.length]
+        ].filter((item, i, list) => item && item.path !== file.path && list.findIndex((other) => other && other.path === item.path) === i)
+        targets.forEach((entry) => {
+          if (canUseLocalRawImage(deviceId)) {
+            if (typeof window !== 'undefined' && typeof window.Image === 'function') {
+              const img = new window.Image()
+              img.src = localRawImageUrl(deviceId, entry.path, entry.mtime || '')
+            }
+          } else {
+            prefetchPreview(entry)
+          }
+        })
+        return undefined
+      }, [view, deviceId, file && file.path, file && file.kind, dirEntries, sort, search])
 
       const explorerKeysRef = React.useRef(null)
       React.useEffect(() => {
@@ -54232,8 +55746,16 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const crumbs = pathSegments(file ? file.path : path)
         const sortKey = EXPLORER_SORT_KEYS.includes(sort && sort.key) ? sort.key : 'name'
         const sortDir = sort && sort.dir === 'desc' ? 'desc' : 'asc'
+        const entries = filterExplorerEntries(sortExplorerEntries(dirEntries, sortKey, sortDir), search)
+        const imageSiblings = entries.filter((item) => item && !item.dir && isImageFileName(item.name || item.path))
         const canGoUp = !!path && normPath(parentOf(path)) !== normPath(path)
         const toolbar = h('div', { className: 'tether-explorer-toolbar', style: { display: 'flex', alignItems: 'center', gap: 7, height: 44, padding: '0 9px', background: C.bg, flex: '0 0 auto', minWidth: 0 } },
+          sidebarCollapsed ? h('button', {
+            title: '展开侧栏', 'aria-label': '展开侧栏',
+            onClick: () => setSidebarCollapsed(false),
+            className: 'tether-hover tether-press',
+            style: { width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: RADIUS_SCALE.sm, background: 'transparent', color: C.mute, cursor: 'pointer', flex: '0 0 auto' }
+          }, h(Glyph, { name: 'panelLeft', size: ICON_METRICS.sizes.nav })) : null,
           h('div', { className: 'tether-toolbar-group', 'aria-label': '目录导航' },
             iconButton('back', '后退 (Alt+←)', goBack, !history.back.length),
             iconButton('forward', '前进 (Alt+→)', goForward, !history.forward.length),
@@ -54374,8 +55896,23 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             if (editableFile) return h('textarea', { value: draft, onChange: (ev) => { setDraft(ev.target.value); setDirty(true) }, spellCheck: false, style: { flex: '1 1 auto', width: '100%', boxSizing: 'border-box', resize: 'none', border: 0, outline: 'none', padding: '14px 18px', fontFamily: CODE_FONT, fontSize: 12.5, lineHeight: 1.6, background: C.bg, color: C.ink } })
             return h('pre', { className: 'tether-file-text tether-scroll', style: { flex: '1 1 auto', overflow: 'auto', margin: 0, padding: '16px 20px', fontFamily: CODE_FONT, fontSize: 12.5, lineHeight: '20px', whiteSpace: 'pre-wrap', color: C.ink, background: 'var(--tether-code-bg, ' + C.bg + ')' } }, draft)
           }
-          if (file.kind === 'image') return h('div', { style: { flex: '1 1 auto', overflow: 'auto', display: 'grid', placeItems: 'center', padding: 18, background: C.panel } },
-            previewUrl ? h('img', { src: previewUrl, alt: file.name || '', style: { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 6 } }) : h('span', { style: { color: C.mute, fontSize: 12 } }, '图片预览失败'))
+          if (file.kind === 'image') return h(ImageViewer, {
+            src: previewUrl,
+            file,
+            Glyph,
+            C,
+            siblings: imageSiblings,
+            onNavigate: (entry) => { void openPreview(entry) },
+            onCopy: async () => {
+              const ok = await copyText(file.path)
+              setNotice(ok ? '已复制图片路径' : '复制路径失败')
+              return ok
+            },
+            onClose: closePreview,
+            onSrcError: file.rawUrl ? () => {
+              void openPreview({ path: file.path, name: file.name }, { fresh: true, forceBase64: true })
+            } : undefined
+          })
           if (file.kind === 'pdf') return previewUrl
             ? h('embed', { src: previewUrl, type: 'application/pdf', style: { flex: '1 1 auto', width: '100%', height: '100%', minHeight: 0, border: 0, background: C.panel } })
             : h('div', { style: { flex: '1 1 auto', display: 'grid', placeItems: 'center', color: C.mute, fontSize: 12 } }, 'PDF 预览失败')
@@ -54384,7 +55921,6 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             h('div', { className: 'tether-num', style: { fontSize: 11 } }, (file.name || file.path) + ' · ' + formatBytes(file.size)))
         }
 
-        const entries = filterExplorerEntries(sortExplorerEntries(dirEntries, sortKey, sortDir), search)
         explorerKeysRef.current = { entries, selected, refreshExplorer, openFile, renameEntry, deleteEntry }
         const filtering = !!search.trim()
         const columns = 'minmax(0,1fr) 132px 104px 78px'
@@ -54707,9 +56243,9 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           })
         ) : null
         const card = (item) => h('div', {
-          key: item.device_id, onClick: () => { selectDevice(item.device_id); setNetworkDetailId(item.device_id) }, onDoubleClick: () => openDevice(item),
+          key: item.device_id, onClick: () => { selectDevice(item.device_id) }, onDoubleClick: () => setNetworkDetailId(item.device_id),
           onContextMenu: (event) => openDeviceMenu(event, item),
-          title: item.capabilities && item.capabilities.surface_protocol === 1 ? '双击打开原生工作区' : '插件版本过旧，双击查看详情',
+          title: '单击选中 · 双击查看详情 · 右键打开工作区',
           style: { background: item.device_id === deviceId ? C.soft : C.panel, borderRadius: 10,
             padding: '10px 12px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }
         },
@@ -54768,6 +56304,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             h('div', { style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, position: 'relative', background: C.panel, borderRadius: 12, overflow: 'hidden' } },
               h(NetworkGraph, {
                 devices, edges, localId, selectedId: deviceId,
+                detailOpen: !!networkDetail,
                 connectRequest: networkConnectRequest,
                 onSelect: (item) => selectDevice(item.device_id),
                 onOpen: openDevice,
@@ -54979,6 +56516,18 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         onAccountNameChange: (value) => { void saveAccountProfile({ display_name: value }) },
         initialSection: settingsSection,
         server: hubAddress || hubUrl || '',
+        adminPortalUrl: (() => {
+          const base = hubAddress || hubUrl || ''
+          try { if (base) return new URL('/admin', base).href } catch (_) { /* ignore */ }
+          if (host && host.kind === 'web' && typeof window !== 'undefined' && window.location) {
+            return window.location.origin + '/admin'
+          }
+          return ''
+        })(),
+        accountStats: (() => {
+          const list = (deviceSnapshot && deviceSnapshot.devices) || []
+          return { online: list.filter((d) => d && d.online).length, total: list.length }
+        })(),
         connection: { status: liveHubStatus, checkedAt: hubCheckedAt, durationMs: hubDuration, token: hubToken },
         passwordChangeAvailable: host.kind !== 'app' || EXPLICIT_AUTHORITY,
         accountSignedIn: host.kind === 'app' && !EXPLICIT_AUTHORITY
@@ -55152,7 +56701,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           ) : h('span', { style: { color: C.mute } }, deviceSnapshot
             ? '暂无设备'
             : (stateLoading ? '正在读取设备状态…' : '设备列表暂不可用')),
-          device && device.capabilities && (!device.capabilities.fs || device.capabilities.surface_protocol !== 1) ? pill('节点待更新', C.amber) : null,
+          state && !state.hubUnavailable && !stateLoading && device && device.capabilities && Object.keys(device.capabilities).length > 0 && (!device.capabilities.fs || device.capabilities.surface_protocol !== 1) ? pill('节点待更新', C.amber) : null,
           h('div', { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6, alignSelf: 'stretch', flex: '0 0 auto' } },
             desktopAuthRequired && workbenchAuthReady && localEnrollmentAvailable ? h('button', {
               type: 'button', disabled: localEnrollmentBusy, onClick: () => { void enrollLocalDevice() },
@@ -55238,7 +56787,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             onContextMenuNode: (event, node) => openContextMenu(event, { name: node.name, path: node.path, dir: node.dir }, node.dir ? node.path : parentOf(node.path)),
             treeSelected
           }),
-          h('main', { className: 'tether-workbench', style: { flex: '1 1 auto', display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, position: 'relative' } },
+          h('main', { className: 'tether-workbench', style: { flex: '1 1 auto', display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, position: 'relative', overflow: 'hidden' } },
             !deviceSnapshot ? h('div', { style: { position: 'absolute', inset: 0, zIndex: 15, display: 'grid', placeItems: 'center', alignContent: 'center', gap: 10,
               padding: 24, background: C.bg, color: C.sub, textAlign: 'center' } },
               h('div', { style: { fontSize: 15, fontWeight: 600, color: C.ink } },
@@ -55284,7 +56833,20 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 identityBindBusy ? '正在处理…' : identityBindMode === 'bind' ? '绑定并继续' : '创建新账号并继续') : null)) : null,
             h(SurfaceDeck, { devices: (deviceSnapshot && deviceSnapshot.devices) || [], deviceId, localDeviceId: appLocalDevice, visible: view === 'chat', authReady: workbenchAuthReady, localOnly: !state && !!appLocalDevice }),
             view === 'files' ? renderExplorer() : view === 'network' ? renderNetwork() : null,
-            (transferMounted || view === 'transfer') ? h('div', { className: view === 'transfer' ? 'tether-view-enter' : undefined, style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, display: view === 'transfer' ? 'flex' : 'none' } },
+            (transferMounted || view === 'transfer') ? h('div', {
+              'aria-hidden': view !== 'transfer' ? 'true' : undefined,
+              style: {
+                position: 'absolute', inset: 0, display: 'flex', minWidth: 0, minHeight: 0,
+                visibility: view === 'transfer' ? 'visible' : 'hidden',
+                opacity: view === 'transfer' ? 1 : 0,
+                transform: view === 'transfer' ? 'translate3d(0,0,0)' : 'translate3d(0,4px,0)',
+                pointerEvents: view === 'transfer' ? 'auto' : 'none',
+                zIndex: view === 'transfer' ? 2 : -1,
+                transition: view === 'transfer'
+                  ? 'opacity ' + MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease + ', transform ' + MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease
+                  : 'opacity 140ms ' + MOTION_TOKENS.ease + ', visibility 0s linear 140ms'
+              }
+            },
               h(createTransferPage, {
                 React, Glyph, api, post, C,
                 devices: (deviceSnapshot && deviceSnapshot.devices) || [],
@@ -55308,7 +56870,20 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             },
               h('span', { className: 'tether-spin', style: { display: 'inline-flex', color: C.blue } }, h(Glyph, { name: 'transfer', size: 14 })),
               '传输中 ' + Math.round(transferSummary.percent || 0) + '%') : null,
-            (agentsMounted || view === 'agents') ? h('div', { className: view === 'agents' ? 'tether-view-enter' : undefined, style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, display: view === 'agents' ? 'flex' : 'none' } },
+            (agentsMounted || view === 'agents') ? h('div', {
+              'aria-hidden': view !== 'agents' ? 'true' : undefined,
+              style: {
+                position: 'absolute', inset: 0, display: 'flex', minWidth: 0, minHeight: 0,
+                visibility: view === 'agents' ? 'visible' : 'hidden',
+                opacity: view === 'agents' ? 1 : 0,
+                transform: view === 'agents' ? 'translate3d(0,0,0)' : 'translate3d(0,4px,0)',
+                pointerEvents: view === 'agents' ? 'auto' : 'none',
+                zIndex: view === 'agents' ? 2 : -1,
+                transition: view === 'agents'
+                  ? 'opacity ' + MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease + ', transform ' + MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease
+                  : 'opacity 140ms ' + MOTION_TOKENS.ease + ', visibility 0s linear 140ms'
+              }
+            },
               h(createAgentsPage, {
                 key: ACTIVE_BASE_GENERATION + '|' + String((state && state.user && (state.user.id || state.user.email)) || accountName || hubEmail || ''),
                 React, Glyph, post, api, C, host,

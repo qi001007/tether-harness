@@ -655,9 +655,17 @@ class UpdateService {
     try {
       const file = path.join(this.dataDir, 'updates', 'windows-app-receipt.json')
       const receipt = JSON.parse(fs.readFileSync(file, 'utf8'))
-      if (receipt.status !== 'installing' || receipt.target_version !== this.app.getVersion()
-          || receipt.from_version === receipt.target_version) return
-      this.saveWindowsReceipt(receipt, 'completed')
+      if (receipt.status !== 'installing') return
+      const current = this.app.getVersion()
+      if (receipt.target_version === current && receipt.from_version !== receipt.target_version) {
+        this.saveWindowsReceipt(receipt, 'completed')
+      } else if (receipt.from_version === current && receipt.target_version && receipt.target_version !== current) {
+        this.saveWindowsReceipt(receipt, 'rolled_back', 'app_rolled_back')
+        this.recordElectronApplyFailure(
+          Object.assign(new Error('APP 安装后未切换到目标版本，已回退到当前版本。'), { code: 'app_rolled_back' }),
+          receipt.target_version
+        )
+      }
     } catch (_) { /* no update initiated by a receipt-capable version */ }
   }
 

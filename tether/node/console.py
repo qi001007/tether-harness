@@ -158,6 +158,48 @@ class _Handler(BaseHTTPRequestHandler):
             except FsError as exc:
                 self._error(400, str(exc), exc.code)
                 return
+        elif tail == ["fs", "raw"]:
+            raw_path = (query.get("path") or [""])[0]
+            try:
+                file_path, mime, version, size, dims = self.api.fs.read_raw_file(raw_path)
+            except FsError as exc:
+                status = 403 if exc.code in {"denied", "forbidden"} else 404 if exc.code in {"not_found", "not_file"} else 400
+                self._error(status, str(exc), exc.code)
+                return
+            except Exception as exc:  # noqa: BLE001
+                print(f"[console] fs/raw failed: {exc}", file=sys.stderr)
+                self._error(500, "local operation failed", "local_error")
+                return
+            etag = f'"{version}"'
+            inm = (self.headers.get("If-None-Match") or "").strip()
+            if inm == etag or inm == f"W/{etag}":
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "private, max-age=120")
+                if self.close_connection:
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                return
+            try:
+                data = file_path.read_bytes()
+            except OSError as exc:
+                self._error(404, str(exc), "not_found")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "private, max-age=120")
+            self.send_header("X-Tether-Preview-Version", version)
+            self.send_header("X-Tether-Preview-Size", str(size))
+            if dims is not None:
+                self.send_header("X-Tether-Image-Width", str(dims[0]))
+                self.send_header("X-Tether-Image-Height", str(dims[1]))
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         elif tail == ["workspaces"]:
             result = self._dispatch("workspaces", {})
         elif tail == ["drives"]:

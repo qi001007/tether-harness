@@ -1,3 +1,5 @@
+import { ICON_METRICS } from './design-tokens.js'
+
 // 24px stroke icons shared by the Tether shell and target file picker.
 const GLOBE_PATH = 'M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0ZM2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20Z'
 const FOLDER_PATH = 'M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z'
@@ -56,16 +58,26 @@ const TETHER_GLYPHS = {
   folderClose: [FOLDER_PATH, 'M6 11h12'],
   terminal: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 4 4 4-4 4m7 0h5'],
   globe: [GLOBE_PATH],
-  swap: ['M17 3l4 4-4 4M21 7H3m4 6-4 4 4 4M3 17h18']
+  swap: ['M17 3l4 4-4 4M21 7H3m4 6-4 4 4 4M3 17h18'],
+  panelLeft: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z', 'M9 4v16'],
+  zoomIn: ['M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21', 'M11 8v6M8 11h6'],
+  zoomOut: ['M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21', 'M8 11h6'],
+  rotateCw: ['M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8', 'M21 3v5h-5'],
+  flipH: ['M12 3v18', 'M16 7l5 5-5 5V7Z', 'M8 7l-5 5 5 5V7Z'],
+  maximize: ['M8 3H5a2 2 0 0 0-2 2v3', 'M21 8V5a2 2 0 0 0-2-2h-3', 'M3 16v3a2 2 0 0 0 2 2h3', 'M16 21h3a2 2 0 0 0 2-2v-3'],
+  copy: ['M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z', 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2']
 }
 
 export function createGlyph(React) {
   const h = React.createElement
+  const defaultStrokeWidth = typeof ICON_METRICS !== 'undefined' && ICON_METRICS && typeof ICON_METRICS.strokeWidth === 'number'
+    ? ICON_METRICS.strokeWidth
+    : 1.75
   return function Glyph({ name, size = 16, stroke }) {
     const parts = Object.hasOwn(TETHER_GLYPHS, name) ? TETHER_GLYPHS[name] : []
     return h('svg', {
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-      strokeWidth: stroke == null ? 1.75 : stroke, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true
+      strokeWidth: stroke == null ? defaultStrokeWidth : stroke, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true
     }, parts.map((part, index) => h('path', {
       key: index, ...(typeof part === 'string' ? { d: part } : part)
     })))

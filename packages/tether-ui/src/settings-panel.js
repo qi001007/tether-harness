@@ -7,7 +7,7 @@ const AVATAR_OUTPUT = 256
 export function createSettingsPanel(React) {
   const h = React.createElement
   const { FloatingWindow } = createFloatingWindow(React)
-  const { SegmentedControl } = createUiControls(React)
+  const { StyledSelect, SegmentedControl } = createUiControls(React)
   const ink = 'var(--dsw-alias-label-primary, #101828)'
   const sub = 'var(--dsw-alias-label-secondary, #475467)'
   const mute = 'var(--dsw-alias-label-tertiary, #667085)'
@@ -45,8 +45,8 @@ export function createSettingsPanel(React) {
   }))
 
   function SettingsPanel({ open, onClose, Glyph, accountEmail = '', accountRole = '', accountName = '',
-    accountAvatar = '', onAvatarChange, onAccountNameChange, initialSection = 'general',
-    server = '', connection = {}, device = {}, versions = {}, update = null, dsh = null, dshBusy = '',
+    accountAvatar = '', accountStats = null, onAvatarChange, onAccountNameChange, initialSection = 'general',
+    server = '', adminPortalUrl = '', connection = {}, device = {}, versions = {}, update = null, dsh = null, dshBusy = '',
     onDshStart, onDshInstall, extraSections = [],
     onRefreshConnection, onConfigureConnection, onOpenNetworkLinks, onOpenRelay,
     onRestartNode, onLogout, onPasswordChanged, passwordChangeAvailable = true,
@@ -99,6 +99,46 @@ export function createSettingsPanel(React) {
     const [chatWidthPref, setChatWidthPref] = React.useState(() => {
       try { const v = Number(localStorage.getItem('tether.chatWidth')); return Number.isFinite(v) && v >= 480 ? v : 768 } catch (_) { return 768 }
     })
+    const [densityPref, setDensityPref] = React.useState(() => {
+      try { return localStorage.getItem('tether.density') || 'comfortable' } catch (_) { return 'comfortable' }
+    })
+    const [fontScalePref, setFontScalePref] = React.useState(() => {
+      try { const v = Number(localStorage.getItem('tether.fontScale')); return Number.isFinite(v) && v >= 80 ? v : 100 } catch (_) { return 100 }
+    })
+    const [desktopNotifications, setDesktopNotifications] = React.useState(() => {
+      try { return localStorage.getItem('tether.notifications') !== '0' } catch (_) { return true }
+    })
+    const [closeBehavior, setCloseBehavior] = React.useState(() => {
+      try {
+        const raw = localStorage.getItem('tether.closeBehavior') || 'minimize'
+        return raw === 'tray' ? 'minimize' : raw === 'quit' ? 'exit' : raw
+      } catch (_) { return 'minimize' }
+    })
+    const [defaultShell, setDefaultShell] = React.useState(() => {
+      try {
+        const raw = localStorage.getItem('tether.defaultShell') || 'system'
+        return raw === 'auto' ? 'system' : raw
+      } catch (_) { return 'system' }
+    })
+    const [colorizeCommandOutput, setColorizeCommandOutput] = React.useState(() => {
+      try { return localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) { return true }
+    })
+    const [autoCheckUpdates, setAutoCheckUpdates] = React.useState(() => {
+      try { return localStorage.getItem('tether.autoCheckUpdates') !== '0' } catch (_) { return true }
+    })
+    const [showReasoning, setShowReasoning] = React.useState(() => {
+      try { return localStorage.getItem('tether.showReasoning') !== '0' } catch (_) { return true }
+    })
+    const [delegationEnabled, setDelegationEnabled] = React.useState(() => {
+      try { return localStorage.getItem('tether.delegationEnabled') !== '0' } catch (_) { return true }
+    })
+    const [delegationDepthLimit, setDelegationDepthLimit] = React.useState(() => {
+      try { const v = Number(localStorage.getItem('tether.delegationDepthLimit')); return Number.isFinite(v) && v >= 1 ? v : 3 } catch (_) { return 3 }
+    })
+    const [delegationCacheMb, setDelegationCacheMb] = React.useState(() => {
+      try { const v = Number(localStorage.getItem('tether.delegationCacheMb')); return Number.isFinite(v) && v >= 16 ? v : 128 } catch (_) { return 128 }
+    })
+    const [adminCopied, setAdminCopied] = React.useState(false)
     const emitSettingsSync = React.useCallback((patch) => {
       if (typeof window === 'undefined') return
       try {
@@ -441,16 +481,44 @@ export function createSettingsPanel(React) {
           style: { ...secondary, height: 28, padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 6 }
         }, Glyph ? h(Glyph, { name: 'pencil', size: 13 }) : null, '修改密码')
           : h('span', { style: { color: mute, fontSize: 11.5 } }, '由统一登录服务管理')))
+    const resolvedAdminUrl = (() => {
+      if (adminPortalUrl) return adminPortalUrl
+      if (!server) return ''
+      try { return new URL('/admin', server).href } catch (_) { return '' }
+    })()
+    const openAdminPortal = () => {
+      if (!resolvedAdminUrl || typeof window === 'undefined') return
+      window.open(resolvedAdminUrl, '_blank', 'noopener,noreferrer')
+    }
+    const copyAdminPortal = async () => {
+      if (!resolvedAdminUrl || typeof navigator === 'undefined' || !navigator.clipboard) return
+      try {
+        await navigator.clipboard.writeText(resolvedAdminUrl)
+        setAdminCopied(true)
+        setTimeout(() => setAdminCopied(false), 1500)
+      } catch (_) { /* clipboard unavailable */ }
+    }
+    const identityCard = card([
+      ['认证方式', passwordChangeAvailable ? '本地密码 / 令牌' : 'OIDC 统一身份'],
+      ['本地绑定', device && device.device_id ? ((device.name || device.device_id) + (device.online ? ' · 在线' : ' · 离线')) : '未绑定本机'],
+      ['在线设备', accountStats ? h('span', { className: 'tether-num' }, String(accountStats.online || 0) + ' / ' + String(accountStats.total || 0)) : '—'],
+      ['Hub 服务', server || '未配置']
+    ])
     const accountSection = h('div', { style: { display: 'grid', gap: 18, maxWidth: 520 } },
       h('input', { ref: avatarInputRef, type: 'file', accept: 'image/*', onChange: loadAvatar, style: { display: 'none' } }),
       h('div', { style: { display: 'grid', gap: 8 } }, groupTitle('个人资料'), profileCard),
+      h('div', { style: { display: 'grid', gap: 8 } }, groupTitle('身份与设备绑定'), identityCard),
       h('div', { style: { display: 'grid', gap: 8 } }, groupTitle('登录与安全'), securityCard),
       accountSignedIn && typeof onLogout === 'function'
-        ? h('div', { style: { borderTop: '1px solid ' + line, paddingTop: 14 } },
+        ? h('div', { style: { borderTop: '1px solid ' + line, paddingTop: 14, display: 'flex', alignItems: 'center', gap: 16 } },
+          h('button', {
+            type: 'button', onClick: onLogout, className: 'tether-hover',
+            style: { ...secondary, height: 28, padding: '0 10px' }
+          }, '切换账号'),
           h('button', {
             type: 'button', onClick: onLogout, className: 'tether-hover',
             style: { border: 0, background: 'transparent', padding: 0, color: danger, fontSize: 12.5, cursor: 'pointer' }
-          }, '退出登录'))
+          }, '安全退出登录'))
         : h('div', { style: { borderTop: '1px solid ' + line, paddingTop: 14, color: mute, fontSize: 12, lineHeight: 1.5 } },
           '尚未登录'))
     const cropModal = crop ? h('div', {
@@ -653,7 +721,98 @@ export function createSettingsPanel(React) {
               try { localStorage.setItem('tether.zoom', String(num)) } catch (_) { /* storage unavailable */ }
               emitSettingsSync({ zoomLevel: num })
             }
-          }))))
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '字体密度'),
+          h(SegmentedControl, {
+            value: densityPref,
+            ariaLabel: '字体密度',
+            options: [
+              { value: 'compact', label: '紧凑' },
+              { value: 'comfortable', label: '标准' },
+              { value: 'spacious', label: '宽松' }
+            ],
+            onChange: (next) => {
+              setDensityPref(next)
+              try { localStorage.setItem('tether.density', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ density: next })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '界面字号'),
+          h(SegmentedControl, {
+            value: String(fontScalePref),
+            ariaLabel: '界面字号',
+            options: [
+              { value: '90', label: '90%' },
+              { value: '100', label: '100%' },
+              { value: '110', label: '110%' },
+              { value: '120', label: '120%' }
+            ],
+            onChange: (next) => {
+              const num = Number(next) || 100
+              setFontScalePref(num)
+              try { localStorage.setItem('tether.fontScale', String(num)) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ fontScale: num })
+            }
+          }))),
+      h('div', { style: settingGroupStyle },
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '桌面通知提醒'),
+          toggle(desktopNotifications, (next) => {
+            setDesktopNotifications(next)
+            try { localStorage.setItem('tether.notifications', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ desktopNotifications: next })
+          }, '桌面通知提醒')),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '关闭窗口行为'),
+          h(SegmentedControl, {
+            value: closeBehavior,
+            ariaLabel: '关闭窗口行为',
+            options: [
+              { value: 'minimize', label: '最小化托盘' },
+              { value: 'exit', label: '直接退出' },
+              { value: 'ask', label: '询问' }
+            ],
+            onChange: (next) => {
+              setCloseBehavior(next)
+              try { localStorage.setItem('tether.closeBehavior', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ closeBehavior: next })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '默认终端 Shell'),
+          h(StyledSelect, {
+            value: defaultShell,
+            ariaLabel: '默认终端 Shell',
+            options: [
+              { value: 'system', label: '系统默认' },
+              { value: 'pwsh', label: 'PowerShell 7' },
+              { value: 'powershell', label: 'Windows PowerShell' },
+              { value: 'cmd', label: 'CMD' },
+              { value: 'bash', label: 'Bash' },
+              { value: 'zsh', label: 'Zsh' }
+            ],
+            onChange: (next) => {
+              setDefaultShell(next)
+              try { localStorage.setItem('tether.defaultShell', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ defaultShell: next === 'system' ? null : next })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '命令输出着色'),
+          toggle(colorizeCommandOutput, (next) => {
+            setColorizeCommandOutput(next)
+            try { localStorage.setItem('tether.colorizeCommandOutput', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ colorizeCommandOutput: next })
+          }, '命令输出着色')),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '自动检查更新'),
+          toggle(autoCheckUpdates, (next) => {
+            setAutoCheckUpdates(next)
+            try { localStorage.setItem('tether.autoCheckUpdates', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ autoCheckUpdates: next })
+          }, '自动检查更新'))))
     const connectionSection = h('div', { style: { display: 'grid', gap: 12, maxWidth: 560 } },
       scopeHeader('连接与网络', '私网'),
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 24 } },
@@ -668,7 +827,8 @@ export function createSettingsPanel(React) {
         ['状态', h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
           h('span', { style: { width: 7, height: 7, borderRadius: 4, background: dotColor } }), statusLabel)],
         ['最近检测', timeText(connection.checkedAt)],
-        ['响应', Number.isFinite(connection.durationMs) ? connection.durationMs + ' ms' : '—']
+        ['响应', Number.isFinite(connection.durationMs) ? connection.durationMs + ' ms' : '—'],
+        resolvedAdminUrl ? ['Web 后台', resolvedAdminUrl] : null
       ]),
       h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
         typeof onConfigureConnection === 'function' ? h('button', {
@@ -679,7 +839,14 @@ export function createSettingsPanel(React) {
         }, Glyph ? h(Glyph, { name: 'link', size: 13 }) : null, '连接管理') : null,
         typeof onOpenRelay === 'function' ? h('button', {
           type: 'button', onClick: onOpenRelay, style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
-        }, Glyph ? h(Glyph, { name: 'transfer', size: 13 }) : null, '自动中转') : null))
+        }, Glyph ? h(Glyph, { name: 'transfer', size: 13 }) : null, '自动中转') : null,
+        resolvedAdminUrl ? h('button', {
+          type: 'button', onClick: openAdminPortal, style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
+        }, Glyph ? h(Glyph, { name: 'globe', size: 13 }) : null, '打开 Web 管理后台') : null,
+        resolvedAdminUrl ? h('button', {
+          type: 'button', onClick: copyAdminPortal, title: '复制后台地址',
+          style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
+        }, Glyph ? h(Glyph, { name: 'copy', size: 13 }) : null, adminCopied ? '已复制' : '复制后台 URL') : null))
     const workspaceSection = h('div', { style: { display: 'grid', gap: 16, maxWidth: 560 } },
       scopeHeader('工作区与智能体', '本机 · 双端同步'),
       h('div', { style: settingGroupStyle },
@@ -719,6 +886,58 @@ export function createSettingsPanel(React) {
               setChatWidthPref(num)
               try { localStorage.setItem('tether.chatWidth', String(num)) } catch (_) { /* storage unavailable */ }
               emitSettingsSync({ chatContentWidth: num })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '显示推理过程'),
+          toggle(showReasoning, (next) => {
+            setShowReasoning(next)
+            try { localStorage.setItem('tether.showReasoning', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ showReasoning: next })
+          }, '显示推理过程'))),
+      groupTitle('智能体委派设置'),
+      h('div', { style: settingGroupStyle },
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '允许 Agent 委派子任务'),
+          toggle(delegationEnabled, (next) => {
+            setDelegationEnabled(next)
+            try { localStorage.setItem('tether.delegationEnabled', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
+            emitSettingsSync({ delegation: { enabled: next, depth_limit: delegationDepthLimit, completed_cache_max_mb: delegationCacheMb } })
+          }, '允许 Agent 委派子任务')),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '委派深度上限'),
+          h(SegmentedControl, {
+            value: String(delegationDepthLimit),
+            ariaLabel: '委派深度上限',
+            options: [
+              { value: '1', label: '1' },
+              { value: '2', label: '2' },
+              { value: '3', label: '3' },
+              { value: '5', label: '5' }
+            ],
+            onChange: (next) => {
+              const num = Number(next) || 3
+              setDelegationDepthLimit(num)
+              try { localStorage.setItem('tether.delegationDepthLimit', String(num)) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ delegation: { enabled: delegationEnabled, depth_limit: num, completed_cache_max_mb: delegationCacheMb } })
+            }
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '完成态缓存上限'),
+          h(SegmentedControl, {
+            value: String(delegationCacheMb),
+            ariaLabel: '完成态缓存上限',
+            options: [
+              { value: '64', label: '64 MB' },
+              { value: '128', label: '128 MB' },
+              { value: '256', label: '256 MB' },
+              { value: '512', label: '512 MB' }
+            ],
+            onChange: (next) => {
+              const num = Number(next) || 128
+              setDelegationCacheMb(num)
+              try { localStorage.setItem('tether.delegationCacheMb', String(num)) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ delegation: { enabled: delegationEnabled, depth_limit: delegationDepthLimit, completed_cache_max_mb: num } })
             }
           }))))
     const dshKnown = !!(dsh && typeof dsh.installed === 'boolean')
@@ -762,7 +981,11 @@ export function createSettingsPanel(React) {
       ['DSH 插件', versions.plugin || '—']
     ]
     const aboutSection = h('div', { style: { display: 'grid', gap: 14 } },
-      h('div', { style: { fontSize: 17, fontWeight: 600, color: ink } }, 'Tether'),
+      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 } },
+        h('div', { style: { fontSize: 17, fontWeight: 600, color: ink } }, 'Tether'),
+        resolvedAdminUrl ? h('button', {
+          type: 'button', onClick: openAdminPortal, style: { ...secondary, height: 28, padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 6 }
+        }, Glyph ? h(Glyph, { name: 'globe', size: 13 }) : null, 'Hub 管理后台') : null),
       card(versionRows),
       h('div', { style: { display: 'grid', gap: 8 } },
         h('div', { style: { fontSize: 13, fontWeight: 600, color: ink } }, '组件来源与许可'),

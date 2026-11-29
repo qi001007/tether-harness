@@ -41,6 +41,7 @@ LINUX_RUNTIME_MEMBERS = {
 }
 DEEPSEEK_ACP_VERSION = "0.11.0"
 DEEPSEEK_ACP_PATCH_REV = "tether-mcp-optional-v1"
+DEEPSEEK_ANTHROPIC_BASE_URL = "https://api.deepseek.com/anthropic"
 
 
 def _runtime_dir() -> Path:
@@ -894,6 +895,53 @@ class AgentsRuntime:
             return ""
         return root + "/token.html?token=" + quote(self.token, safe="")
 
+    def _normalize_deepseek_base_url(self) -> None:
+        """Migrate bare `https://api.deepseek.com` to `/anthropic` via Codeg API.
+
+        `deepseek-acp` 0.11.0 (`@deepseek-ai/dsh-llm-deepseek`) speaks Anthropic
+        Messages (`${messagesApiRoot(baseURL)}/messages`), so a bare
+        `https://api.deepseek.com` hits `/v1/messages` -> 404 Not Found while
+        `/models` still returns 200. Only rewrites the bare official root.
+        """
+        if not self.port or not self.token:
+            return
+        try:
+            records = self._api_post("acp_list_agents", {}, self.port, self.token, 5.0)
+        except Exception:
+            return
+        if isinstance(records, dict) and isinstance(records.get("agents"), list):
+            records = records["agents"]
+        if not isinstance(records, list):
+            return
+        for record in records:
+            if not isinstance(record, dict) or record.get("agent_type") != "deepseek":
+                continue
+            env = record.get("env")
+            if not isinstance(env, dict):
+                continue
+            raw_url = str(env.get("DEEPSEEK_BASE_URL") or "").strip().rstrip("/")
+            if raw_url.lower() != "https://api.deepseek.com":
+                continue
+            next_env = dict(env)
+            next_env["DEEPSEEK_BASE_URL"] = DEEPSEEK_ANTHROPIC_BASE_URL
+            try:
+                self._api_post(
+                    "acp_update_agent_env",
+                    {
+                        "agentType": "deepseek",
+                        "enabled": bool(record.get("enabled", True)),
+                        "env": next_env,
+                        "modelProviderId": record.get("model_provider_id"),
+                    },
+                    self.port,
+                    self.token,
+                    5.0,
+                )
+                self._append_log("normalized bare DEEPSEEK_BASE_URL to %s" % DEEPSEEK_ANTHROPIC_BASE_URL)
+            except Exception:
+                pass
+            return
+
     def start(self, agent: str = "", *, _is_new_state: bool | None = None,
               _install_completed: bool = False) -> dict[str, Any]:
         with self.lock:
@@ -905,6 +953,7 @@ class AgentsRuntime:
                     if self._entry_port() == self.port:
                         self._unregister()
                     raise ValueError("Agents runtime is running but failed authenticated readiness")
+                self._normalize_deepseek_base_url()
                 if agent:
                     self._seed_workspace(agent)
                 self._ensure_wakeup_watcher()
@@ -976,6 +1025,7 @@ class AgentsRuntime:
                 raise ValueError("Agents runtime did not start")
             self._register(port)
             self._bootstrap_new_runtime_delegation(is_new_state)
+            self._normalize_deepseek_base_url()
             self._ensure_wakeup_watcher()
             self._write_state()
             self._seed_workspace(agent or "codex")

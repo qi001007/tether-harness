@@ -10,8 +10,28 @@ export function pointInSafeTriangle(point, apex, corner1, corner2) {
   return !(hasNeg && hasPos)
 }
 
+export function computeSelectPlacement(rect, viewport, itemCount, useSearch = false, menuMinWidth = 180) {
+  if (!rect) return null
+  const vw = (viewport && viewport.width) || 1200
+  const vh = (viewport && viewport.height) || 800
+  const spaceBelow = Math.max(0, vh - rect.bottom - 10)
+  const spaceAbove = Math.max(0, rect.top - 10)
+  const estHeight = Math.min(260, Math.max(60, itemCount * 32 + (useSearch ? 38 : 8)))
+  const flipUp = spaceBelow < Math.min(180, estHeight) && spaceAbove > spaceBelow
+  const maxHeight = Math.max(110, Math.min(260, flipUp ? spaceAbove : spaceBelow))
+  const width = Math.min(360, Math.max(rect.width, menuMinWidth))
+  const left = Math.max(8, Math.min(rect.left, vw - width - 8))
+  return {
+    left,
+    width,
+    maxHeight,
+    ...(flipUp ? { bottom: Math.max(8, vh - rect.top + 4) } : { top: Math.max(8, rect.bottom + 4) })
+  }
+}
+
 export function createUiControls(React) {
   const h = React.createElement
+  const useIsomorphicLayoutEffect = React.useLayoutEffect || React.useEffect
 
   function chevronSvg(open) {
     return h('svg', {
@@ -49,6 +69,7 @@ export function createUiControls(React) {
     const [activeIndex, setActiveIndex] = React.useState(-1)
     const [placement, setPlacement] = React.useState(null)
     const rootRef = React.useRef(null)
+    const triggerRef = React.useRef(null)
     const listRef = React.useRef(null)
 
     const normalized = React.useMemo(() => (options || []).map((item) => (
@@ -64,32 +85,57 @@ export function createUiControls(React) {
       if (!useSearch || !term) return normalized
       return normalized.filter((item) => item.label.toLowerCase().includes(term) || item.value.toLowerCase().includes(term))
     }, [normalized, query, useSearch])
+    const filteredCountRef = React.useRef(filtered.length)
+    filteredCountRef.current = filtered.length
 
-    const updatePlacement = React.useCallback(() => {
-      if (!rootRef.current || typeof window === 'undefined') return
-      const rect = rootRef.current.getBoundingClientRect()
-      const vw = window.innerWidth || 1200
-      const vh = window.innerHeight || 800
-      const spaceBelow = Math.max(0, vh - rect.bottom - 10)
-      const spaceAbove = Math.max(0, rect.top - 10)
-      const estHeight = Math.min(260, Math.max(60, filtered.length * 32 + (useSearch ? 38 : 8)))
-      const flipUp = spaceBelow < Math.min(180, estHeight) && spaceAbove > spaceBelow
-      const maxHeight = Math.max(110, Math.min(260, flipUp ? spaceAbove : spaceBelow))
-      const width = Math.min(360, Math.max(rect.width, menuMinWidth))
-      const left = Math.max(8, Math.min(rect.left, vw - width - 8))
-      setPlacement({
-        left,
-        width,
-        maxHeight,
-        ...(flipUp ? { bottom: Math.max(8, vh - rect.top + 4) } : { top: Math.max(8, rect.bottom + 4) })
+    const resolvePlacement = React.useCallback((itemCount = filteredCountRef.current) => {
+      const anchor = triggerRef.current || rootRef.current
+      if (!anchor || typeof window === 'undefined') return null
+      return computeSelectPlacement(
+        anchor.getBoundingClientRect(),
+        { width: window.innerWidth || 1200, height: window.innerHeight || 800 },
+        itemCount,
+        useSearch,
+        menuMinWidth
+      )
+    }, [useSearch, menuMinWidth])
+
+    const commitPlacement = React.useCallback((next) => {
+      if (!next) return
+      setPlacement((prev) => {
+        if (
+          prev &&
+          prev.left === next.left &&
+          prev.width === next.width &&
+          prev.maxHeight === next.maxHeight &&
+          prev.top === next.top &&
+          prev.bottom === next.bottom
+        ) {
+          return prev
+        }
+        return next
       })
-    }, [filtered.length, useSearch, menuMinWidth])
+    }, [])
+
+    const openMenu = React.useCallback(() => {
+      const selectedIdx = normalized.findIndex((item) => item.value === String(value ?? '') && !item.disabled)
+      setActiveIndex(selectedIdx >= 0 ? selectedIdx : normalized.findIndex((item) => !item.disabled))
+      const next = resolvePlacement(normalized.length)
+      if (next) commitPlacement(next)
+      setOpen(true)
+    }, [normalized, value, resolvePlacement, commitPlacement])
+
+    useIsomorphicLayoutEffect(() => {
+      if (!open) return undefined
+      const next = resolvePlacement(filtered.length)
+      if (next) commitPlacement(next)
+      return undefined
+    }, [open, filtered.length, resolvePlacement, commitPlacement])
 
     React.useEffect(() => {
       if (!open) { setQuery(''); setPlacement(null); return undefined }
       const selectedIdx = filtered.findIndex((item) => item.value === String(value ?? '') && !item.disabled)
       setActiveIndex(selectedIdx >= 0 ? selectedIdx : filtered.findIndex((item) => !item.disabled))
-      updatePlacement()
       const onPointerDown = (event) => {
         if (rootRef.current && rootRef.current.contains(event.target)) return
         if (listRef.current && listRef.current.contains(event.target)) return
@@ -99,20 +145,43 @@ export function createUiControls(React) {
         if (event.key === 'Escape') { setOpen(false); event.stopPropagation() }
       }
       const onBlur = () => setOpen(false)
-      const onReposition = () => updatePlacement()
+      let rafId = 0
+      let lastTriggerKey = ''
+      const scheduleReposition = (event) => {
+        if (event && event.type === 'scroll' && listRef.current && event.target && (listRef.current === event.target || listRef.current.contains(event.target))) return
+        if (rafId) return
+        const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16)
+        rafId = schedule(() => {
+          rafId = 0
+          const anchor = triggerRef.current || rootRef.current
+          if (!anchor || typeof window === 'undefined') return
+          const rect = anchor.getBoundingClientRect()
+          const nextKey = [
+            Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height),
+            window.innerWidth || 0, window.innerHeight || 0
+          ].join(':')
+          if (nextKey === lastTriggerKey) return
+          lastTriggerKey = nextKey
+          commitPlacement(resolvePlacement(filteredCountRef.current))
+        })
+      }
       document.addEventListener('pointerdown', onPointerDown)
       document.addEventListener('keydown', onKeyDown, true)
       window.addEventListener('blur', onBlur)
-      window.addEventListener('resize', onReposition)
-      window.addEventListener('scroll', onReposition, true)
+      window.addEventListener('resize', scheduleReposition)
+      window.addEventListener('scroll', scheduleReposition, true)
       return () => {
+        if (rafId) {
+          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+          else clearTimeout(rafId)
+        }
         document.removeEventListener('pointerdown', onPointerDown)
         document.removeEventListener('keydown', onKeyDown, true)
         window.removeEventListener('blur', onBlur)
-        window.removeEventListener('resize', onReposition)
-        window.removeEventListener('scroll', onReposition, true)
+        window.removeEventListener('resize', scheduleReposition)
+        window.removeEventListener('scroll', scheduleReposition, true)
       }
-    }, [open, updatePlacement])
+    }, [open, resolvePlacement, commitPlacement])
 
     const selectValue = (nextValue) => {
       setOpen(false)
@@ -123,14 +192,14 @@ export function createUiControls(React) {
       if (disabled) return
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
-        if (!open) { setOpen(true); return }
+        if (!open) { openMenu(); return }
         const pick = filtered[activeIndex]
         if (pick && !pick.disabled) selectValue(pick.value)
         return
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
-        if (!open) { setOpen(true); return }
+        if (!open) { openMenu(); return }
         if (!filtered.length) return
         const step = event.key === 'ArrowDown' ? 1 : -1
         let next = activeIndex
@@ -157,6 +226,7 @@ export function createUiControls(React) {
       }
     },
       h('button', {
+        ref: triggerRef,
         type: 'button',
         role: 'combobox',
         'aria-expanded': open,
@@ -164,7 +234,7 @@ export function createUiControls(React) {
         'aria-label': ariaLabel || title || placeholder,
         title: title || (current ? current.label : placeholder),
         disabled,
-        onClick: () => { if (!disabled) setOpen((prev) => !prev) },
+        onClick: () => { if (!disabled) { if (open) setOpen(false); else openMenu() } },
         onKeyDown: onTriggerKeyDown,
         className: 'tether-hover',
         style: {
@@ -192,10 +262,11 @@ export function createUiControls(React) {
           current ? current.label : placeholder),
         chevronSvg(open)
       ),
-      open ? (() => {
-        const portalFn = typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
-          && typeof document !== 'undefined' && document.body
-          ? globalThis.__tetherCreatePortal
+      open && placement ? (() => {
+        const portalFn = typeof document !== 'undefined' && document.body
+          ? ((typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function' && globalThis.__tetherCreatePortal)
+            || (typeof globalThis !== 'undefined' && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === 'function' && globalThis.ReactDOM.createPortal)
+            || null)
           : null
         const backdropEl = h('div', {
           onPointerDown: (event) => { event.preventDefault(); event.stopPropagation(); setOpen(false) },
@@ -206,23 +277,13 @@ export function createUiControls(React) {
           role: 'listbox',
           className: 'tether-glass tether-scroll',
           style: {
-            position: placement ? 'fixed' : 'absolute',
-            ...(placement
-              ? {
-                left: placement.left,
-                minWidth: placement.width,
-                maxWidth: 360,
-                maxHeight: placement.maxHeight,
-                ...(placement.top !== undefined ? { top: placement.top } : {}),
-                ...(placement.bottom !== undefined ? { bottom: placement.bottom } : {})
-              }
-              : {
-                top: 'calc(100% + 4px)',
-                left: 0,
-                minWidth: 'max(100%, ' + menuMinWidth + 'px)',
-                maxWidth: 360,
-                maxHeight: 240
-              }),
+            position: 'fixed',
+            left: placement.left,
+            minWidth: placement.width,
+            maxWidth: 360,
+            maxHeight: placement.maxHeight,
+            ...(placement.top !== undefined ? { top: placement.top } : {}),
+            ...(placement.bottom !== undefined ? { bottom: placement.bottom } : {}),
             overflowY: 'auto',
             zIndex: 9999,
             padding: 4,

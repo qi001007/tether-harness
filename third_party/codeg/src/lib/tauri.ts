@@ -1062,10 +1062,6 @@ export type SettingsSection =
   | "general"
   | "appearance"
   | "agents"
-  | "mcp"
-  | "skills"
-  | "shortcuts"
-  | "system"
 
 interface OpenSettingsWindowOptions {
   agentType?: AgentType | null

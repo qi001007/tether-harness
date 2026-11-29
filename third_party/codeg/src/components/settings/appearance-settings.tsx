@@ -42,11 +42,7 @@ import {
   type ThemeColor,
   type ZoomLevel,
 } from "@/lib/theme-presets"
-import { PetManagerSection } from "./pet-manager-section"
 import { FontSettingsSection } from "./font-settings-section"
-import { WorkspaceBackgroundSection } from "./workspace-background-section"
-import { CustomStyleSection } from "./custom-style-section"
-import { ChatHtmlSettingsSection } from "./chat-html-settings"
 
 /**
  * 屏幕可用宽度（CSS px），用作聊天宽度滑块上限的依据——主窗口铺满屏幕时聊天列
@@ -195,9 +191,6 @@ export function AppearanceSettings() {
           </p>
         </section>
 
-        {/* ===== Custom style (token overrides + free-form CSS) ===== */}
-        <CustomStyleSection />
-
         {/* ===== Zoom Level ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
           <div className="flex items-center gap-2">
@@ -241,9 +234,6 @@ export function AppearanceSettings() {
         {/* ===== Fonts ===== */}
         <FontSettingsSection />
 
-        {/* ===== Workspace background ===== */}
-        <WorkspaceBackgroundSection />
-
         {/* ===== Chat animations ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
           <div className="flex items-center gap-2">
@@ -267,8 +257,6 @@ export function AppearanceSettings() {
             </span>
           </label>
         </section>
-
-        <ChatHtmlSettingsSection />
 
         {/* ===== Chat content width ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
@@ -323,9 +311,6 @@ export function AppearanceSettings() {
             </div>
           </div>
         </section>
-
-        {/* ===== Desktop Pet ===== */}
-        <PetManagerSection />
       </div>
     </ScrollArea>
   )
