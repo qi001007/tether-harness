@@ -175,7 +175,7 @@ test('legacy Codeg bridge accepts only targetId and keeps the token URL in main-
 
 test('remote DSH surface uses a targetId-only native ticket exchange and blocks renderer hub route', () => {
   const nativeWorkbenchSource = read('../apps/tether-app/native-workbench.js')
-  assert.match(main, /tether:workbench-open-dsh-surface'[^\n]*nativeWorkbench\.openDshSurface\(targetId\)/)
+  assert.match(main, /handleTrusted\('tether:workbench-open-dsh-surface',\s*async\s*\(_event,\s*targetId\)\s*=>\s*\{\s*try\s*\{\s*return\s+await\s+nativeWorkbench\.openDshSurface\(targetId\)\s*\}\s*catch\b/)
   assert.match(preload, /workbenchOpenDshSurface:\s*\(targetId\)\s*=>\s*ipcRenderer\.invoke\('tether:workbench-open-dsh-surface', targetId\)/)
   assert.match(electronHost, /openDshSurface:\s*\(targetId\)\s*=>\s*window\.tetherApp\.workbenchOpenDshSurface\(targetId\)/)
   assert.match(nativeWorkbenchSource, /contents\.loadURL\(ticketUrl\.toString\(\)\)/)
