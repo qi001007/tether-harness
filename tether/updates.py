@@ -205,6 +205,8 @@ ERROR_MESSAGES = {
     "insecure_redirect": "更新服务器尝试了不安全的跳转。",
     "manifest_missing": "当前更新源尚未提供统一更新清单。",
     "download_failed": "更新文件下载失败。",
+    "download_waiting_recovery": "更新下载等待恢复。",
+    "artifact_not_found": "更新源尚未提供该更新文件。",
     "download_too_large": "更新文件超过大小限制。",
     "hash_mismatch": "更新文件校验失败。",
     "invalid_manifest": "更新清单格式无效。",
@@ -1028,8 +1030,9 @@ class UpdateManager:
                         if progress is not None:
                             progress(total, size)
                 return total, digest.hexdigest()
-        except urllib.error.HTTPError:
-            raise UpdateError("download_failed") from None
+        except urllib.error.HTTPError as exc:
+            code = "artifact_not_found" if exc.code == 404 else "download_failed"
+            raise UpdateError(code) from None
         except UpdateError:
             raise
         except (OSError, urllib.error.URLError, TimeoutError, http.client.HTTPException):

@@ -143,7 +143,7 @@ def collect_artifact_sources(
 
     policy = (manifest or {}).get("artifact_sources")
     if not isinstance(policy, list):
-        policy = ["explicit_mirror", "origin", "hub_mirror"] if explicit_mirror else ["origin", "hub_mirror"]
+        policy = ["explicit_mirror", "origin", "hub_mirror"] if explicit_mirror else ["hub_mirror", "origin"]
     ordered = [kind for kind in policy if kind in candidates]
     ordered += [kind for kind in candidates if kind not in ordered]
 

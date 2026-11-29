@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import random
 import shutil
 import threading
 import time
@@ -13,8 +14,9 @@ from typing import Any, Callable
 DEFAULT_HEADROOM_BYTES = 256 * 1024 * 1024
 DOWNLOAD_BLOCK_BYTES = 256 * 1024
 DOWNLOAD_READ_TIMEOUT = 20.0
-DOWNLOAD_ATTEMPTS = 4
-DOWNLOAD_BACKOFF_SECONDS = (0.5, 2.0, 5.0)
+DOWNLOAD_BACKOFF_SECONDS = (5, 15, 45, 120, 300)
+DOWNLOAD_ATTEMPTS = len(DOWNLOAD_BACKOFF_SECONDS) + 1
+DOWNLOAD_RETRY_BUDGET_SECONDS = 600
 
 
 def require_disk_space(
@@ -95,11 +97,13 @@ class ArtifactDownloader:
                 part.unlink()
 
             attempts: list[dict[str, Any]] = []
-            errors: list[Exception] = []
+            last_error: Exception | None = None
+            missing_origin = False
+            retry_deadline = None
             for attempt in range(DOWNLOAD_ATTEMPTS):
-                if self._cancel.is_set():
-                    raise self._error_cls("cancelled")
                 for kind, url in sources:
+                    if kind == "origin" and missing_origin:
+                        continue
                     if self._cancel.is_set():
                         raise self._error_cls("cancelled")
                     try:
@@ -120,7 +124,12 @@ class ArtifactDownloader:
                             "error": code,
                             "bytes": part.stat().st_size if part.is_file() else 0,
                         })
-                        errors.append(exc)
+                        if kind == "origin" and code == "artifact_not_found":
+                            missing_origin = True
+                            if last_error is None:
+                                last_error = exc
+                        else:
+                            last_error = exc
                         continue
                     artifact = self.download_dir / key
                     os.replace(part, artifact)
@@ -129,8 +138,22 @@ class ArtifactDownloader:
                     ).encode("utf-8")
                     self._write_atomic(artifact.with_name(key + ".verified"), stamp)
                     return {"path": artifact, "served_by": kind, "attempts": attempts}
-                if attempt + 1 < DOWNLOAD_ATTEMPTS:
-                    time.sleep(DOWNLOAD_BACKOFF_SECONDS[min(attempt, len(DOWNLOAD_BACKOFF_SECONDS) - 1)])
-            if errors:
-                raise errors[-1]
+                if attempt == len(DOWNLOAD_BACKOFF_SECONDS) or not any(
+                    kind != "origin" or not missing_origin for kind, _url in sources
+                ):
+                    break
+                # Give the first transfer time to run at the link's speed. The
+                # budget limits further retries, never an active stream.
+                now = time.monotonic()
+                if retry_deadline is None:
+                    retry_deadline = now + DOWNLOAD_RETRY_BUDGET_SECONDS
+                delay = DOWNLOAD_BACKOFF_SECONDS[attempt] * random.uniform(0.8, 1.2)
+                if now + delay >= retry_deadline:
+                    break
+                if self._cancel.wait(delay):
+                    raise self._error_cls("cancelled")
+            if last_error is not None:
+                if getattr(last_error, "code", str(last_error)) == "download_failed":
+                    raise self._error_cls("download_waiting_recovery") from None
+                raise last_error
             raise self._error_cls("download_failed")

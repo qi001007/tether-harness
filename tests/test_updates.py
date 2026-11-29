@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -513,12 +514,13 @@ def test_app_update_preserves_user_data_and_versions_other_components(artifact_s
     assert manager.status()["restart_required"] is True
 
 
-def test_bad_archive_hash_is_rejected_before_staging(artifact_server: ArtifactServer, tmp_path: Path) -> None:
+def test_bad_archive_hash_is_rejected_before_staging(artifact_server: ArtifactServer, tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "install"
     seed_version(root)
     url = install_manifest(artifact_server, "app", make_zip("app"), bad_hash=True)
     manager = UpdateManager(root, "app", dsh_home=tmp_path / "empty-dsh", manifest_url=url,
                             state_dir=tmp_path / "state")
+    monkeypatch.setattr(manager._cancel, "wait", lambda _delay: False)
 
     result = manager.prepare()
 
@@ -1942,12 +1944,7 @@ def test_manifest_disk_cache_is_used_when_the_network_fails(artifact_server: Art
 
 def test_artifact_source_order_comes_from_the_hub_policy(
         artifact_server: ArtifactServer, tmp_path: Path, monkeypatch) -> None:
-    """The default is origin-first so a fleet does not burn the small Hub's uplink.
-
-    A policy pushed in the manifest can still put the mirror first, which is what
-    a device behind a filtered network needs. Reordering is allowed; dropping a
-    layer is not, so a mirror-only device keeps updating.
-    """
+    """Hub manifests prefer their mirror by default and honor explicit source policy."""
     archive = make_zip("app", version="0.2.1")
     sha = hashlib.sha256(archive).hexdigest()
     manifest_url = artifact_server.base + "/releases/manifest"
@@ -1991,12 +1988,12 @@ def test_artifact_source_order_comes_from_the_hub_policy(
 
     prepared, requests = prepare_with_sources("origin", {"/official.zip"})
     assert prepared["ok"] is True, prepared
-    assert artifacts_of(requests) == [official_url]
+    assert artifacts_of(requests) == [hub_url, official_url]
     assert prepared["served_by"] == "origin"
 
     prepared, requests = prepare_with_sources("hub_only", {f"/releases/artifacts/{sha}"})
     assert prepared["ok"] is True, prepared
-    assert artifacts_of(requests) == [official_url, hub_url]
+    assert artifacts_of(requests) == [hub_url]
     assert prepared["served_by"] == "hub_mirror"
 
     prepared, requests = prepare_with_sources("env", {f"/releases/artifacts/{sha}"}, "/mirror")
@@ -2007,6 +2004,12 @@ def test_artifact_source_order_comes_from_the_hub_policy(
                                               "/mirror", policy=["hub_mirror", "origin"])
     assert prepared["ok"] is True, prepared
     assert artifacts_of(requests) == [hub_url]
+    assert prepared["served_by"] == "hub_mirror"
+
+    prepared, requests = prepare_with_sources("origin_policy", {f"/releases/artifacts/{sha}"},
+                                              policy=["origin", "hub_mirror"])
+    assert prepared["ok"] is True, prepared
+    assert artifacts_of(requests) == [official_url, hub_url]
     assert prepared["served_by"] == "hub_mirror"
 
 
@@ -2273,6 +2276,51 @@ def test_download_resumes_after_a_cut_connection(flaky_server, tmp_path: Path) -
     assert any(header.startswith("bytes=") for header in flaky_server.range_headers)
 
 
+@pytest.mark.parametrize(("budget", "expected_waits"), [(600, [4, 18, 36, 144, 240]), (20, [4])])
+def test_download_backoff_preserves_partial_and_skips_404_origin(
+        flaky_server, tmp_path: Path, monkeypatch, budget, expected_waits) -> None:
+    from tether.updater_core import downloader
+
+    monkeypatch.delenv("TETHER_UPDATE_ARTIFACT_MIRROR", raising=False)
+    root = tmp_path / "install"
+    seed_version(root)
+    archive = _large_app_archive()
+    url = _signed_manifest(flaky_server, "app", archive)
+    origin = flaky_server.base + "/app.zip"
+    mirror = flaky_server.base + "/mirror.zip"
+    flaky_server.files["/mirror.zip"] = flaky_server.files.pop("/app.zip")
+    _resign(flaky_server, lambda manifest: manifest["components"]["app"].update(mirror_urls=[mirror]))
+    manager = _strict_manager(root, url, tmp_path / "state")
+    stream = manager._stream_once
+    requests = []
+    waits = []
+
+    def cut_mirror(source, part, **kwargs):
+        requests.append(source)
+        if source == mirror:
+            flaky_server.cut_after = 4096
+        return stream(source, part, **kwargs)
+
+    def wait(delay):
+        waits.append(delay)
+        return False
+
+    monkeypatch.setattr(manager, "_stream_once", cut_mirror)
+    monkeypatch.setattr(manager._cancel, "wait", wait)
+    monkeypatch.setattr(downloader, "time", SimpleNamespace(monotonic=lambda: sum(waits)))
+    monkeypatch.setattr(downloader, "DOWNLOAD_RETRY_BUDGET_SECONDS", budget)
+    monkeypatch.setattr(downloader.random, "uniform", lambda low, high: high if len(waits) % 2 else low)
+
+    result = manager.prepare()
+
+    assert waits == pytest.approx(expected_waits)
+    assert requests == [origin, *([mirror] * (len(waits) + 1))]
+    assert result["error_code"] == "download_waiting_recovery"
+    assert "等待恢复" in result["error"]
+    part = manager._download_dir() / (hashlib.sha256(archive).hexdigest() + ".part")
+    assert part.read_bytes() == archive[:4096 * (len(waits) + 1)]
+
+
 def test_verified_artifact_is_reused_without_a_second_download(flaky_server, tmp_path: Path) -> None:
     root = tmp_path / "install"
     seed_version(root)
@@ -2303,13 +2351,14 @@ def test_disk_space_shortage_stops_download_before_first_byte(flaky_server, tmp_
     assert not list(manager._download_dir().glob("*.part"))
 
 
-def test_wrong_artifact_body_is_not_kept_for_resume(flaky_server, tmp_path: Path) -> None:
+def test_wrong_artifact_body_is_not_kept_for_resume(flaky_server, tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "install"
     seed_version(root)
     archive = _large_app_archive()
     url = _signed_manifest(flaky_server, "app", archive)
     flaky_server.files["/app.zip"] = bytes(len(archive))
     manager = _strict_manager(root, url, tmp_path / "state")
+    monkeypatch.setattr(manager._cancel, "wait", lambda _delay: False)
 
     assert manager.prepare()["error_code"] == "hash_mismatch"
     assert not list(manager._download_dir().glob("*.part"))
@@ -2481,8 +2530,7 @@ def test_prefetch_honours_the_hub_window_and_spreads_devices(flaky_server, tmp_p
     assert max(offsets) - min(offsets) <= 1800
 
 
-def test_default_source_plan_never_puts_the_hub_first(tmp_path: Path, monkeypatch) -> None:
-    """J17.1 default state: a fleet must not take its bytes from the small Hub server."""
+def test_default_source_plan_prefers_the_hub_mirror(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("TETHER_UPDATE_ARTIFACT_MIRROR", raising=False)
     manager = UpdateManager(tmp_path / "install", "node",
                             manifest_url="https://hub.test/releases/manifest",
@@ -2493,8 +2541,7 @@ def test_default_source_plan_never_puts_the_hub_first(tmp_path: Path, monkeypatc
 
     plan = manager._artifact_sources(item, {"components": {"node": item}})
 
-    assert [kind for kind, _url in plan][0] == "origin"
-    assert "hub_mirror" in [kind for kind, _url in plan]
+    assert [kind for kind, _url in plan] == ["hub_mirror", "origin"]
 
 def test_unreachable_hub_still_falls_through_to_the_origin(
         flaky_server, tmp_path: Path, monkeypatch) -> None:
