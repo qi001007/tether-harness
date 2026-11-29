@@ -262,7 +262,7 @@ FunctionEnd
 ; TetherPurgeLegacyEntries and its cleanup macro are declared after this block so
 ; that the uninstaller pass sees them too; the installer calls it from customInit.
 !macro customInit
-  Call TetherPurgeLegacyEntries
+  !insertmacro TetherPurgeLegacyEntriesImpl
   !insertmacro TetherCanonicalizeRegistration SHELL_CONTEXT 1 0
   Call PrepareUpgradeTemp
   InitPluginsDir
@@ -297,18 +297,18 @@ FunctionEnd
   Delete "${FOLDER}\Tether-App.cmd"
 !macroend
 
-Function TetherPurgeLegacyEntries
+!macro TetherPurgeLegacyEntriesImpl
   SetShellVarContext current
   !insertmacro DeleteTetherLegacyEntries "$DESKTOP"
-  !insertmacro DeleteTetherLegacyEntries "$PROGRAMS"
+  !insertmacro DeleteTetherLegacyEntries "$SMPROGRAMS"
   ; A per-machine install puts entries in the all-users shell folders; deleting a
   ; protected public entry from a standard-user uninstall simply fails silently.
   SetShellVarContext all
   !insertmacro DeleteTetherLegacyEntries "$DESKTOP"
-  !insertmacro DeleteTetherLegacyEntries "$PROGRAMS"
+  !insertmacro DeleteTetherLegacyEntries "$SMPROGRAMS"
   SetShellVarContext current
-FunctionEnd
+!macroend
 
 !macro customUnInstall
-  Call TetherPurgeLegacyEntries
+  !insertmacro TetherPurgeLegacyEntriesImpl
 !macroend
