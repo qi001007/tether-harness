@@ -179,6 +179,9 @@ jobs:
           DATA_ARGS=()
           CONSOLE_PAGE="$(python -c "from pathlib import Path; print(Path('tether/node/console.html').resolve().as_posix())")"
           if [ "$RUNNER_OS" = "Windows" ]; then
+            # PyInstaller resolves Conda's SQLite and OpenSSL DLLs through PATH.
+            CONDA_DLLS="$(cygpath -u "$(python -c 'import sys; from pathlib import Path; print(Path(sys.base_prefix) / "Library" / "bin")')")"
+            if [ -d "$CONDA_DLLS" ]; then export PATH="$CONDA_DLLS:$PATH"; fi
             COLLECT_ARGS+=(--collect-all winpty --noconsole)
             DATA_ARGS+=(--add-data "$CONSOLE_PAGE;tether/node")
           else

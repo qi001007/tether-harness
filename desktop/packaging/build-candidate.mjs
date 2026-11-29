@@ -186,6 +186,16 @@ if (process.env.TETHER_CANDIDATE_RUNTIME_ROOT) {
 }
 const runtimeExe = path.join(runtimeRoot, process.platform === 'win32' ? 'tether-python.exe' : 'tether-python')
 if (!existsSync(runtimeExe)) throw new Error(`Missing packaged Python runtime: ${runtimeExe}`)
+if (platform === 'windows') {
+  const activity = spawnSync(runtimeExe, [
+    '-m', 'tether.updates_cli', 'activity', '--component', 'app',
+    '--root', runtimeRoot, '--dsh-home', runtimeRoot
+  ], { cwd: repoRoot, encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+  if (activity.error) throw activity.error
+  if (activity.status !== 0 || !activity.stdout.trim() || JSON.parse(activity.stdout).busy !== false) {
+    throw new Error(`Frozen APP update activity check failed (${activity.status}): ${activity.stderr.trim()}`)
+  }
+}
 const nodeRuntime = path.join(runtimeRoot, 'components/nodejs', process.platform === 'win32' ? 'node.exe' : 'bin/node')
 if (!existsSync(nodeRuntime)) throw new Error(`Missing pinned Node.js 24.22.2 runtime: ${nodeRuntime}`)
 const meshcentralEntry = path.join(runtimeRoot, 'components/meshcentral/meshcentral.js')

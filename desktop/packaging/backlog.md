@@ -63,3 +63,4 @@
 - 2026-11-22 Windows 安装包携带原节点接管工具，配合正式更新启动流程直接改用同一 App 内的节点程序。
 
 - 2026-11-25 唯一入口收口：入口创建只归安装器。`electron-builder.yml` 显式 `nsis.shortcutName: Tether`（productName 改名不得静默换桌面图标名）；`nsis/migration.nsh` 的 `TetherPurgeLegacyEntries` 由 `customInit` 与 `customUnInstall` 同时调用，删 `Tether APP.lnk`/`Tether APP.cmd`/`Tether-App.cmd`（current 与 all 两个 shell 上下文都扫，公共目录无权限时静默失败）。清理对 legacy 名是无条件的，与 APP 运行时的"指向另一份仍在的安装就保留"不同——安装动作本身是用户显式发起的。`desktop/install-app.ps1` 不再用 `electron.exe` 兜底图标，缺品牌图标直接 throw。
+- 2026-11-29：Windows 候选打包前运行冻结 APP 更新器的 `activity`，验证子进程能输出活动检查 JSON，缺少运行时 DLL 的候选会在打包前失败。
