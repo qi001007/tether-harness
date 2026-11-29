@@ -693,10 +693,12 @@ def _is_loopback(host: str | None) -> bool:
     return normalized == "localhost" or normalized == "::1" or normalized.startswith("127.")
 
 
-def _range_start(value: str | None) -> int | None:
-    """Read the first byte index out of a ``Content-Range: bytes 100-200/201`` header."""
-    match = re.fullmatch(r"bytes\s+(\d+)-\d+/\d+", str(value or "").strip())
-    return int(match.group(1)) if match else None
+def _content_range(value: str | None) -> tuple[int, int, int] | None:
+    match = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+)", (value or "").strip())
+    if match:
+        start, end, total = map(int, match.groups())
+        return start, end, total
+    return None
 
 
 def hub_manifest_url(controller_url: str | None) -> str:
@@ -1008,27 +1010,39 @@ class UpdateManager:
                 if not self._url_allowed(response.geturl()):
                     raise UpdateError("insecure_redirect")
                 status = getattr(response, "status", 200) or 200
-                resumed = offset > 0 and status == 206
-                if offset and not resumed:
+                partial = status == 206
+                if partial:
+                    content_range = _content_range(response.headers.get("Content-Range"))
+                    if offset >= size or content_range != (offset, size - 1, size):
+                        raise UpdateError("download_resume_mismatch")
+                elif offset:
                     offset = 0
                     digest = hashlib.sha256()
-                elif resumed and _range_start(response.headers.get("Content-Range")) != offset:
-                    raise UpdateError("download_resume_mismatch")
                 total = offset
-                with part.open("ab" if resumed else "wb") as handle:
-                    while True:
-                        if self._cancel.is_set():
-                            raise UpdateError("cancelled")
-                        chunk = response.read(DOWNLOAD_BLOCK_BYTES)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-                        if total > limit:
-                            raise UpdateError("download_too_large")
-                        handle.write(chunk)
-                        digest.update(chunk)
-                        if progress is not None:
-                            progress(total, size)
+                with part.open("ab" if offset else "wb") as handle:
+                    complete = False
+                    try:
+                        while True:
+                            if self._cancel.is_set():
+                                raise UpdateError("cancelled")
+                            chunk = response.read(DOWNLOAD_BLOCK_BYTES)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if partial and total > size:
+                                raise UpdateError("download_resume_mismatch")
+                            if total > limit:
+                                raise UpdateError("download_too_large")
+                            handle.write(chunk)
+                            digest.update(chunk)
+                            if progress is not None:
+                                progress(total, size)
+                        if partial and total != size:
+                            raise UpdateError("download_failed")
+                        complete = True
+                    finally:
+                        if partial and not complete:
+                            handle.truncate(offset)
                 return total, digest.hexdigest()
         except urllib.error.HTTPError as exc:
             code = "artifact_not_found" if exc.code == 404 else "download_failed"

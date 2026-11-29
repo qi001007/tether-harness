@@ -2203,6 +2203,8 @@ class FlakyArtifactServer:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
         self.cut_after: int | None = None
+        self.content_range: str | None = None
+        self.range_body_delta = 0
         self.range_headers: list[str] = []
         self.hang_paths: set[str] = set()
         self.hang_seconds = 6.0
@@ -2225,7 +2227,11 @@ class FlakyArtifactServer:
                     owner.cut_after = None
                 if start:
                     self.send_response(206)
-                    self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+                    self.send_header("Content-Range", owner.content_range or f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+                    if owner.range_body_delta < 0:
+                        body = body[:owner.range_body_delta]
+                    elif owner.range_body_delta > 0:
+                        body += b"x" * owner.range_body_delta
                 else:
                     self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
@@ -2276,6 +2282,39 @@ def test_download_resumes_after_a_cut_connection(flaky_server, tmp_path: Path) -
     assert any(header.startswith("bytes=") for header in flaky_server.range_headers)
 
 
+@pytest.mark.parametrize(("end_delta", "size_delta", "body_delta", "error_code"), [
+    (-1, 0, 0, "download_resume_mismatch"),
+    (0, 1, 0, "download_resume_mismatch"),
+    (0, 0, -1, "download_waiting_recovery"),
+    (0, 0, 1, "download_resume_mismatch"),
+], ids=["wrong-end", "wrong-total", "short-body", "long-body"])
+def test_invalid_206_cannot_replace_partial_download(
+        flaky_server, tmp_path: Path, monkeypatch, end_delta, size_delta, body_delta, error_code) -> None:
+    from tether.updater_core import downloader
+
+    monkeypatch.setattr(downloader, "DOWNLOAD_RETRY_BUDGET_SECONDS", 0)
+    root = tmp_path / "install"
+    seed_version(root)
+    archive = make_zip("app", version="0.2.1")
+    manager = _strict_manager(root, _signed_manifest(flaky_server, "app", archive), tmp_path / "state")
+    offset = len(archive) // 2
+    sha = hashlib.sha256(archive).hexdigest()
+    cache = manager._download_dir()
+    cache.mkdir(parents=True)
+    part = cache / (sha + ".part")
+    part.write_bytes(archive[:offset])
+    flaky_server.content_range = f"bytes {offset}-{len(archive) - 1 + end_delta}/{len(archive) + size_delta}"
+    flaky_server.range_body_delta = body_delta
+
+    result = manager.prepare()
+
+    assert flaky_server.range_headers.count(f"bytes={offset}-") == 1
+    assert result["error_code"] == error_code
+    assert part.read_bytes() == archive[:offset]
+    assert not (cache / sha).exists()
+    assert not (cache / (sha + ".verified")).exists()
+
+
 @pytest.mark.parametrize(("budget", "expected_waits"), [(600, [4, 18, 36, 144, 240]), (20, [4])])
 def test_download_backoff_preserves_partial_and_skips_404_origin(
         flaky_server, tmp_path: Path, monkeypatch, budget, expected_waits) -> None:
@@ -2318,7 +2357,7 @@ def test_download_backoff_preserves_partial_and_skips_404_origin(
     assert result["error_code"] == "download_waiting_recovery"
     assert "等待恢复" in result["error"]
     part = manager._download_dir() / (hashlib.sha256(archive).hexdigest() + ".part")
-    assert part.read_bytes() == archive[:4096 * (len(waits) + 1)]
+    assert part.read_bytes() == archive[:4096]
 
 
 def test_verified_artifact_is_reused_without_a_second_download(flaky_server, tmp_path: Path) -> None:
