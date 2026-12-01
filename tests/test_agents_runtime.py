@@ -159,7 +159,7 @@ def test_refresh_codeg_proxy_drops_unreachable_loopback_when_system_proxy_disabl
     from tether.node import agents_runtime
 
     monkeypatch.setattr(agents_runtime, "os", types.SimpleNamespace(name="nt"))
-    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {})
+    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {}, raising=False)
 
     def unreachable(*_args, **_kwargs):
         raise OSError("connection refused")
@@ -186,7 +186,7 @@ def test_refresh_codeg_proxy_keeps_reachable_and_renews_replaced_loopback(monkey
         agents_runtime, "socket",
         types.SimpleNamespace(create_connection=lambda *_args, **_kwargs: contextlib.nullcontext()),
     )
-    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {})
+    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {}, raising=False)
 
     reachable = {"TETHER_USE_SYSTEM_PROXY": "1", "HTTPS_PROXY": "http://127.0.0.1:7890"}
     agents_runtime._refresh_codeg_https_proxy(reachable)
@@ -196,7 +196,7 @@ def test_refresh_codeg_proxy_keeps_reachable_and_renews_replaced_loopback(monkey
         raise OSError("connection refused")
 
     monkeypatch.setattr(agents_runtime, "socket", types.SimpleNamespace(create_connection=unreachable))
-    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {"https": "http://127.0.0.1:8888"})
+    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {"https": "http://127.0.0.1:8888"}, raising=False)
 
     stale = {"TETHER_USE_SYSTEM_PROXY": "1", "HTTPS_PROXY": "http://127.0.0.1:7890"}
     agents_runtime._refresh_codeg_https_proxy(stale)

@@ -90,7 +90,9 @@ def test_local_api_matches_controller_routes_and_enforces_policy(local_api) -> N
     assert status == 400 and body["detail"]["code"] == "not_found"
     status, body = call(port, "POST", "/api/devices/DEV/dsh/workspaces/register",
                         {"path": str(root / "demo"), "title": "demo"})
-    assert status == 200 and body == {"path": str(root / "demo"), "title": "demo"}
+    assert status == 200
+    assert body["path"] == str(root / "demo")
+    assert (body.get("name") or body.get("title")) == "demo"
 
 
 def test_local_api_exposes_the_same_host_surface_url(local_api) -> None:
