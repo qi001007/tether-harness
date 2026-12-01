@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
+import http from 'node:http'
 import test from 'node:test'
 import { createRequire } from 'node:module'
 
@@ -337,12 +338,19 @@ test('DSH browser passes only the matching challenge state, once', async () => {
   let opened
   const browser = new Promise((done) => { opened = done })
   const result = workbench.startDshAccountLogin('local-1', grantId, null, () => opened(true))
-  assert.equal(await Promise.race([browser, result]), true)
   try {
+    assert.equal(await Promise.race([browser, result]), true)
     const callback = origin + '/oauth/callback?code=fixture&state='
-    assert.equal((await fetch(callback + 'wrong')).status, 400)
+    const callbackStatus = (state) => new Promise((resolve, reject) => {
+      const request = http.get(callback + state, { agent: false }, (response) => {
+        response.resume()
+        request.once('close', () => resolve(response.statusCode))
+      })
+      request.once('error', reject)
+    })
+    assert.equal(await callbackStatus('wrong'), 400)
     assert.deepEqual(actions, ['start', 'challenge'])
-    assert.equal((await fetch(callback + 'fixture-state')).status, 200)
+    assert.equal(await callbackStatus('fixture-state'), 200)
     assert.deepEqual(await result, { ok: true })
     assert.deepEqual(actions, ['start', 'challenge', 'callback'])
   } finally {

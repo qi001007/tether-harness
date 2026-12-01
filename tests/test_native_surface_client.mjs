@@ -43,7 +43,14 @@ test('native surface accepts only ticketed loopback, public ticket and same-host
   else globalThis.window = savedWindow
 
   let plugin
-  const React = { createElement() { return {} }, useState() {}, useEffect() {}, useRef() {}, useCallback() {} }
+  const React = {
+    Component: class {},
+    createElement() { return {} },
+    createContext: (defaultValue) => ({ _currentValue: defaultValue }),
+    forwardRef: (render) => render,
+    useState() {}, useEffect() {}, useLayoutEffect() {}, useMemo() {}, useRef() {}, useCallback() {},
+    Fragment: Symbol('Fragment')
+  }
   const Native = { chatZh: {}, workspaceZh: {}, toolZh: {}, markdownLabels: () => ({}), ComposerAttachments() {} }
   const window = {
     location: { href: 'http://127.0.0.1/?tether_native=1' },
@@ -55,7 +62,7 @@ test('native surface accepts only ticketed loopback, public ticket and same-host
   const executableClientSource = clientSource.slice(0, monacoStart)
     + 'var TetherMonacoRuntime = { monaco: {} };\n'
     + clientSource.slice(monacoEnd)
-  vm.runInNewContext(executableClientSource, { window, URL, setTimeout, clearTimeout, console })
+  vm.runInNewContext(executableClientSource, { window, URL, setTimeout, clearTimeout, queueMicrotask, console })
   const selections = []
   const registrations = []
   const commands = []
@@ -136,11 +143,17 @@ test('native surface state is device-bound and its iframe remains mounted while 
 
   const mainStart = clientSource.indexOf("h('main', { className: 'tether-workbench', style: { flex: '1 1 auto', display: 'flex'")
   const nativeChild = clientSource.indexOf('h(SurfaceDeck, { devices:', mainStart)
-  const viewBranch = clientSource.indexOf("view === 'files' ? renderExplorer() : view === 'network' ? renderNetwork()", mainStart)
-  const transferBranch = clientSource.indexOf("view === 'transfer'", viewBranch)
-  assert.ok(mainStart >= 0 && nativeChild > mainStart && viewBranch > nativeChild,
-    'NativeSurface stays mounted above the file/network/transfer branch')
-  assert.ok(transferBranch > viewBranch, 'the transfer page is a sibling view below NativeSurface')
+  const filesStage = clientSource.indexOf("(filesMounted || view === 'files') ? h('div'", mainStart)
+  const networkStage = clientSource.indexOf("(networkMounted || view === 'network') ? h('div'", mainStart)
+  const transferStage = clientSource.indexOf("(transferMounted || view === 'transfer') ? h('div'", mainStart)
+  assert.ok(mainStart >= 0 && nativeChild > mainStart && filesStage > nativeChild
+    && networkStage > filesStage && transferStage > networkStage,
+    'the surface deck and all three staged views are siblings in the workbench')
+  assert.match(clientSource.slice(nativeChild, filesStage),
+    /^h\(SurfaceDeck, \{[^\n]*deviceId, localDeviceId: appLocalDevice, visible: view === 'chat', authReady: workbenchAuthReady[^\n]*\}\),\s*$/)
+  assert.match(clientSource.slice(filesStage, networkStage), /stagedViewStyle\('files'\)[^}]*\}, renderExplorer\(\)\)/)
+  assert.match(clientSource.slice(networkStage, transferStage), /stagedViewStyle\('network'\)[^}]*\}, renderNetwork\(\)\)/)
+  assert.match(clientSource.slice(transferStage), /stagedViewStyle\('transfer'\)[^}]*\},\s*h\(createTransferPage,/)
   assert.equal(clientSource.includes('nativeSurfaceEnabled'), false, 'legacy Tether chat toggle is removed')
 })
 

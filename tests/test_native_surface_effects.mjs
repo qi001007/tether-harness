@@ -417,7 +417,17 @@ test('NativeSurface cancels obsolete device requests, pauses hidden polling, and
   let pollSignal
   let holdNextFetch = false
   let surfaceBase = 'https://controller.example'
-  globalThis.fetch = async (_url, options = {}) => {
+  const statusProbes = []
+  const descriptors = []
+  globalThis.fetch = async (url, options = {}) => {
+    const { origin, pathname } = new URL(url, window.location.origin)
+    if (pathname.endsWith('/fs/dsh_status')) {
+      statusProbes.push({ pathname, method: options.method })
+      return { ok: true, status: 200, json: async () => ({ installed: true, running: true, surface: true }) }
+    }
+    assert.match(pathname, /^\/api\/devices\/device-[abc]\/dsh\/surface$/)
+    assert.equal(options.method ?? 'GET', 'GET')
+    descriptors.push({ origin, pathname })
     calls += 1
     if (calls === 1) {
       firstSignal = options.signal
@@ -441,7 +451,10 @@ test('NativeSurface cancels obsolete device requests, pauses hidden polling, and
     renderer.update({ deviceId: 'device-b', online: true, visible: true, localDeviceId: '' })
     assert.equal(firstSignal.aborted, true, 'device changes abort the obsolete descriptor request')
     await tick()
-    assert.ok(calls >= 2, 'the newly selected device requests its own descriptor')
+    assert.deepEqual(descriptors.map(({ pathname }) => pathname), [
+      '/api/devices/device-a/dsh/surface',
+      '/api/devices/device-b/dsh/surface'
+    ])
 
     renderer.render()
     const iframe = walk(renderer.output(), (node) => node.type === 'iframe')
@@ -454,11 +467,15 @@ test('NativeSurface cancels obsolete device requests, pauses hidden polling, and
 
     const loadedUrl = iframe.props.src
     const loadedCalls = calls
+    const loadedProbes = statusProbes.length
     renderer.update({ deviceId: 'device-b', online: true, visible: false, localDeviceId: '' })
     assert.equal(walk(renderer.output(), (node) => node.type === 'iframe').props.src, loadedUrl, 'hiding for another panel retains the loaded document')
     renderer.update({ deviceId: 'device-b', online: true, visible: true, localDeviceId: '' })
     assert.equal(walk(renderer.output(), (node) => node.type === 'iframe').props.src, loadedUrl, 'returning to the workspace keeps the same iframe URL')
-    assert.equal(calls, loadedCalls, 'visibility changes do not fetch another descriptor for a valid same-source frame')
+    assert.equal(calls, loadedCalls, 'visibility changes retain the current descriptor')
+    assert.deepEqual(statusProbes.slice(loadedProbes), [
+      { pathname: '/api/devices/device-b/fs/dsh_status', method: 'POST' }
+    ], 'returning to the workspace refreshes DSH status for the active device')
 
     surfaceBase = 'https://controller-next.example'
     renderer.update({ deviceId: 'device-b', online: true, visible: true, localDeviceId: '' })
@@ -468,6 +485,9 @@ test('NativeSurface cancels obsolete device requests, pauses hidden polling, and
     renderer.render()
     const refreshedFrame = walk(renderer.output(), (node) => node.type === 'iframe')
     assert.ok(refreshedFrame, 'a source change obtains a new descriptor and mounts the new document')
+    assert.deepEqual(descriptors.at(-1), {
+      origin: surfaceBase, pathname: '/api/devices/device-b/dsh/surface'
+    })
     const watchdogCount = [...timers.values()].filter((value) => value.delay === 90000).length
     iframe.props.onLoad()
     assert.equal([...timers.values()].filter((value) => value.delay === 90000).length, watchdogCount,
@@ -520,6 +540,7 @@ test('NativeSurface cancels obsolete device requests, pauses hidden polling, and
     assert.equal(timers.size, 0, 'visibility return timers are cleaned up on unmount')
     assert.equal(timers.size, 0, 'unmount clears load and polling timers')
   } finally {
+    renderer.dispose()
     for (const key of Object.keys(previous)) {
       if (key === 'abortTimeout') AbortSignal.timeout = previous[key]
       else if (previous[key] === undefined) delete globalThis[key]
@@ -591,6 +612,7 @@ test('Electron OAuth NativeSurface fetches remote descriptors through hubRequest
   const host = { kind: 'app', apiBase: () => 'https://controller.example', surfaceBase: () => 'https://controller.example',
     hubRequest: async (request) => {
       requests.push(request)
+      if (request.path.endsWith('/fs/dsh_status')) return { status: 200, body: { installed: true, running: true } }
       return { status: 404, body: { detail: { code: 'descriptor_missing' } } }
     } }
   const renderer = createHookRenderer({ deviceId: 'device-a', online: true, visible: true, localDeviceId: '' })
@@ -599,8 +621,11 @@ test('Electron OAuth NativeSurface fetches remote descriptors through hubRequest
   try {
     renderer.render()
     await tick(); await tick(); await tick()
-    assert.deepEqual(requests[0], { method: 'GET', path: '/api/devices/device-a/dsh/surface' })
-    assert.equal(fetchPaths.some((path) => path.endsWith('/dsh/surface')), false)
+    assert.deepEqual(requests, [
+      { method: 'POST', path: '/api/devices/device-a/fs/dsh_status', body: {} },
+      { method: 'GET', path: '/api/devices/device-a/dsh/surface' }
+    ])
+    assert.deepEqual(fetchPaths, [], 'both authenticated requests stay off renderer fetch')
     assert.ok([...timers.values()].some((timer) => timer.delay === 4000),
       'the existing descriptor_missing state uses the preserved 404 status and body')
   } finally {
@@ -612,7 +637,7 @@ test('Electron OAuth NativeSurface fetches remote descriptors through hubRequest
   }
 })
 
-test('NativeSurface offers running Linux DSH Web after native descriptor failure without changing Windows actions', async () => {
+test('NativeSurface offers unified Linux DSH start and opens the workbench after the catalog arrives', async () => {
   const previous = { fetch: globalThis.fetch, window: globalThis.window, document: globalThis.document }
   globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
   globalThis.window = { location: { origin: 'https://controller.example', protocol: 'https:' },
@@ -668,8 +693,11 @@ test('NativeSurface offers running Linux DSH Web after native descriptor failure
     linux.render()
     await flush()
     linux.render()
-    assert.equal(findButton(linux.output(), '启动 DSH'), null, 'the unified DSH start waits for the delayed service catalog')
-    assert.equal(requests.filter((path) => /dsh_(?:restart|install|install_plugin|web_start)$/.test(path)).length, 0)
+    assert.ok(pendingCatalogs.length > 0, 'the service catalog is still pending')
+    assert.equal(findButton(linux.output(), '启动 DSH')?.props.disabled, false,
+      'installed DSH can offer a start action while the catalog is pending')
+    assert.deepEqual(workbenchOpens, [], 'rendering the action does not open a workbench session')
+    assert.equal(requests.filter((path) => /dsh_(?:start|restart|install|install_plugin|web_start)$/.test(path)).length, 0)
 
     releaseCatalog()
     await flush()
@@ -685,8 +713,8 @@ test('NativeSurface offers running Linux DSH Web after native descriptor failure
     assert.ok(webview, 'the unified DSH action mounts the workbench-granted view')
     assert.equal(webview.props.src, approvedUrl)
     assert.deepEqual(workbenchOpens, [['device-a', 'dsh']], 'the view comes from a single workbench grant')
-    assert.equal(requests.filter((path) => /dsh_(?:restart|install|install_plugin|web_start)$/.test(path)).length, 0,
-      'native descriptor failure does not auto-repair or restart either surface')
+    assert.equal(requests.filter((path) => /dsh_(?:start|restart|install|install_plugin|web_start)$/.test(path)).length, 0,
+      'the workbench action does not send any separate start, repair or restart command')
     linux.dispose()
 
     globalThis.fetch = async (url) => {
@@ -711,6 +739,7 @@ test('NativeSurface offers running Linux DSH Web after native descriptor failure
     windows.dispose()
   } finally {
     for (const renderer of renderers) renderer.dispose()
+    releaseCatalog()
     for (const key of Object.keys(previous)) {
       if (previous[key] === undefined) delete globalThis[key]
       else globalThis[key] = previous[key]
@@ -962,9 +991,11 @@ const DSH_MESH_PARTITION = 'persist:tether-wb-' + 'a1b2c3d4e5'.repeat(4)
 const DSH_MESH_GRANT = 'ab'.repeat(20)
 
 function createMeshSurfaceFixture(options) {
+  const previous = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout,
+    document: globalThis.document, window: globalThis.window, fetch: globalThis.fetch }
   const timers = new Map()
   let timerId = 0
-  const calls = { meshOpen: 0, hubSurface: 0, hubRequest: 0, view: 0, close: [] }
+  const calls = { meshOpen: 0, hubSurface: 0, hubRequests: [], view: 0, close: [] }
   const logs = []
   const originalInfo = console.info
   console.info = (...args) => { logs.push(args) }
@@ -979,7 +1010,10 @@ function createMeshSurfaceFixture(options) {
     surfaceBase: () => 'https://controller.example',
     apiHeaders: () => undefined,
     hubConfig: () => null,
-    hubRequest: async () => { calls.hubRequest += 1; return { status: 500, body: {} } },
+    hubRequest: async (request) => {
+      calls.hubRequests.push(request)
+      return { status: 200, body: { installed: true, running: true, surface: true } }
+    },
     workbench: {
       catalog: async () => ({ protocol: 1, target_id: 'target-a', services: [{ id: 'dsh', state: options.catalogState || 'ready' }] }),
       open: async () => {
@@ -1008,16 +1042,15 @@ function createMeshSurfaceFixture(options) {
     dispose() {
       renderer.dispose()
       console.info = originalInfo
-      delete globalThis.setTimeout
-      delete globalThis.clearTimeout
-      delete globalThis.document
-      delete globalThis.window
-      delete globalThis.fetch
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete globalThis[key]
+        else globalThis[key] = value
+      }
     }
   }
 }
 
-test('NativeSurface opens a remote DSH workspace over mesh before any Hub gateway request', async () => {
+test('NativeSurface opens the remote DSH workspace over mesh without a Hub gateway descriptor', async () => {
   const fixture = createMeshSurfaceFixture({})
   try {
     fixture.renderer.render()
@@ -1029,7 +1062,9 @@ test('NativeSurface opens a remote DSH workspace over mesh before any Hub gatewa
     assert.equal(webview.props.partition, DSH_MESH_PARTITION)
     assert.equal(fixture.calls.meshOpen, 1, 'the mesh workbench session is opened once')
     assert.equal(fixture.calls.hubSurface, 0, 'the Hub gateway descriptor is not requested when mesh succeeds')
-    assert.equal(fixture.calls.hubRequest, 0, 'the OAuth Hub descriptor is not requested when mesh succeeds')
+    assert.deepEqual(fixture.calls.hubRequests, [
+      { method: 'POST', path: '/api/devices/target-a/fs/dsh_status', body: {} }
+    ], 'the Hub only receives the DSH status probe when mesh succeeds')
   } finally { fixture.dispose() }
 })
 

@@ -57,8 +57,9 @@ test('APP-managed device updates include APP and Node only', async () => {
 
 test('hover uses an in-app tooltip and double click is guarded', () => {
   assert.match(source, /const \[hoverTip, setHoverTip\] = React\.useState\(null\)/)
-  assert.match(source, /role: 'tooltip'/)
-  assert.match(source, /border: '1px solid rgba\(16, 24, 40, 0\.16\)'/)
+  assert.match(source, /role: 'tooltip',\s*className: 'tether-glass',\s*style: \{[^}]*border: '1px solid var\(--tether-glass-border, /)
+  assert.match(source, /--tether-glass-border: \$\{GLASS_SURFACE\.lightBorder\}/)
+  assert.match(source, /--tether-glass-border: \$\{GLASS_SURFACE\.darkBorder\}/)
   assert.match(source, /if \(event\.detail > 1\) return/)
   assert.match(source, /onDoubleClick: \(event\) => \{ event\.preventDefault\(\); hideHoverTip\(\); openFile\(entry\) \}/)
   assert.match(source, /onHoverEntry/)

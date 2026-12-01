@@ -1,58 +1,140 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import path from 'node:path'
 import test from 'node:test'
-import vm from 'node:vm'
-import { fileURLToPath } from 'node:url'
+import { createAgentsPage } from '../packages/tether-ui/src/agents-page.js'
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const agentsPage = fs.readFileSync(path.join(root, 'packages/tether-ui/src/agents-page.js'), 'utf8').replace(/\r\n/g, '\n')
+const endpoint = 'https://target-a.example.test/'
+const authority = 'https://controller.example.test'
+const flush = () => new Promise((resolve) => setImmediate(resolve))
 
-function herdrHarness({ available = true } = {}) {
-  const supportStart = agentsPage.indexOf('const HERDR_SUPPORTED_CODEG_TYPES = new Set([')
-  const supportEnd = agentsPage.indexOf('\n\nexport function createAgentsPage', supportStart)
-  const openStart = agentsPage.indexOf('  const openHerdr = (', supportEnd)
-  const openEnd = agentsPage.indexOf('\n\n  const openRuntimeCli', openStart)
-  assert.ok(supportStart >= 0 && supportEnd > supportStart && openStart > supportEnd && openEnd > openStart,
-    'the current support set and openHerdr implementation are present')
-  const panes = []
-  const errors = []
-  const sandbox = {
-    device: 'target-a',
-    herdrAvailable: available,
-    addPane: (pane) => panes.push(pane),
-    setHomeError: (message) => errors.push(message)
+async function mountCodeg(t, nativeAgentStart) {
+  const requests = []
+  const replies = []
+  const guest = new EventTarget()
+  guest.getURL = () => endpoint
+  guest.isLoadingMainFrame = () => false
+  guest.send = async (...args) => { replies.push(args) }
+
+  const previousWindow = globalThis.window
+  globalThis.window = Object.assign(new EventTarget(), { innerHeight: 900 })
+  const workbenchPage = []
+  const targetPage = []
+  let hooks
+  let cursor
+  const effects = []
+  const React = {
+    createElement(type, props, ...children) {
+      if (type === 'webview' && props.ref) props.ref.current = guest
+      return { type, props, children }
+    },
+    useState(initial) {
+      const slots = hooks
+      const index = cursor++
+      if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial
+      return [slots[index], (next) => { slots[index] = typeof next === 'function' ? next(slots[index]) : next }]
+    },
+    useRef(initial) {
+      const index = cursor++
+      return (hooks[index] ??= { current: initial })
+    },
+    useEffect(effect, deps) {
+      const slots = hooks
+      const index = cursor++
+      const previous = slots[index]
+      if (previous && deps.length === previous.deps.length
+          && deps.every((value, i) => Object.is(value, previous.deps[i]))) return
+      effects.push(() => {
+        previous?.cleanup?.()
+        slots[index] = { deps, cleanup: effect() }
+      })
+    }
   }
-  const implementation = agentsPage.slice(supportStart, supportEnd) + '\n'
-    + agentsPage.slice(openStart, openEnd) + '\nthis.openHerdr = openHerdr'
-  vm.runInNewContext(implementation, sandbox)
-  return { openHerdr: sandbox.openHerdr, panes, errors }
+  t.after(() => {
+    for (const slots of [workbenchPage, targetPage]) {
+      for (const hook of slots) hook?.cleanup?.()
+    }
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  })
+
+  const props = {
+    React,
+    Glyph: () => null,
+    C: new Proxy({}, { get: () => '#777' }),
+    devices: [{ device_id: 'target-a', online: true }],
+    localDevice: 'target-a',
+    activeDevice: 'target-a',
+    host: {
+      kind: 'app',
+      activeApiBase: () => authority,
+      workbench: {
+        catalog: async () => ({ protocol: 1, services: [{ id: 'codeg', state: 'ready' }] }),
+        open: async (targetId, serviceId) => ({
+          targetId, serviceId, endpoint, partition: 'persist:codeg-target-a', managedBootstrap: true
+        }),
+        view: async () => ({ ok: true })
+      }
+    },
+    post: async (path, body, pinnedBase) => {
+      if (pinnedBase === undefined) return { harnesses: [], shells: [] }
+      requests.push({ path, body, pinnedBase })
+      if (path.endsWith('/terminal_shells')) return { herdr_native_agent_start: nativeAgentStart }
+      return { session_id: body.herdr_agent_type + '-session' }
+    }
+  }
+
+  for (let round = 0; round < 4; round += 1) {
+    hooks = workbenchPage
+    cursor = 0
+    const target = createAgentsPage(props).children[0].children[0]
+    hooks = targetPage
+    cursor = 0
+    target.type(target.props)
+    for (const effect of effects.splice(0)) effect()
+    await flush()
+  }
+
+  return {
+    requests,
+    replies,
+    async start(id, args) {
+      guest.dispatchEvent(Object.assign(new Event('ipc-message'), {
+        channel: 'tether:herdr-terminal', args: [{ id, action: 'start', args }]
+      }))
+      await flush()
+    }
+  }
 }
 
-test('Herdr project pane identity includes canonical Agent type and retains project context', () => {
-  const harness = herdrHarness()
-  harness.openHerdr('D:\\work\\project\\', 'codex')
-  harness.openHerdr('D:/work/project/', 'codex')
-  harness.openHerdr('D:/work/project', 'claude_code')
+test('the Codeg Herdr bridge preserves the project and Agent on the selected Node', async (t) => {
+  const { requests, replies, start } = await mountCodeg(t, 1)
+  const cwd = 'D:\\work\\project\\'
+  await start('codex-tab', { cwd, herdr_agent_type: 'codex', command: ['ignored'], herdr_codeg: 0 })
+  await start('claude-tab', { cwd, herdr_agent_type: 'claude_code' })
 
-  assert.equal(harness.panes.length, 3)
-  assert.equal(harness.panes[0].key, 'herdr:D:/work/project:codex')
-  assert.equal(harness.panes[1].key, harness.panes[0].key, 'same project and Agent reuse a pane key after slash normalization')
-  assert.notEqual(harness.panes[2].key, harness.panes[0].key, 'different Agents keep separate panes for the same project')
-  assert.equal(harness.panes[0].cwd, 'D:\\work\\project\\', 'the actual project path is passed through unchanged')
-  assert.equal(harness.panes[0].targetId, 'target-a')
-  assert.equal(harness.panes[0].herdrAgentType, 'codex')
-  assert.equal(harness.panes[2].herdrAgentType, 'claude_code')
-  assert.equal(harness.panes[0].herdrProject, true)
+  assert.deepEqual(requests, [
+    { path: '/api/devices/target-a/fs/terminal_shells', body: {}, pinnedBase: authority },
+    ...['codex', 'claude_code'].map((type) => ({
+      path: '/api/devices/target-a/fs/terminal_start',
+      body: { herdr_codeg: 1, cwd, herdr_agent_type: type },
+      pinnedBase: authority
+    }))
+  ])
+  assert.deepEqual(replies, [
+    ['tether:herdr-terminal-reply', { id: 'codex-tab', ok: true, data: { session_id: 'codex-session' } }],
+    ['tether:herdr-terminal-reply', { id: 'claude-tab', ok: true, data: { session_id: 'claude_code-session' } }]
+  ])
 })
 
-test('Herdr requires a project and rejects unsupported Agent types without opening a pane', () => {
-  const harness = herdrHarness()
-  harness.openHerdr('', 'codex')
-  assert.equal(harness.panes.length, 0)
-  assert.equal(harness.errors.at(-1), '打开 Herdr 前请先选择项目')
+test('the Codeg Herdr bridge rejects Agent starts on a Node without native Agent support', async (t) => {
+  const { requests, replies, start } = await mountCodeg(t, 0)
+  await start('legacy-node', { cwd: 'D:/work/project', herdr_agent_type: 'codex' })
 
-  harness.openHerdr('D:/work/project', 'unknown_agent')
-  assert.equal(harness.panes.length, 0)
-  assert.equal(harness.errors.at(-1), 'Herdr 暂不支持所选 Agent 类型')
+  assert.deepEqual(requests, [
+    { path: '/api/devices/target-a/fs/terminal_shells', body: {}, pinnedBase: authority }
+  ])
+  assert.deepEqual(replies, [
+    ['tether:herdr-terminal-reply', { id: 'legacy-node', ok: false, error: {
+      code: 'upgrade_required', message: 'Update the target Node to use Herdr.', status: 0
+    } }]
+  ])
 })

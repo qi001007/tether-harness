@@ -15,11 +15,11 @@ test('code rendering has one Monaco path instead of a second handwritten highlig
 
 test('an open file gets a tab strip with its own close action', () => {
   assert.match(source, /className: 'tether-tabbar'/)
-  assert.match(source, /className: 'tether-tab', title: file\.path/)
+  assert.match(source, /h\(FileTabReorder\.Item, \{[^}]*value: file\.path,[^}]*className: 'browser-tab-item',[^}]*title: file\.path/)
   assert.match(source, /className: 'tether-file-badge'/)
-  assert.match(source, /className: 'tether-tab-title'/)
+  assert.match(source, /className: 'browser-tab-label'/)
   assert.match(source, /function fileTypeMark\(name/)
-  assert.match(source, /'aria-label': '关闭文件', onClick: closePreview/)
+  assert.match(source, /'aria-label': '关闭文件', onClick: closePreview, className: 'browser-tab-close'/)
   assert.match(source, /fileTabBar, previewBody\(\)/)
   assert.equal(source.includes("className: 'tether-tab-accent'"), false, 'file tabs do not use a coloured accent strip')
   assert.equal(source.includes("h(Glyph, { name: 'file', size: 14 })"), false, 'the active file tab does not use the generic file glyph')
