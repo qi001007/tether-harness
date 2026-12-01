@@ -198,3 +198,60 @@ test('generated native bridge factory boots in a clean VM with its locale depend
   assert.equal(exports.toolZh['hint.plan'], '描述你的任务以生成计划')
   assert.equal(exports.toolZh['placeholder.plan'], exports.toolZh['hint.plan'])
 })
+
+test('generated native bridge tolerates 0.2.2 primitives without useAnchoredPosition', () => {
+  let capturedUsePrimitives
+  let registration
+  const context = {
+    window: { __ModuleLoader__: { load: (module) => { registration = module } } },
+    console,
+    setTimeout,
+    clearTimeout,
+    TextDecoder,
+    TextEncoder
+  }
+  vm.runInNewContext(bridgeSource, context)
+  const jsx = (type, props) => ({ type, props: props || {} })
+  const react = {
+    Fragment: Symbol.for('react.fragment'),
+    Component: class Component {},
+    createElement: jsx,
+    createRef: () => ({ current: null }),
+    cloneElement: (element, props) => ({ ...element, props: { ...element.props, ...props } }),
+    memo: (component) => component,
+    forwardRef: (component) => component,
+    createContext: () => ({ Provider() {}, Consumer() {} }),
+    useState: (initial) => [initial, () => {}],
+    useRef: (initial) => ({ current: initial }),
+    useEffect: () => {}
+  }
+  const reactModule = new Proxy(react, { get: (target, key) => key in target ? target[key] : (() => undefined) })
+  const genericModule = new Proxy(function stubModule() {}, {
+    get: (_target, key) => key === 'then' ? undefined : genericModule,
+    apply: () => undefined
+  })
+  const minimalPrimitives = {
+    MarkdownText: () => null,
+    IconWarningOutlineRegular: () => null,
+    Toast: () => null
+  }
+  const exports = registration.factory((name) => {
+    if (name === 'react') return reactModule
+    if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: react.Fragment }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') {
+      capturedUsePrimitives = true
+      return minimalPrimitives
+    }
+    return genericModule
+  })
+  assert.equal(capturedUsePrimitives, true)
+  assert.equal(typeof exports.MarkdownText, 'function')
+  assert.equal(typeof exports.GenericToolCard, 'function')
+})
+
+test('generated native bridge isolates CSS tagId and dataset.plugin from host DSH bundles', () => {
+  assert.doesNotMatch(bridgeSource, /const tagId(?:\$\d+)?\s*=\s*"@deepseek-ai\//)
+  assert.doesNotMatch(bridgeSource, /tag\.dataset\.plugin\s*=\s*"@deepseek-ai\//)
+  assert.match(bridgeSource, /const tagId(?:\$\d+)?\s*=\s*"tether-native-ui::@deepseek-ai\/dsh-client-ui-workspace\/Rows\.module\.css"/)
+  assert.match(bridgeSource, /tag\.dataset\.plugin\s*=\s*"tether-dsh-native-ui"/)
+})

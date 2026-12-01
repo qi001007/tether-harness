@@ -9,7 +9,11 @@ import {
 } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 import { ChevronRightIcon } from "lucide-react"
-import { TetherFileIcon } from "@/components/icons/tether-icons"
+import {
+  TetherFileIcon,
+  TetherFolderCloseIcon,
+  TetherFolderOpenIcon,
+} from "@/components/icons/tether-icons"
 import {
   createContext,
   useCallback,
@@ -33,6 +37,7 @@ interface FileTreeContextType {
    * primitives keeps its previous per-row `tabIndex={0}` behavior unchanged.
    */
   keyboardNavigation: boolean
+  explorer: boolean
 }
 
 /**
@@ -59,11 +64,14 @@ export function fileTreeRowElementId(treeId: string, path: string): string {
 const FILE_TREE_INDENT_STEP_REM = 1
 function rowPaddingLeftStyle(
   depth: number | undefined,
-  base: CSSProperties | undefined
+  base: CSSProperties | undefined,
+  explorer: boolean
 ): CSSProperties | undefined {
   if (depth == null) return base
   return {
-    paddingLeft: `calc(${depth} * ${FILE_TREE_INDENT_STEP_REM}rem + 0.5rem)`,
+    paddingLeft: explorer
+      ? `calc(${depth} * var(--tether-tree-indent) + var(--tether-tree-inset))`
+      : `calc(${depth} * ${FILE_TREE_INDENT_STEP_REM}rem + 0.5rem)`,
     ...base,
   }
 }
@@ -78,6 +86,7 @@ const FileTreeContext = createContext<FileTreeContextType>({
   togglePath: noop,
   treeId: "",
   keyboardNavigation: false,
+  explorer: false,
 })
 
 /**
@@ -101,6 +110,7 @@ export type FileTreeProps = Omit<HTMLAttributes<HTMLDivElement>, "onSelect"> & {
   onExpandedChange?: (expanded: Set<string>) => void
   /** Opt into single-widget roving keyboard focus (see {@link FileTreeContextType.keyboardNavigation}). */
   keyboardNavigation?: boolean
+  variant?: "explorer"
   ref?: Ref<HTMLDivElement>
 }
 
@@ -111,6 +121,7 @@ export const FileTree = ({
   onSelect,
   onExpandedChange,
   keyboardNavigation = false,
+  variant,
   className,
   children,
   ref,
@@ -119,6 +130,7 @@ export const FileTree = ({
   const treeId = useId()
   const [internalExpanded, setInternalExpanded] = useState(defaultExpanded)
   const expandedPaths = controlledExpanded ?? internalExpanded
+  const explorer = variant === "explorer"
 
   const togglePath = useCallback(
     (path: string) => {
@@ -142,6 +154,7 @@ export const FileTree = ({
       togglePath,
       treeId,
       keyboardNavigation,
+      explorer,
     }),
     [
       expandedPaths,
@@ -150,6 +163,7 @@ export const FileTree = ({
       togglePath,
       treeId,
       keyboardNavigation,
+      explorer,
     ]
   )
 
@@ -158,6 +172,7 @@ export const FileTree = ({
       <div
         className={cn(
           "rounded-lg border bg-background font-mono text-sm",
+          explorer && "tether-explorer-tree",
           className
         )}
         {...props}
@@ -173,7 +188,7 @@ export const FileTree = ({
             : undefined
         }
       >
-        <div className="w-max min-w-full">{children}</div>
+        <div className={explorer ? undefined : "w-max min-w-full"}>{children}</div>
       </div>
     </FileTreeContext.Provider>
   )
@@ -195,7 +210,7 @@ export type FileTreeFolderProps = HTMLAttributes<HTMLDivElement> & {
   path: string
   name: string
   nameClassName?: string
-  /** Extra classes for the row's leading chevron (the folder's only glyph). */
+  /** Extra classes for the row's leading icons. */
   iconClassName?: string
   suffix?: ReactNode
   suffixClassName?: string
@@ -274,9 +289,11 @@ export const FileTreeFolder = ({
     onSelect,
     treeId,
     keyboardNavigation,
+    explorer,
   } = useContext(FileTreeContext)
   const isExpanded = expandedPaths.has(path)
   const isSelected = selectedPath === path
+  const FolderIcon = isExpanded ? TetherFolderOpenIcon : TetherFolderCloseIcon
 
   const handleOpenChange = useCallback(() => {
     togglePath(path)
@@ -315,11 +332,12 @@ export const FileTreeFolder = ({
           // folder stops expanding it. `flex-grow` alone (not `flex-1`, whose
           // zero basis would drop the name out of the row's intrinsic width) so
           // the horizontally scrolling tree still sizes to its longest row.
+          explorer && "tether-explorer-tree-header",
           actions
             ? "grow"
             : cn("min-w-full pr-2", highlightClassName, rowClassName)
         )}
-        style={rowPaddingLeftStyle(depth, rowStyle)}
+        style={rowPaddingLeftStyle(depth, rowStyle, explorer)}
         onClick={handleSelect}
         type="button"
         // Scroll target for keyboard navigation: the header button (not the
@@ -335,17 +353,22 @@ export const FileTreeFolder = ({
         // caller-provided tabIndex unchanged.
         tabIndex={keyboardNavigation ? -1 : rowTabIndex}
       >
-        {/* The chevron is the folder's ONLY glyph: it states both "directory"
-            and expanded/collapsed, so a folder icon beside it would be a second
-            copy of the same information — and it occupies the same leading
-            column as a file row's type icon, which keeps sibling names aligned. */}
         <ChevronRightIcon
           className={cn(
             "size-4 shrink-0 text-muted-foreground transition-transform",
+            explorer && "tether-explorer-tree-chevron",
             isExpanded && "rotate-90",
             iconClassName
           )}
         />
+        {explorer && (
+          <FolderIcon
+            className={cn(
+              "tether-explorer-tree-icon text-muted-foreground",
+              iconClassName
+            )}
+          />
+        )}
         <FileTreeName className={nameClassName}>{name}</FileTreeName>
         {suffix ? (
           <span
@@ -377,6 +400,7 @@ export const FileTreeFolder = ({
             <div
               className={cn(
                 "group/file-tree-row flex w-max min-w-full items-center gap-1 rounded pr-2 transition-colors",
+                explorer && "tether-explorer-tree-row",
                 highlightClassName,
                 rowClassName
               )}
@@ -442,7 +466,7 @@ export const FileTreeFile = ({
   children,
   ...props
 }: FileTreeFileProps) => {
-  const { selectedPath, onSelect, treeId, keyboardNavigation } =
+  const { selectedPath, onSelect, treeId, keyboardNavigation, explorer } =
     useContext(FileTreeContext)
   const isSelected = selectedPath === path
 
@@ -466,13 +490,14 @@ export const FileTreeFile = ({
       <div
         className={cn(
           "group/file-tree-row flex w-max min-w-full cursor-pointer items-center gap-1 rounded py-1 transition-colors",
+          explorer && "tether-explorer-tree-row",
           depth == null ? "px-2" : "pr-2",
           // Selected rows keep a static tint (no hover change); idle rows show
           // the hover affordance.
           isSelected ? "bg-muted-foreground/20" : "hover:bg-muted/50",
           className
         )}
-        style={rowPaddingLeftStyle(depth, style)}
+        style={rowPaddingLeftStyle(depth, style, explorer)}
         id={fileTreeRowElementId(treeId, path)}
         data-tree-row-path={path}
         onClick={handleClick}
@@ -484,11 +509,16 @@ export const FileTreeFile = ({
       >
         {children ?? (
           <>
-            {/* The type icon sits in the SAME leading column as a folder row's
-                chevron (no extra spacer in front of it), so a file and its
-                sibling directory line their names up at every depth. */}
+            {explorer && <span aria-hidden className="tether-explorer-tree-chevron" />}
             <FileTreeIcon>
-              {icon ?? <TetherFileIcon className="size-4 text-muted-foreground" strokeWidth={1.75} />}
+              {icon ?? (
+                <TetherFileIcon
+                  className={cn(
+                    "size-4 text-muted-foreground",
+                    explorer && "tether-explorer-tree-icon"
+                  )}
+                />
+              )}
             </FileTreeIcon>
             <FileTreeName>{name}</FileTreeName>
           </>
@@ -518,7 +548,11 @@ export const FileTreeName = ({
   children,
   ...props
 }: FileTreeNameProps) => (
-  <span className={cn("shrink-0 whitespace-nowrap", className)} {...props}>
+  <span
+    data-slot="file-tree-name"
+    className={cn("shrink-0 whitespace-nowrap", className)}
+    {...props}
+  >
     {children}
   </span>
 )

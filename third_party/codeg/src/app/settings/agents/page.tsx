@@ -10,7 +10,7 @@ export default function SettingsAgentsPage() {
   return (
     <Suspense
       fallback={
-        <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
+        <div className="p-3 text-sm text-muted-foreground md:p-4">
           {t("agentsLoading")}
         </div>
       }

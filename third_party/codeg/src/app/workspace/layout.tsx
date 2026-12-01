@@ -103,6 +103,7 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable"
+import { TAB_MOTION_CSS } from "@/lib/tether-tab-motion.mjs"
 import { cn } from "@/lib/utils"
 import { isDesktop } from "@/lib/platform"
 import {
@@ -125,7 +126,7 @@ function WorkspaceDocumentTitle() {
   return null
 }
 
-const TOAST_DURATION_MS = 15000
+
 const WORKSPACE_PANEL_GROUP_ID = "workspace-panel-group"
 const WORKSPACE_CONVERSATION_PANEL_ID = "workspace-conversation-panel"
 const WORKSPACE_FILES_PANEL_ID = "workspace-files-panel"
@@ -148,15 +149,6 @@ const LAYOUT_EPSILON = 0.25
 // skipped until they added up, and the next drag started that far off the
 // divider on screen.
 const PIXEL_LAYOUT_EPSILON = 0.01
-// Slide duration for panel show/hide; must match the CSS transitions on
-// `.panel-slide-animating > [data-panel]` and on the top strips' corner
-// reserves (`.chrome-reserve`) in globals.css — pinned together by
-// chrome-reserve-slide-source.test.ts. The transition class
-// is held a touch past this so the animation finishes before it's removed
-// (removing it mid-transition would snap the final pixels).
-const PANEL_SLIDE_MS = 240
-const PANEL_SLIDE_CLEANUP_MS = PANEL_SLIDE_MS + 60
-
 function TabKeysSync() {
   const tabs = useTabStore((s) => s.tabs)
   const { registerOpenTabKeys } = useAcpActions()
@@ -229,7 +221,11 @@ function usePanelSlideOnToggle(open: boolean, ready: boolean): boolean {
 
   useEffect(() => {
     if (slideSeq === 0) return
-    const timer = setTimeout(() => setAnimating(false), PANEL_SLIDE_CLEANUP_MS)
+    // Keep the transition rule installed while the shared CSS timing runs.
+    const duration = Number.parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue("--tether-motion-fast")
+    )
+    const timer = setTimeout(() => setAnimating(false), duration + 60)
     return () => clearTimeout(timer)
   }, [slideSeq])
 
@@ -773,6 +769,15 @@ function MobileFolderWorkspaceShell({
 }
 
 function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
+  return (
+    <>
+      <style>{TAB_MOTION_CSS}</style>
+      <FolderWorkspacePanels>{children}</FolderWorkspacePanels>
+    </>
+  )
+}
+
+function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
   const {
     isOpen: sidebarOpen,
     restored: sidebarRestored,
@@ -1378,7 +1383,7 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
               on top): with a background image on, the file tree shows the image
               through instead of a second frosted layer over the toolbar. The
               paired `bg-background` is the off-state (image disabled): equivalent
-              to the old opaque wrapper, so the 240ms collapse slide still never
+              to the old opaque wrapper, so the collapse slide still never
               flashes white while AuxPanel `return null`s. */}
           <div className="h-full min-h-0 overflow-hidden bg-background ws-transparent-bg">
             {auxElement}
@@ -1471,11 +1476,7 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
           </div>
         </>
       )}
-      <AppToaster
-        position="bottom-right"
-        duration={TOAST_DURATION_MS}
-        closeButton
-      />
+      <AppToaster position="bottom-right" closeButton />
     </div>
   )
 }

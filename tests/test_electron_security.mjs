@@ -1,10 +1,131 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
+import vm from 'node:vm'
 import dshWebNavigation from '../apps/tether-app/dsh-web-navigation.js'
 
 const main = fs.readFileSync(new URL('../apps/tether-app/main.js', import.meta.url), 'utf8')
 const shared = fs.readFileSync(new URL('../packages/tether-ui/src/app.js', import.meta.url), 'utf8')
+
+test('only an active CodeG grant can attach the packaged Herdr preload', () => {
+  const workbench = fs.readFileSync(new URL('../apps/tether-app/native-workbench.js', import.meta.url), 'utf8')
+  const packaging = fs.readFileSync(new URL('../desktop/packaging/electron-builder.yml', import.meta.url), 'utf8')
+  const records = ['codeg', 'dsh', 'dsh-native', 'desktop'].map((serviceId) => ({
+    serviceId, partition: 'persist:tether-wb-' + serviceId, endpoint: new URL('https://workbench.test/'),
+    actorId: 'actor', generation: 0, dshSurface: serviceId === 'dsh-native'
+  }))
+  const active = new Map(records.map((record) => [record.serviceId, record]))
+  const clearingActors = new Set()
+  const actorGenerations = new Map()
+  const { allowGuest, allowCodegPreload } = vm.runInNewContext(
+    workbench.slice(workbench.indexOf('  function allowGuest('), workbench.indexOf('  async function clearActor('))
+      + '\n;({ allowGuest, allowCodegPreload })',
+    { active, clearingActors, actorGenerations, URL }
+  )
+  assert.match(workbench, /requestFiles, allowGuest, allowCodegPreload, clearActor/)
+  assert.match(packaging, /^  - codeg-guest-preload\.js$/m)
+
+  const handlers = new Map()
+  const policyStart = main.indexOf('const BROWSER_WEBVIEW_PARTITION')
+  const webviewPolicy = main.slice(policyStart, main.indexOf('\ntry {', policyStart))
+  const attachPolicy = main.slice(main.indexOf("  mainWindow.webContents.on('will-attach-webview'"),
+    main.indexOf("  mainWindow.webContents.on('did-attach-webview'"))
+  vm.runInNewContext(webviewPolicy + attachPolicy, {
+    URL, path, __dirname: 'app', nativeWorkbench: { allowGuest, allowCodegPreload }, log() {},
+    dshViewUrlAllowed: () => true, mainWindow: { webContents: { on: (event, handler) => handlers.set(event, handler) } }
+  })
+  const attach = (partition, src) => {
+    const preferences = { preload: 'renderer-preload', nodeIntegrationInSubFrames: true }
+    let blocked = false
+    handlers.get('will-attach-webview')({ preventDefault() { blocked = true } }, preferences, { partition, src })
+    assert.equal(preferences.nodeIntegration, false)
+    assert.equal(preferences.nodeIntegrationInSubFrames, false)
+    assert.equal(preferences.contextIsolation, true)
+    assert.equal(preferences.sandbox, true)
+    assert.equal(preferences.webSecurity, true)
+    assert.equal(preferences.allowRunningInsecureContent, false)
+    return { preload: preferences.preload, blocked }
+  }
+  const codeg = records[0]
+  assert.deepEqual(attach(codeg.partition, 'https://workbench.test/workspace'), {
+    preload: path.join('app', 'codeg-guest-preload.js'), blocked: false
+  })
+  for (const partition of [...records.slice(1).map((record) => record.partition), 'persist:tether-browser', '']) {
+    assert.deepEqual(attach(partition, 'https://workbench.test/workspace'), { preload: undefined, blocked: false })
+  }
+  assert.deepEqual(attach(codeg.partition, 'https://workbench.test:444/workspace'), { preload: undefined, blocked: true })
+  assert.equal(allowCodegPreload({ partition: codeg.partition, src: 'about:blank' }), false)
+  active.set('codeg', { ...codeg, endpoint: new URL('http://100.64.0.2:4096/'), legacy: true })
+  assert.equal(allowCodegPreload({ partition: codeg.partition, src: 'http://100.64.0.2:4096/workspace' }), true)
+  active.set('codeg', codeg)
+  clearingActors.add('actor')
+  assert.equal(allowCodegPreload({ partition: codeg.partition, src: codeg.endpoint.href }), false)
+  clearingActors.clear()
+  actorGenerations.set('actor', 1)
+  assert.equal(allowCodegPreload({ partition: codeg.partition, src: codeg.endpoint.href }), false)
+  active.delete('codeg')
+  assert.equal(allowCodegPreload({ partition: codeg.partition, src: codeg.endpoint.href }), false)
+})
+
+test('the Herdr preload exposes fixed channels in the main frame and strips IPC event objects', () => {
+  const source = fs.readFileSync(new URL('../apps/tether-app/codeg-guest-preload.js', import.meta.url), 'utf8')
+  const ipcRenderer = new EventEmitter()
+  const exposed = new Map()
+  const sent = []
+  ipcRenderer.sendToHost = (...args) => sent.push(args)
+  const require = () => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (key, api) => exposed.set(key, api) } })
+  for (const isMainFrame of [false, undefined]) {
+    vm.runInNewContext(source, { process: { isMainFrame }, require })
+    assert.equal(exposed.size, 0)
+  }
+  vm.runInNewContext(source, { process: { isMainFrame: true }, require })
+  assert.deepEqual([...exposed.keys()], ['__tetherHerdrBridge'])
+  const bridge = exposed.get('__tetherHerdrBridge')
+  assert.deepEqual(Object.keys(bridge), ['send', 'onReply'])
+  const request = { id: 'req-1', action: 'poll', args: {} }
+  bridge.send(request)
+  assert.deepEqual(sent, [['tether:herdr-terminal', request]])
+  const replies = []
+  const unsubscribe = bridge.onReply((...args) => replies.push(args))
+  const reply = { id: request.id, ok: true, data: {} }
+  ipcRenderer.emit('tether:herdr-terminal-reply', { sender: ipcRenderer }, reply)
+  unsubscribe()
+  ipcRenderer.emit('tether:herdr-terminal-reply', { sender: ipcRenderer }, reply)
+  assert.deepEqual(replies, [[reply]])
+})
+
+test('renderer hub requests reserve native account challenges for the main process', async () => {
+  const start = main.indexOf("handleTrusted('tether:hub-request'")
+  const end = main.indexOf("handleTrusted('tether:app-info'", start)
+  const paths = []
+  let hubRequest
+  vm.runInNewContext(main.slice(start, end), {
+    URL, workbenchLoginSession: {}, nativeWorkbench: {},
+    handleTrusted: (_channel, handler) => { hubRequest = handler },
+    currentWorkbenchActorId: async () => 'actor', setWorkbenchActor: async () => {},
+    trustedControllerOrigin: () => 'https://controller.test', requiresLocalRelayConsent: () => false,
+    controllerFetch: async (url) => {
+      paths.push(new URL(url).pathname)
+      return { status: 200, text: async () => '{}' }
+    }
+  })
+  const send = (op, body) => hubRequest(null, { method: 'POST', path: '/api/devices/target/fs/' + op, body })
+  for (const action of ['start', 'challenge', 'callback', 'cancel']) {
+    await assert.rejects(send('dsh_account_login', { action }), /native login bridge/)
+  }
+  await assert.rejects(send('agents_account_login_start', { id: 'codex' }), /native login bridge/)
+  await assert.rejects(send('agents_account_login_callback', {}), /native login bridge/)
+  assert.deepEqual(paths, [])
+  for (const [op, body] of [
+    ['dsh_account_status', {}], ['agents_account_login_status', {}],
+    ['agents_account_login_cancel', {}], ['agents_account_login_start', { id: 'claude' }]
+  ]) {
+    assert.equal((await send(op, body)).status, 200)
+  }
+  assert.equal(paths.length, 4)
+})
 
 test('the main window blocks navigation away from the local UI origin', () => {
   assert.match(main, /webContents\.on\('will-navigate'/)
@@ -16,6 +137,84 @@ test('window.open is never given an Electron window and only opens web URLs exte
   assert.match(main, /setWindowOpenHandler/)
   assert.match(main, /return \{ action: 'deny' \}/)
   assert.match(main, /parsed\.protocol === 'http:' \|\| parsed\.protocol === 'https:'/)
+})
+
+test('settings entries reuse one non-modal child and only deliver new content', async () => {
+  const sent = []
+  const activations = []
+  const windowsOpened = []
+  let panel
+  class BrowserWindow extends EventEmitter {
+    static fromWebContents() { return panel }
+    constructor(options) {
+      super()
+      panel = this
+      windowsOpened.push(options)
+      this.visible = options.show !== false
+      this.minimized = false
+      this.webContents = new EventEmitter()
+      this.webContents.send = (channel, { section, deviceId }) => sent.push([channel, section, deviceId])
+      this.webContents.setWindowOpenHandler = () => {}
+    }
+    loadURL(url) { this.url = url }
+    isDestroyed() { return false }
+    isVisible() { return this.visible }
+    isMinimized() { return this.minimized }
+    isFocused() { return false }
+    isMaximized() { return false }
+    focus() { activations.push('focus') }
+    show() { this.visible = true; activations.push('show') }
+    restore() { this.minimized = false; activations.push('restore') }
+    close() { this.visible = false; this.emit('closed'); activations.push('close') }
+  }
+  const handlers = new Map()
+  const windows = main.slice(main.indexOf('function sendPanelWindowOptions'), main.indexOf('function createTray'))
+  const ipc = main.slice(main.indexOf("handleTrusted('tether:window-control'"), main.indexOf("handleTrusted('tether:services'"))
+  const parent = { isDestroyed: () => false }
+  vm.runInNewContext(windows + ipc, {
+    BrowserWindow, URL, path, panelWindows: new Map(), mainWindow: parent,
+    PANEL_WINDOW_CONFIGS: { settings: { title: 'Settings', width: 800, height: 600, minWidth: 450, minHeight: 300 } },
+    uiOrigin: 'http://127.0.0.1:8080', packaged: false, repoRoot: '.', __dirname: '.', sendWindowStateFor: () => {},
+    handleTrusted: (channel, handler) => handlers.set(channel, handler)
+  })
+  const open = (options, sender) => handlers.get('tether:panel-window-open')({ sender }, { kind: 'settings', ...options })
+  await open({ section: 'general' })
+  const initialUrl = panel.url
+  assert.equal(windowsOpened[0].parent, parent)
+  assert.equal(windowsOpened[0].modal, false)
+  assert.equal(panel.isVisible(), false)
+  await open({ kind: 'permissions', deviceId: 'device-a' })
+  panel.webContents.emit('did-finish-load')
+  await open({ section: 'account' })
+  await open({ section: 'account' })
+  assert.deepEqual(sent, [])
+  assert.deepEqual(activations, [])
+  handlers.get('tether:window-control')({ sender: panel.webContents, senderFrame: { url: panel.url } }, 'state')
+  assert.deepEqual(sent, [['tether:panel-window-update', 'account', 'device-a']])
+  panel.emit('ready-to-show')
+  assert.deepEqual(activations, ['show'])
+  activations.length = 0
+
+  // A sidebar click uses the same dispatcher as an entry from the parent.
+  await open({ section: 'permissions' }, panel.webContents)
+  assert.equal((await open({ kind: 'permissions', deviceId: 'device-a' })).unchanged, true)
+  await open({ section: 'account' })
+  assert.deepEqual(sent.slice(1), [
+    ['tether:panel-window-update', 'permissions', 'device-a'],
+    ['tether:panel-window-update', 'account', 'device-a']
+  ])
+  assert.deepEqual(activations, [])
+  panel.minimized = true
+  await open({ section: 'account' })
+  assert.deepEqual(activations, ['restore'])
+  assert.equal(windowsOpened.length, 1)
+  assert.equal(panel.url, initialUrl)
+  assert.equal(sent.length, 3)
+
+  const result = handlers.get('tether:window-control')({ sender: panel.webContents }, 'close')
+  assert.equal(result.visible, false)
+  assert.deepEqual(activations, ['restore', 'close'])
+  assert.equal(sent.length, 3)
 })
 
 test('a DSH guest attached at about:blank may establish one allowed LAN origin', () => {

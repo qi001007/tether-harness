@@ -10,11 +10,17 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type Ref,
 } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { Virtualizer, type VirtualizerHandle } from "virtua"
+import {
+  Virtualizer,
+  type CustomItemComponentProps,
+  type VirtualizerHandle,
+} from "virtua"
+import { FOLD_MOTION_EASE, FOLD_MOTION_MS } from "@/lib/tether-tab-motion.mjs"
 import {
   Bot,
   Check,
@@ -196,6 +202,21 @@ import { toErrorMessage } from "@/lib/app-error"
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect
 
+const DISCLOSURE_ROW = "[data-sidebar-motion-row]"
+
+function SidebarVirtualSlot({ style, ref, children }: CustomItemComponentProps) {
+  // Keep the animated inner row anchored to the list when virtua corrects a
+  // cached slot offset, including corrections after this frame's layout effect.
+  return (
+    <div
+      ref={ref}
+      style={{ ...style, "--sidebar-slot-top": `${style.top ?? 0}px` } as CSSProperties}
+    >
+      {children}
+    </div>
+  )
+}
+
 // Shared empty merge map used when "Show worktrees" is on: worktree children
 // then keep their own conversation bucket / count / theme instead of being
 // folded into the parent. A module constant so the reference is stable across
@@ -249,7 +270,8 @@ const FolderHeader = memo(function FolderHeader({
   onOpenInTerminal,
   onOpenInCode,
   onSelectForAgents,
-  selectedForAgents = false,
+  onSelectProject,
+  selectedForProject,
   folderGroups,
   currentGroupId,
   onMoveToGroup,
@@ -307,7 +329,8 @@ const FolderHeader = memo(function FolderHeader({
   onOpenInCode: (folderId: number) => void
   /** Select this folder as the Agent Home project without leaving that route. */
   onSelectForAgents?: (folderId: number) => void
-  selectedForAgents?: boolean
+  onSelectProject: (folderId: number) => void
+  selectedForProject?: boolean
   /**
    * Every folder group, for the "Move to group" submenu. Omitted on the header
    * variants that can't move on their own (worktree sub-groups and the "root"
@@ -391,8 +414,16 @@ const FolderHeader = memo(function FolderHeader({
       ((s.scope === folderId && !scopeShownBelow) ||
         (typeof s.scope === "number" && !!foldedScopes?.includes(s.scope)))
   )
-  const selectsFolder = tabsFollowFolder || Boolean(onSelectForAgents)
-  const rowSelected = onSelectForAgents ? selectedForAgents : scopeSelected
+  const canOpenFolder = tabsFollowFolder || Boolean(onSelectForAgents)
+  const rowSelected = selectedForProject ?? scopeSelected
+  const selectFolder = () => {
+    if (onSelectForAgents) {
+      onSelectForAgents(folderId)
+      return
+    }
+    onSelectProject(folderId)
+    if (tabsFollowFolder) useFolderTabsStore.getState().activateScope(folderId)
+  }
   const tTags = useTranslations("ConversationTags")
   const ime = useImeGuard()
   // Only flag a stale default once the live list is known; before fresh,
@@ -468,19 +499,15 @@ const FolderHeader = memo(function FolderHeader({
               )}
             >
               <button
+                type="button"
                 data-folder-id={folderId}
                 onClick={() => {
-                  if (onSelectForAgents) {
-                    onSelectForAgents(folderId)
-                  } else if (tabsFollowFolder) {
-                    useFolderTabsStore.getState().activateScope(folderId)
-                  } else onToggle(folderId)
+                  onToggle(folderId)
+                  selectFolder()
                 }}
                 aria-current={rowSelected ? "true" : undefined}
                 title={folderPath}
-                // Folder-tab mode and Agent Home select from this button; the
-                // separate chevron below remains the disclosure control.
-                aria-expanded={selectsFolder ? undefined : expanded}
+                aria-expanded={expanded}
                 className={cn(
                   "relative flex h-full min-w-0 flex-1 items-center pr-[0.5rem] outline-none",
                   "rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
@@ -590,38 +617,18 @@ const FolderHeader = memo(function FolderHeader({
                       </span>
                     </span>
                   )}
-                  {/* Disclosure chevron mirrors the section headers: hover-revealed,
-                    rotates on expand. The persistent open/closed state still reads
-                    from the folder icon on the left, which is why the chevron can
-                    stay hidden at rest in BOTH states (collapsed included) — it is
-                    a redundant affordance, not the only one. Touch keeps it pinned
-                    on, since there is no hover to reveal it there.
-                    NOTE: `group-focus-within` (not `group-focus-visible` like the
-                    section header) is intentional — here the `group` is the outer
-                    row wrapper and focus lands on a child (the toggle button or the
-                    sibling ⋯ menu button), so the reveal must react to focus
-                    anywhere inside the row. The section header's `group` IS its
-                    button, so it uses `group-focus-visible`. Don't "normalize".
-                    While tabs follow the folder the row button selects the
-                    folder, so the chevron becomes its own disclosure button
-                    after it. */}
-                  {!selectsFolder && (
-                    <FolderDisclosureChevron expanded={expanded} />
-                  )}
                 </div>
               </button>
-              {selectsFolder && (
-                <button
-                  type="button"
-                  aria-label={t("toggleFolderExpanded")}
-                  aria-expanded={expanded}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={() => onToggle(folderId)}
-                  className="flex size-6 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <FolderDisclosureChevron expanded={expanded} />
-                </button>
-              )}
+              <button
+                type="button"
+                aria-label={t("toggleFolderExpanded")}
+                aria-expanded={expanded}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={() => onToggle(folderId)}
+                className="flex size-6 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <FolderDisclosureChevron expanded={expanded} />
+              </button>
               <button
                 type="button"
                 onClick={(e) => {
@@ -687,6 +694,12 @@ const FolderHeader = memo(function FolderHeader({
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent>
+          {canOpenFolder && (
+            <ContextMenuItem onSelect={selectFolder}>
+              <TetherFolderOpenIcon className="h-4 w-4" />
+              {t("openFolder")}
+            </ContextMenuItem>
+          )}
           <ContextMenuItem onSelect={() => onNewConversation(folderId)}>
             <SquarePen className="h-4 w-4" />
             {t("newConversation")}
@@ -1028,12 +1041,11 @@ export function SidebarConversationList({
   const {
     routeId,
     requestedProjectId,
+    selectProject,
+    requestedTargetGroup,
     openAgentsHome,
     openConversations,
   } = useWorkbenchRoute()
-  const agentsHomeProjectId =
-    requestedProjectId ??
-    (activeFolder?.kind === "chat" ? null : (activeFolder?.id ?? null))
 
   const folderIndex = useMemo(() => {
     const map = new Map<
@@ -1266,22 +1278,58 @@ export function SidebarConversationList({
     setConversationExpanded(new Set(loadConversationExpanded()))
   }, [])
 
+  const viewportRef = useRef<HTMLElement | null>(null)
+  const disclosurePositions = useRef<Map<string, { top: number; height: number }> | null>(null)
+  const disclosureAnimations = useRef(
+    new WeakMap<HTMLElement, { animation: Animation; hiddenHeight: number }>()
+  )
+  const captureDisclosurePositions = useCallback(() => {
+    const viewport = viewportRef.current
+    disclosurePositions.current = null
+    if (
+      !viewport ||
+      typeof viewport.animate !== "function" ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) return
+
+    const mounted = viewport.querySelectorAll<HTMLElement>(DISCLOSURE_ROW)
+    const list = mounted[0]?.parentElement?.parentElement
+    if (!list) return
+    const { top } = list.getBoundingClientRect()
+    const positions = new Map<string, { top: number; height: number }>()
+    // Include virtua's mounted buffer so viewport-edge rows have the same
+    // neighbors and start geometry as the rows already inside the viewport.
+    for (const row of mounted) {
+      const rect = row.getBoundingClientRect()
+      const running = disclosureAnimations.current.get(row)
+      const progress = running?.animation.effect?.getComputedTiming().progress ?? 1
+      const hiddenHeight = (running?.hiddenHeight ?? 0) * (1 - progress)
+      positions.set(row.dataset.sidebarMotionRow!, {
+        top: rect.top - top,
+        height: Math.max(0, rect.height - hiddenHeight),
+      })
+    }
+    disclosurePositions.current = positions
+  }, [])
+
   const toggleSection = useCallback((section: SidebarSectionKey) => {
+    captureDisclosurePositions()
     setSectionCollapsed((prev) => {
       const next = { ...prev, [section]: !prev[section] }
       saveSectionCollapsed(next)
       return next
     })
-  }, [])
+  }, [captureDisclosurePositions])
 
   const toggleFolderGroup = useCallback((groupId: number) => {
+    captureDisclosurePositions()
     setFolderGroupExpanded((prev) => {
       // Absent key = expanded, so the first click has to write `false`.
       const next = { ...prev, [groupId]: !(prev[groupId] ?? true) }
       saveFolderGroupExpanded(next)
       return next
     })
-  }, [])
+  }, [captureDisclosurePositions])
 
   /** Open one group (no-op when it already is), e.g. to show a folder that was
    *  just filed into it. Same object back when nothing changes, so no write. */
@@ -1403,7 +1451,6 @@ export function SidebarConversationList({
   // the ScrollArea `onViewportRef` bridge once OS has initialized). We keep both
   // a ref (for the Virtualizer `scrollRef` prop) and a state flag so the
   // Virtualizer only mounts after the viewport exists.
-  const viewportRef = useRef<HTMLElement | null>(null)
   const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null)
   const handleViewportRef = useCallback((element: HTMLElement | null) => {
     viewportRef.current = element
@@ -1917,24 +1964,97 @@ export function SidebarConversationList({
     chatsExpanded,
   ])
 
+  useLayoutEffect(() => {
+    const before = disclosurePositions.current
+    disclosurePositions.current = null
+    if (!before || !viewportEl) return
+
+    const mounted = viewportEl.querySelectorAll<HTMLElement>(DISCLOSURE_ROW)
+    const list = mounted[0]?.parentElement?.parentElement
+    if (!list) return
+    const { top } = list.getBoundingClientRect()
+    const slots = Array.from(mounted, (row) => {
+      const slot = row.parentElement!.getBoundingClientRect()
+      return {
+        row,
+        top: slot.top - top,
+        height: slot.height,
+        previous: before.get(row.dataset.sidebarMotionRow!),
+      }
+    })
+    const firstRetained = slots.find((slot) => slot.previous)?.previous
+    if (!firstRetained) return
+
+    // Inserted rows start with zero painted height at their predecessor's
+    // bottom. All edges advance with the same easing, so adjacent rows stay
+    // disjoint while the space opens. The outer virtua boxes keep their size.
+    let previousBottom = firstRetained.top
+    // Virtua's size cache is indexed by slot and may still describe the old
+    // rows. Use the mounted heights for a contiguous destination immediately.
+    let targetTop = slots[0].top
+    const startTime = document.timeline.currentTime
+    for (const slot of slots) {
+      const { row, previous, height } = slot
+      const endTop = targetTop
+      targetTop += height
+      const startTop = Math.max(previousBottom, previous?.top ?? previousBottom)
+      const startHeight = Math.min(height, previous?.height ?? 0)
+      previousBottom = startTop + startHeight
+      const hiddenHeight = height - startHeight
+      disclosureAnimations.current.get(row)?.animation.cancel()
+      disclosureAnimations.current.delete(row)
+      if (startTop === endTop && endTop === slot.top && !hiddenHeight) continue
+      const animation = row.animate(
+        [
+          {
+            transform: `translateY(calc(${startTop}px - var(--sidebar-slot-top)))`,
+            clipPath: hiddenHeight ? `inset(0px 0px ${hiddenHeight}px)` : undefined,
+          },
+          {
+            transform: `translateY(calc(${endTop}px - var(--sidebar-slot-top)))`,
+            clipPath: hiddenHeight ? "inset(0px)" : undefined,
+          },
+        ],
+        { duration: FOLD_MOTION_MS, easing: FOLD_MOTION_EASE }
+      )
+      if (startTime !== null) animation.startTime = startTime
+      disclosureAnimations.current.set(row, { animation, hiddenHeight })
+    }
+  }, [rows, viewportEl])
+
+  useEffect(() => {
+    if (!viewportEl || typeof viewportEl.animate !== "function") return
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)")
+    const cancelDisclosure = () => {
+      if (!preference.matches) return
+      for (const row of viewportEl.querySelectorAll<HTMLElement>(DISCLOSURE_ROW)) {
+        disclosureAnimations.current.get(row)?.animation.cancel()
+      }
+    }
+    preference.addEventListener("change", cancelDisclosure)
+    return () => preference.removeEventListener("change", cancelDisclosure)
+  }, [viewportEl])
+
   const toggleFolder = useCallback((folderId: number) => {
+    captureDisclosurePositions()
     setFolderExpanded((prev) => {
       const next = { ...prev, [folderId]: !(prev[folderId] ?? true) }
       saveFolderExpanded(next)
       return next
     })
-  }, [])
+  }, [captureDisclosurePositions])
 
   // Toggle a container repo's "root" sub-group (its own sessions). Session-only,
   // so unlike `toggleFolder` there is no persistence write.
   const toggleRootGroup = useCallback((repoId: number) => {
+    captureDisclosurePositions()
     setRootGroupCollapsed((prev) => {
       const next = new Set(prev)
       if (next.has(repoId)) next.delete(repoId)
       else next.add(repoId)
       return next
     })
-  }, [])
+  }, [captureDisclosurePositions])
 
   // Lazily fetch a conversation's direct delegation children into the cache.
   // Deduped against both the cache and in-flight requests so a re-toggle or the
@@ -2193,7 +2313,7 @@ export function SidebarConversationList({
       // Selecting a conversation returns to the conversation workspace if a
       // workbench route (e.g. Automations) was taking over the content region.
       openConversations()
-      openTab(folderId, id, agentType as Parameters<typeof openTab>[2], false)
+      openTab(folderId, id, agentType as Parameters<typeof openTab>[2], true)
     },
     [openTab, openConversations]
   )
@@ -2252,12 +2372,8 @@ export function SidebarConversationList({
   )
 
   const handleNewConversation = useCallback(() => {
-    openAgentsHome(
-      activeFolder && activeFolder.kind !== "chat"
-        ? { projectId: activeFolder.id }
-        : undefined
-    )
-  }, [activeFolder, openAgentsHome])
+    openAgentsHome()
+  }, [openAgentsHome])
 
   const handleNewConversationForFolder = useCallback(
     (folderId: number) => {
@@ -2765,8 +2881,9 @@ export function SidebarConversationList({
   }, [])
 
   const handleSelectFolderForAgents = useCallback(
-    (folderId: number) => openAgentsHome({ projectId: folderId }),
-    [openAgentsHome]
+    (folderId: number) =>
+      openAgentsHome({ projectId: folderId, targetGroup: requestedTargetGroup ?? undefined }),
+    [openAgentsHome, requestedTargetGroup]
   )
 
   // Each dialog reports every folder it opens. The target is read from this
@@ -2938,10 +3055,12 @@ export function SidebarConversationList({
         onSelectForAgents={
           routeId === "agents" ? handleSelectFolderForAgents : undefined
         }
-        selectedForAgents={
-          routeId === "agents" &&
-          agentsHomeProjectId === folderId &&
-          !scopeShownBelow
+        onSelectProject={selectProject}
+        selectedForProject={
+          requestedProjectId == null
+            ? routeId === "agents" ? false : undefined
+            : (requestedProjectId === folderId && !scopeShownBelow) ||
+              Boolean(foldedScopes?.includes(requestedProjectId))
         }
         // "Move to group" only on real, reorderable folder headers. A worktree
         // sub-group and a container's "root" sub-group follow their repo and
@@ -3462,13 +3581,19 @@ export function SidebarConversationList({
                     ref={virtualizerRef}
                     scrollRef={viewportRef}
                     data={rows}
+                    item={SidebarVirtualSlot}
                     itemSize={32}
                     bufferSize={400}
                     onScroll={handleVirtuaScroll}
                   >
-                    {(row: SidebarRow) => (
-                      <div key={rowKey(row)}>{renderRow(row)}</div>
-                    )}
+                    {(row: SidebarRow) => {
+                      const key = rowKey(row)
+                      return (
+                        <div key={key} data-sidebar-motion-row={key}>
+                          {renderRow(row)}
+                        </div>
+                      )
+                    }}
                   </Virtualizer>
                 ) : (
                   <div className="flex flex-col gap-1.5 pt-1">
@@ -3615,7 +3740,10 @@ export function SidebarConversationList({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleRemoveFolderConfirm}>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={handleRemoveFolderConfirm}
+            >
               {tCommon("confirm")}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -3677,7 +3805,10 @@ export function SidebarConversationList({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void confirmDeleteGroup()}>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => void confirmDeleteGroup()}
+            >
               {tCommon("confirm")}
             </AlertDialogAction>
           </AlertDialogFooter>

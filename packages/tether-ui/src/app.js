@@ -6,17 +6,32 @@ import { createSettingsPanel } from './settings-panel.js'
 import { createTeamManagementPage } from './team-management.js'
 import { createTransferPage } from './transfer-page.js'
 import { createTerminalDock } from './terminal-dock.js'
-import { createAgentsPage } from './agents-page.js'
+import { CODEG_EDITOR_PREFERENCES_KEY, createAgentsPage, readCodegEditorPreferences } from './agents-page.js'
 import { createUiControls } from './ui-controls.js'
 import { createFloatingWindow } from './floating-window.js'
 import { createSpreadsheetEditor, trimWorkbookForSave } from './spreadsheet-editor.js'
 import { TetherFolderPickDialog } from './tether-folder-pick-dialog.js'
 import { createGlyph } from './tether-glyph.js'
 import { createImageViewer } from './image-viewer.js'
+import { createUiOverlays, overlayMotionDuration } from './ui-overlays.js'
+import {
+  DEFAULT_REMOTE_FLAGS,
+  buildClientBootstrapPath,
+  buildClientBootstrapUrl,
+  isUpdateActionHash,
+  normalizeClientBootstrapPayload,
+  noticeDismissKey,
+  resolveUpdateNotesModalState,
+  selectVisibleNotices,
+  createClientNoticesComponents
+} from './client-notices.js'
+import * as FileTabMotion from 'motion/react'
+import { TAB_MOTION_CSS, tabLayoutTransition } from '../../../third_party/codeg/src/lib/tether-tab-motion.mjs'
+import { GLASS_SURFACE, MENU_SURFACE_CSS } from '../../../third_party/codeg/src/lib/tether-menu-surface.mjs'
 import {
   DESIGN_TOKENS, TYPOGRAPHY_SCALE, ICON_METRICS, SPACING_SCALE,
-  RADIUS_SCALE, MOTION_TOKENS, SURFACE_PALETTES, OS_NODE_PALETTE,
-  LIQUID_GLASS_STYLE, injectDesignTokenVars
+  RADIUS_SCALE, MOTION_TOKENS, DIALOG_TOKENS, SURFACE_PALETTES, OS_NODE_PALETTE,
+  LIQUID_GLASS_STYLE, FEEDBACK_DURATIONS, injectDesignTokenVars
 } from './design-tokens.js'
 import { invalidateDirectory, peekDirectory, rememberDirectory } from './file-cache.js'
 // 客户端 guest 注入用的目录 flow（构建时由 build-web.mjs 以函数形式内嵌，见 scripts/build-web.mjs）。
@@ -249,6 +264,49 @@ export async function fetchApiJsonForAuthority(path, init, options, requestGener
 
 export function nativeSurfaceAuthorityKey(surfaceBase, hubUrl, activeBase, generation) {
   return [surfaceBase || '', hubUrl || '', activeBase || '', generation].join('|')
+}
+
+export function shouldKeepNativeSurfaceDuringTransientOffline({ online, offlineGrace, isLocalApp, state }) {
+  if (online) return true
+  if (offlineGrace) return true
+  if (isLocalApp && state && state.localDirect === true
+      && ['native-document-loading', 'native-document-loaded'].includes(state.status)) {
+    return true
+  }
+  return false
+}
+
+export function resolveDshStatusCapsuleState({
+  online,
+  visible,
+  grantId,
+  bindingUnavailable,
+  accountInstance,
+  loginState,
+  hasLoginControl = false,
+  hasUpdateAction = false,
+  installing = false,
+  error = '',
+  dismissedKey = '',
+  deviceId = '',
+  upgradeStage = '',
+  candidateVersion = '',
+} = {}) {
+  const dismissKey = [deviceId || '', loginState || '', upgradeStage || '', candidateVersion || '', error || ''].join('|')
+  if (bindingUnavailable) {
+    return { visible: true, mode: 'reopen', rightPx: 14, bottomPx: 12, dismissKey }
+  }
+  if (!online || !visible || !grantId || (!accountInstance && !installing)) {
+    return { visible: false, mode: 'none', rightPx: 14, bottomPx: 12, dismissKey }
+  }
+  const hasAction = !!(hasLoginControl || hasUpdateAction || installing || error || loginState === 'logged_out')
+  if (!hasAction) {
+    return { visible: false, mode: 'none', rightPx: 14, bottomPx: 12, dismissKey }
+  }
+  if (!installing && dismissedKey && dismissedKey === dismissKey) {
+    return { visible: false, mode: 'dismissed', rightPx: 14, bottomPx: 12, dismissKey }
+  }
+  return { visible: true, mode: 'status', rightPx: 14, bottomPx: 12, dismissKey }
 }
 
 export function apiCandidatesForAuthority(activeBase, candidates, explicitAuthority = '') {
@@ -586,12 +644,24 @@ export function deviceAfterLocalIdentity(current, localDeviceId, manuallySelecte
   return devices.some((device) => device && device.device_id === localDeviceId) ? localDeviceId : current
 }
 
+// Resolve the ordinary selection after loading the device list.
+function resolveLoadedDevice({ current, savedDeviceId, scopeChanged, localDeviceId, devices }) {
+  const list = Array.isArray(devices) ? devices : []
+  const has = (id) => !!id && list.some((device) => device && device.device_id === id)
+  if (savedDeviceId && has(savedDeviceId)) return { deviceId: savedDeviceId, manuallySelected: true }
+  if (!scopeChanged && current && has(current)) return { deviceId: current, manuallySelected: null }
+  const localPick = has(localDeviceId) ? localDeviceId : ''
+  const online = list.find((device) => device && device.online)
+  const deviceId = localPick || (online && online.device_id) || ((list[0] || {}).device_id || '')
+  return { deviceId, manuallySelected: false }
+}
+
 export function hubUnavailableLocalState(current, localDeviceId, platform = '') {
   if (!localDeviceId || (current && Array.isArray(current.devices))) return null
   return {
     devices: [{
       device_id: localDeviceId,
-      name: '本机',
+      name: localDeviceId,
       online: true,
       local: true,
       platform: String(platform || ''),
@@ -1207,28 +1277,39 @@ export function MinimalUpdateButton({ React, h, api, post, deviceId, localDevice
       }))
   }
   const overlay = job && job.status !== 'done' && detailsOpen ? h('div', {
-    role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Tether 更新',
+    className: 'tether-dialog-backdrop tether-ui-dialog-backdrop',
+    onClick: (event) => { if (event && event.target === event.currentTarget) setDetailsOpen(false) },
     style: {
-      position: 'fixed', inset: 0, zIndex: 2147483000, display: 'grid', placeItems: 'center',
-      background: 'rgba(255,255,255,0.72)', backdropFilter: 'blur(18px)', WebkitBackdropFilter: 'blur(18px)'
+      position: 'fixed', inset: 0, zIndex: 2147483000, display: 'grid', placeItems: 'center', padding: 24,
+      backdropFilter: 'blur(18px)', WebkitBackdropFilter: 'blur(18px)'
     }
-  }, h('div', { style: { width: 'min(420px, calc(100vw - 48px))', display: 'grid', gap: 14, justifyItems: 'stretch', color: C.ink } },
-    h('div', { style: { fontSize: 15, fontWeight: 600, textAlign: 'center' } }, jobFailed ? '更新失败' : '正在更新 Tether'),
-    h('div', { style: { height: 6, borderRadius: 999, background: 'rgba(16,24,40,0.10)', overflow: 'hidden' } },
+  }, h('div', {
+    role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Tether 更新',
+    className: 'tether-dialog-surface tether-ui-dialog-panel',
+    onClick: (event) => { if (event && typeof event.stopPropagation === 'function') event.stopPropagation() },
+    style: {
+      width: 'min(420px, calc(100vw - 48px))', display: 'grid', gap: 12, padding: 16,
+      borderRadius: 16, justifyItems: 'stretch', textAlign: 'left', color: C.ink
+    }
+  },
+    h('div', { style: { fontSize: 15, fontWeight: 600, textAlign: 'left' } }, jobFailed ? '更新失败' : '正在更新 Tether'),
+    h('div', { style: { height: 6, borderRadius: 999, background: 'var(--tether-dialog-soft, rgba(16,24,40,0.10))', overflow: 'hidden' } },
       h('div', { style: { width: percent + '%', height: '100%', borderRadius: 999, background: C.blue, transition: 'width 240ms ease' } })),
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, color: C.sub, fontSize: 12 } },
       h('span', { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, statusText),
       h('span', { className: 'tether-num' }, percent + '%')),
-    error ? h('div', { role: 'alert', style: { color: C.red, fontSize: 12, textAlign: 'center' } }, error) : null,
-    h('div', { style: { display: 'flex', justifyContent: 'center', gap: 8 } },
-      jobFailed ? h('button', {
-        type: 'button', disabled: disabled || busy || submitting, onClick: retry,
-        style: { border: 0, borderRadius: 7, background: C.blue, color: '#fff', padding: '7px 18px', fontSize: 12, cursor: 'pointer' }
-      }, '重试') : null,
+    error ? h('div', { role: 'alert', style: { color: C.red, fontSize: 12, textAlign: 'left' } }, error) : null,
+    h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 } },
       jobFailed || activeJob ? h('button', {
         type: 'button', onClick: () => setDetailsOpen(false),
-        style: { border: 0, borderRadius: 7, background: 'transparent', color: C.sub, padding: '7px 14px', fontSize: 12, cursor: 'pointer' }
-      }, jobFailed ? '关闭' : '后台更新') : null))) : null
+        className: 'tether-dialog-btn-cancel',
+        style: { borderRadius: 6, cursor: 'pointer' }
+      }, jobFailed ? '关闭' : '后台更新') : null,
+      jobFailed ? h('button', {
+        type: 'button', disabled: disabled || busy || submitting, onClick: retry,
+        className: 'tether-dialog-btn-primary',
+        style: { borderRadius: 6, background: C.blue, color: '#fff', cursor: 'pointer' }
+      }, '重试') : null))) : null
   const restoreDetails = hasOpenJob && !available && !detailsOpen ? h('button', {
     type: 'button', onClick: () => setDetailsOpen(true),
     'aria-label': '查看更新状态', title: statusLabel,
@@ -1250,12 +1331,39 @@ export function MinimalUpdateButton({ React, h, api, post, deviceId, localDevice
 }
 
 export function createTetherPanel({ React, Native, host, EditorRuntime }) {
+    const { Reorder: FileTabReorder } = FileTabMotion
+    const useFileTabReducedMotion = () => {
+      const [reduced, setReduced] = React.useState(() => (
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          : false
+      ))
+      React.useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
+        const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
+        const onChange = () => setReduced(mq.matches)
+        onChange()
+        if (typeof mq.addEventListener === 'function') {
+          mq.addEventListener('change', onChange)
+          return () => mq.removeEventListener('change', onChange)
+        }
+        return undefined
+      }, [])
+      return reduced
+    }
     const h = React.createElement
     const Connection = createConnectionPanel(React)
     const Settings = createSettingsPanel(React)
     const TeamManagementPage = createTeamManagementPage(React)
     const { StyledSelect, ToggleSwitch, updateSlidingHighlight } = createUiControls(React)
-    const { FloatingWindow } = createFloatingWindow(React)
+    const { FloatingWindow, MotionDialog } = createFloatingWindow(React)
+    const { TetherMenu, ModalDialog, ConfirmDialog, useConfirmDialog } = createUiOverlays(React, {
+      createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
+        ? globalThis.__tetherCreatePortal
+        : (typeof globalThis !== 'undefined' && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === 'function'
+          ? globalThis.ReactDOM.createPortal
+          : null)
+    })
     const SpreadsheetEditor = createSpreadsheetEditor(React)
     const ImageViewer = createImageViewer(React)
     const PANEL_ID = 'tether'
@@ -1288,19 +1396,18 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       shadow: 'var(--dsw-elevation-panel, 0 8px 24px rgba(16, 24, 40, 0.12))'
     }
 
-    const classifyNoticeLevel = (text) => {
-      const msg = String(text || '')
-      if (/失败|错误|拒绝|无效|超时|不可达|不能|未保存|error|fail/i.test(msg)) return 'error'
-      if (/已被其他程序修改|未能在线重载|无法在线重启|请重新登录|待更新|warn/i.test(msg)) return 'warning'
-      if (/^(Saved |Policy updated|已保存|已接入|登录成功|已重命名|已复制|已粘贴|已请求|插件更新已立即生效|插件已安装)/.test(msg)) return 'success'
-      return 'info'
-    }
     const normalizeToastValue = (value, explicitLevel) => {
       if (!value) return ''
-      const text = typeof value === 'string' ? value : String(value.text || '')
+      const source = typeof value === 'object' && value !== null ? value : {}
+      const text = typeof value === 'string' ? value : String(source.text || '')
       if (!text) return ''
-      const level = explicitLevel || (typeof value === 'object' && value.level) || classifyNoticeLevel(text)
-      return { text, level }
+      const requestedLevel = explicitLevel || source.level
+      const level = Object.prototype.hasOwnProperty.call(FEEDBACK_DURATIONS, requestedLevel) ? requestedLevel : 'info'
+      return { ...source, text, level }
+    }
+    const feedbackDuration = (value) => {
+      const level = typeof value === 'string' ? 'info' : value && value.level
+      return FEEDBACK_DURATIONS[level] || FEEDBACK_DURATIONS.info
     }
 
     let apiBaseList = host && host.apiBases ? host.apiBases() : [BASE]
@@ -1414,12 +1521,13 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       }, h(Glyph, { name: iconName, size }))
     }
 
-    function DeviceSwitcher({ devices, value, onChange, onOpenNetwork }) {
+    function DeviceSwitcher({ devices, value, onChange, onOpenNetwork, pinned = false }) {
       const [open, setOpen] = React.useState(false)
       const [menuRect, setMenuRect] = React.useState(null)
       const root = React.useRef(null)
       const listRef = React.useRef(null)
-      const current = devices.find((item) => item.device_id === value) || devices[0]
+      const current = devices.find((item) => item.device_id === value)
+        || (pinned ? { device_id: value } : devices[0])
       const updateRect = React.useCallback(() => {
         if (!root.current || typeof window === 'undefined') return
         const rect = root.current.getBoundingClientRect()
@@ -1475,7 +1583,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         h('div', {
           ref: listRef,
           role: 'listbox',
-          className: 'tether-glass tether-scroll',
+          className: 'tether-menu-surface tether-scroll',
           style: {
             position: 'fixed',
             top: menuRect ? menuRect.top : 42,
@@ -1919,9 +2027,9 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         --tether-radius-sm: ${RADIUS_SCALE.sm}px; --tether-radius-md: ${RADIUS_SCALE.md}px; --tether-radius-lg: ${RADIUS_SCALE.lg}px;
         --tether-ease: ${MOTION_TOKENS.ease};
         --tether-duration-fast: ${MOTION_TOKENS.fast}; --tether-duration-normal: ${MOTION_TOKENS.normal};
-        --tether-glass-bg: rgba(255, 255, 255, 0.86);
-        --tether-glass-border: rgba(16, 24, 40, 0.10);
-        --tether-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+        --tether-glass-bg: rgba(${GLASS_SURFACE.lightTint}, ${GLASS_SURFACE.lightOverlayAlpha});
+        --tether-glass-border: ${GLASS_SURFACE.lightBorder};
+        --tether-glass-highlight: ${GLASS_SURFACE.lightHighlight};
         --tether-glass-shadow: 0 12px 32px rgba(16, 24, 40, 0.16), 0 2px 6px rgba(16, 24, 40, 0.08);
         --tether-topbar-bg: #e6eaef;
         --tether-activity-bg: #e6eaef;
@@ -1941,8 +2049,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         --tether-table-head: color-mix(in srgb, var(--dsw-alias-label-primary, #101828) 5%, var(--dsw-alias-bg-base, #ffffff));
         --tether-table-grid: color-mix(in srgb, var(--dsw-alias-label-primary, #101828) 6%, transparent);
         --tether-tab-bg: #ffffff; }
-      body[data-ds-dark-theme] .tether-root {
-        --tether-strong: 500; --tether-strong-2: 520; --tether-body: 400;
+      [data-ds-dark-theme] :is(.tether-root, .tether-menu-surface, .tether-dialog-surface) {
         --dsw-alias-bg-base: #121418;
         --dsw-alias-bg-layer-1: #1B1E24;
         --dsw-alias-bg-layer-2: #252931;
@@ -1952,6 +2059,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         --dsw-alias-label-primary: #E6E8EC;
         --dsw-alias-label-secondary: #CBD2DC;
         --dsw-alias-label-tertiary: #9CA3AF;
+        --dsw-alias-button-primary-fill: #E6E8EC;
+        --dsw-alias-label-primary-inverted: #121418;
         --dsw-alias-border-l1: rgba(255, 255, 255, 0.08);
         --dsw-alias-border-l2: rgba(255, 255, 255, 0.14);
         --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.06);
@@ -1960,9 +2069,12 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         --dsw-alias-state-success-primary: #4ADE80;
         --dsw-alias-state-error-primary: #F87171;
         --dsw-alias-state-warn-primary: #FBBF24;
-        --tether-glass-bg: rgba(37, 41, 49, 0.84);
-        --tether-glass-border: rgba(255, 255, 255, 0.10);
-        --tether-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      }
+      [data-ds-dark-theme] .tether-root {
+        --tether-strong: 500; --tether-strong-2: 520; --tether-body: 400;
+        --tether-glass-bg: rgba(${GLASS_SURFACE.darkTint}, ${GLASS_SURFACE.darkOverlayAlpha});
+        --tether-glass-border: ${GLASS_SURFACE.darkBorder};
+        --tether-glass-highlight: ${GLASS_SURFACE.darkHighlight};
         --tether-glass-shadow: 0 16px 36px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
         --tether-topbar-bg: #121418;
         --tether-activity-bg: #121418;
@@ -1979,7 +2091,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         --tether-tabstrip: #1B1E24;
         --tether-tab-bg: #121418;
         --tether-split: rgba(255, 255, 255, 0.08); }
-      .tether-glass { background: var(--tether-glass-bg) !important; backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%); border: 1px solid var(--tether-glass-border) !important; box-shadow: var(--tether-glass-highlight), var(--tether-glass-shadow) !important; color: var(--dsw-alias-label-primary, #101828); }
+      .tether-glass { background: var(--tether-glass-bg) !important; backdrop-filter: ${GLASS_SURFACE.backdropFilter}; -webkit-backdrop-filter: ${GLASS_SURFACE.backdropFilter}; border: 1px solid var(--tether-glass-border) !important; box-shadow: var(--tether-glass-highlight), var(--tether-glass-shadow) !important; color: var(--dsw-alias-label-primary, #101828); }
+      .tether-select-search::placeholder { color: var(--dsw-alias-label-tertiary, #667085); opacity: 1; }
       .tether-sidebar { background: var(--tether-explorer-bg) !important; transition: transform var(--tether-duration-normal) var(--tether-ease), opacity var(--tether-duration-fast) var(--tether-ease); }
       .tether-topbar { min-height: 40px; background: var(--tether-topbar-bg) !important; -webkit-app-region: drag; }
       .tether-topbar button, .tether-topbar input, .tether-topbar [role="button"], .tether-topbar a { -webkit-app-region: no-drag; }
@@ -2001,21 +2114,18 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       .tether-side-split { touch-action: none; }
       .tether-side-split::after { content: ''; position: absolute; top: 0; bottom: 0; left: 4px; width: 1px; background: transparent; transition: width 120ms ease, left 120ms ease, background-color 120ms ease; }
       .tether-side-split:hover::after, .tether-side-split[data-active=true]::after { left: 3px; width: 3px; border-radius: 2px; background: var(--tether-focus); opacity: .55; }
-      .tether-tabbar { user-select: none; align-items: flex-end !important; padding: 5px 10px 0; background: var(--tether-tabstrip) !important; }
-      .tether-tab { color: var(--tether-chrome-ink); border-radius: 9px 9px 0 0; box-shadow: 0 2px 0 var(--tether-tab-bg); transition: background-color 140ms var(--tether-ease), color 140ms var(--tether-ease); }
-      .tether-tab::before { content: ''; position: absolute; left: -7px; bottom: 0; width: 7px; height: 7px; pointer-events: none; background: radial-gradient(circle at 0 0, transparent 7px, var(--tether-tab-bg) 7.4px); }
-      .tether-tab::after { content: ''; position: absolute; right: -7px; bottom: 0; width: 7px; height: 7px; pointer-events: none; background: radial-gradient(circle at 100% 0, transparent 7px, var(--tether-tab-bg) 7.4px); }
+      ${TAB_MOTION_CSS}
+      ${MENU_SURFACE_CSS}
+      .tether-tabbar { --tether-tab-surface: var(--tether-tab-bg); --tether-tab-close-hover: var(--tether-chrome-hover); flex: 0 0 auto; height: 2.5rem; user-select: none; background: var(--tether-tabstrip); }
+      .tether-tabbar .tether-tab-strip-items { flex: 0 1 calc(var(--tether-tab-width) + 2 * var(--tether-tab-corner)); }
+      .tether-tabbar .browser-tab-content { background: var(--tether-tab-surface); color: var(--tether-chrome-ink); }
+      .tether-tabbar .browser-tab-close { cursor: pointer; font-size: 1rem; line-height: 1; }
       .tether-file-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 18px; box-sizing: border-box; padding: 0 4px; border-radius: 5px; background: color-mix(in srgb, var(--tether-chrome-ink) 8%, transparent); color: var(--tether-chrome-muted); font-size: 9px; font-weight: 600; line-height: 1; letter-spacing: .03em; }
-      .tether-tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; letter-spacing: -0.01em; }
-      .tether-tab-close { opacity: 0; transition: opacity 120ms var(--tether-ease), background-color 120ms var(--tether-ease); }
       @keyframes tether-progress-fade-collapse {
         0%, 72% { opacity: 1; max-height: 52px; transform: translate3d(0, 0, 0); }
         100% { opacity: 0; max-height: 0; margin-top: 0; transform: translate3d(0, -4px, 0); }
       }
       .tether-update-progress-done { overflow: hidden; animation: tether-progress-fade-collapse 1200ms var(--tether-ease) forwards; }
-      .tether-tab:hover .tether-tab-close, .tether-tab:focus-within .tether-tab-close { opacity: 1; }
-      .tether-tab[data-dirty=true] .tether-tab-close { opacity: 1; }
-      .tether-tab-close:hover { background: var(--tether-chrome-hover) !important; color: var(--tether-chrome-ink) !important; }
       .tether-monaco-editor .monaco-editor .margin::after { content: ''; position: absolute; z-index: 5; top: 0; right: 0; bottom: 0; width: 13px; box-sizing: border-box; background: var(--tether-workbench-bg); pointer-events: none; }
       .tether-scroll { scrollbar-width: thin; scrollbar-color: transparent transparent; overscroll-behavior: contain; }
       .tether-scroll:hover { scrollbar-color: var(--dsw-alias-scrollbar-hover-l1, #cbd5e1) transparent; }
@@ -2166,6 +2276,9 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       h('circle', { cx: 21.4, cy: 22.7, r: 2.8, fill: '#0f172a', stroke: '#f59e0b', strokeWidth: 1.7 }))
 
     const Glyph = createGlyph(React)
+    const { NoticeBannerBar, NoticeToastCard, ServerNoticeModal, ReleaseNotesUpdateModal } = createClientNoticesComponents(React, {
+      C, Glyph, ModalDialog, DIALOG_TOKENS
+    })
 
     function ActivityBar({ active, collapsed, onSelect, onPermissions, permissionsOpen, onAppSettings, appSettingsOpen, onAccount, accountEmail = '', accountAvatar = '' }) {
       const accountInitial = String(accountEmail || '').trim().charAt(0).toUpperCase()
@@ -2311,7 +2424,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       return (edges || []).some((edge) => edge && networkEdgeKey(edge.from, edge.to) === key)
     }
 
-    function NetworkGraph({ devices, edges = [], localId, selectedId, detailOpen = false, connectRequest = null, onSelect, onOpen, onOpenDetails, onToggleEdge, onContextMenu }) {
+    function NetworkGraph({ devices, edges = [], localId, selectedId, detailOpen = false, connectRequest = null, onOpen, onOpenDetails, onToggleEdge, onContextMenu }) {
       const stage = React.useRef(null)
       const nodesRef = React.useRef([])
       const dragRef = React.useRef(null)
@@ -2327,7 +2440,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const [stageSize, setStageSize] = React.useState({ w: 1000, h: 650 })
       const [connectMode, setConnectMode] = React.useState(false)
       const [connectFrom, setConnectFrom] = React.useState('')
-      const [selectedEdgeKey, setSelectedEdgeKey] = React.useState('')
+      const [edgeMenu, setEdgeMenu] = React.useState(null)
       const [dragLine, setDragLine] = React.useState(null)
       const fitToViewport = React.useCallback(() => {
         setZoom(1)
@@ -2496,7 +2609,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const cardHalfW = glassCard ? 114 : (compact ? 18 : 82)
       const cardHalfH = glassCard ? 36 : (compact ? 18 : 22)
       const padLeftPx = cardHalfW + 16
-      const padRightPx = (detailOpen ? 316 : 0) + cardHalfW + 16
+      const padRightPx = cardHalfW + 16
       const padTopPx = cardHalfH + 16
       const padBottomPx = cardHalfH + 46
       const minX = clamp((padLeftPx / Math.max(360, stageSize.w)) * 100, 8, 42)
@@ -2532,7 +2645,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       }
       const chooseConnect = (item) => {
         if (!item) return
-        if (onSelect) onSelect(item)
         if (!connectFrom) { setConnectFrom(item.device_id); return }
         if (connectFrom === item.device_id) { setConnectFrom(''); return }
         if (onToggleEdge) onToggleEdge({ from: connectFrom, to: item.device_id }, true)
@@ -2555,8 +2667,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           return
         }
         dragRef.current = {
-          kind: 'move', id: item.device_id, item, lastX: node ? node.x : 50, lastY: node ? node.y : 50,
-          startX: node ? node.x : 50, startY: node ? node.y : 50, vx: 0, vy: 0, moved: false
+          kind: 'move', id: item.device_id, lastX: node ? node.x : 50, lastY: node ? node.y : 50,
+          vx: 0, vy: 0
         }
         event.currentTarget.setPointerCapture?.(event.pointerId)
         kick()
@@ -2583,7 +2695,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const scale = Math.max(0.1, posZoom * fitFactor)
         const x = clamp(50 + (((event.clientX - rect.left) / rect.width * 100) - viewCenterX - pan.x) / scale, 4, 96)
         const y = clamp(50 + (((event.clientY - rect.top) / rect.height * 100) - viewCenterY - pan.y) / scale, 7, 93)
-        if (Math.hypot(x - drag.startX, y - drag.startY) > 0.8) drag.moved = true
         drag.vx = x - drag.lastX
         drag.vy = y - drag.lastY
         drag.lastX = x; drag.lastY = y
@@ -2613,9 +2724,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             onToggleEdge({ from: drag.id, to: targetNode.id }, !exists)
           }
           return
-        }
-        if (!drag.moved && drag.item) {
-          if (onSelect) onSelect(drag.item)
         }
         saveStoredPositions(centerIdRef.current, nodesRef.current)
         kick()
@@ -2652,22 +2760,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           rightName: (rightItem && (rightItem.name || rightItem.device_id)) || edge.to
         })
       }
-      const selectedPair = selectedEdgeKey ? edgePairs.find((pair) => pair.key === selectedEdgeKey) || null : null
-      React.useEffect(() => {
-        if (!selectedPair) return undefined
-        const onKey = (event) => {
-          if (event.key === 'Escape') { setSelectedEdgeKey(''); return }
-          if (event.key === 'Delete' || event.key === 'Backspace') {
-            if (event.target && ['INPUT', 'TEXTAREA'].includes(event.target.tagName)) return
-            event.preventDefault()
-            if (onToggleEdge) onToggleEdge({ from: selectedPair.from.id, to: selectedPair.to.id }, false)
-            setSelectedEdgeKey('')
-          }
-        }
-        window.addEventListener('keydown', onKey)
-        return () => window.removeEventListener('keydown', onKey)
-      }, [selectedPair, onToggleEdge])
-      const hudRight = detailOpen ? 320 : 12
+      const hudRight = detailOpen ? 'calc(var(--tether-network-detail-width) + 20px)' : 12
       const svgW = Math.max(1, Math.round(stageSize.w || 1000))
       const svgH = Math.max(1, Math.round(stageSize.h || 650))
       const maskId = maskIdRef.current
@@ -2693,7 +2786,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           if (event.target && event.target.closest && event.target.closest('button, [data-network-node="true"]')) return
           fitToViewport()
         },
-        onClick: () => { if (selectedEdgeKey) setSelectedEdgeKey('') },
         style: { position: 'absolute', inset: 0, overflow: 'hidden', touchAction: 'none', cursor: panning ? 'grabbing' : 'default' }
       },
         h('button', {
@@ -2743,20 +2835,21 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               const points = linkPoints(screen(pair.from), screen(pair.to), pair.from.id, pair.to.id)
               if (!points) return null
               const pxPoints = { x1: toPxX(points.x1), y1: toPxY(points.y1), x2: toPxX(points.x2), y2: toPxY(points.y2) }
-              const edgeSelected = pair.key === selectedEdgeKey
               return h('g', { key: 'edge:' + pair.key },
-                h('title', null, pair.leftName + ' ↔ ' + pair.rightName + (edgeSelected ? ' · 按 Delete 或点中点断开' : ' · 点击选中连线')),
+                h('title', null, pair.leftName + ' ↔ ' + pair.rightName + ' · 右键断开'),
                 h('line', {
                   ...pxPoints, stroke: 'transparent', strokeWidth: 12, vectorEffect: 'non-scaling-stroke',
                   style: { cursor: 'pointer', pointerEvents: 'stroke' },
-                  onClick: (event) => {
-                    event.stopPropagation()
-                    setSelectedEdgeKey((current) => current === pair.key ? '' : pair.key)
+                  onPointerDown: (event) => event.stopPropagation(),
+                  onDoubleClick: (event) => event.stopPropagation(),
+                  onContextMenu: (event) => {
+                    event.preventDefault(); event.stopPropagation()
+                    setEdgeMenu({ x: event.clientX, y: event.clientY, edge: pair.edge })
                   }
                 }),
                 h('line', {
-                  ...pxPoints, stroke: edgeSelected ? C.blue : C.sub, strokeWidth: edgeSelected ? 2 : (zoom > 1 ? 1.15 : 1.2), vectorEffect: 'non-scaling-stroke',
-                  strokeDasharray: pair.online ? undefined : '4 5', opacity: edgeSelected ? 0.95 : (pair.online ? 0.72 : 0.42),
+                  ...pxPoints, stroke: C.sub, strokeWidth: zoom > 1 ? 1.15 : 1.2, vectorEffect: 'non-scaling-stroke',
+                  strokeDasharray: pair.online ? undefined : '4 5', opacity: pair.online ? 0.72 : 0.42,
                   style: { pointerEvents: 'none' }
                 }))
             }),
@@ -2767,31 +2860,15 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             }) : null
           )
         ),
-        edgePairs.filter((pair) => pair.key === selectedEdgeKey).map((pair) => {
-          const left = screen(pair.from)
-          const right = screen(pair.to)
-          const midX = (left.x + right.x) / 2
-          const midY = (left.y + right.y) / 2
-          if (nodes.some((node) => Math.hypot(node.x - midX, node.y - midY) < 9)) return null
-          return h('button', {
-            key: 'mid:' + pair.key, type: 'button',
-            title: '断开 ' + pair.leftName + ' ↔ ' + pair.rightName,
-            'aria-label': '断开 ' + pair.leftName + ' ↔ ' + pair.rightName,
-            onPointerDown: (event) => event.stopPropagation(),
-            onClick: (event) => {
-              event.stopPropagation()
-              if (onToggleEdge) onToggleEdge({ from: pair.from.id, to: pair.to.id }, false)
-              setSelectedEdgeKey('')
-            },
-            className: 'tether-glass tether-hover',
-            style: {
-              position: 'absolute', left: midX + '%', top: midY + '%',
-              transform: 'translate(-50%, -50%)', zIndex: 4, height: 24, padding: '0 8px',
-              display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 999,
-              color: C.red, fontSize: 11, cursor: 'pointer'
+        h(TetherMenu, { menu: edgeMenu, onClose: () => setEdgeMenu(null), label: '连接操作' },
+          (menu) => h('button', {
+            type: 'button', role: 'menuitem', 'data-variant': 'destructive', className: 'tether-hover',
+            style: { width: '100%', border: 0, borderRadius: 6, padding: '6px 10px', background: 'transparent', textAlign: 'left', cursor: 'pointer' },
+            onClick: () => {
+              setEdgeMenu(null)
+              if (onToggleEdge) onToggleEdge(menu.edge, false)
             }
-          }, h(Glyph, { name: 'link', size: 11 }), '断开')
-        }),
+          }, '断开连接')),
         nodes.map((node) => {
           const item = lookup.get(node.id) || { device_id: node.id, name: node.id, online: false }
           const isCenter = center && center.id === node.id
@@ -2958,27 +3035,59 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
 
     function NetworkDetailPanel({ device, devices, edges, localId, onToggleEdge, onClose, onOpen, onOpenManager }) {
       const [search, setSearch] = React.useState('')
+      const [retainedDevice, setRetainedDevice] = React.useState(null)
+      const [visible, setVisible] = React.useState(false)
+      const open = !!device
+      React.useEffect(() => {
+        let firstFrame = 0
+        let nextFrame = 0
+        let timer = 0
+        if (device) {
+          setRetainedDevice(device)
+          firstFrame = requestAnimationFrame(() => {
+            nextFrame = requestAnimationFrame(() => setVisible(true))
+          })
+        } else {
+          setVisible(false)
+          timer = setTimeout(() => setRetainedDevice(null), overlayMotionDuration(MOTION_TOKENS.fast))
+        }
+        return () => {
+          cancelAnimationFrame(firstFrame)
+          cancelAnimationFrame(nextFrame)
+          clearTimeout(timer)
+        }
+      }, [device])
+      const shown = device || retainedDevice
+      if (!shown) return null
       const term = search.trim().toLowerCase()
       const others = devices
-        .filter((item) => item.device_id !== device.device_id)
+        .filter((item) => item.device_id !== shown.device_id)
         .filter((item) => !term || String(item.name || '').toLowerCase().includes(term) || String(item.device_id).toLowerCase().includes(term))
         .sort((left, right) => (right.online ? 1 : 0) - (left.online ? 1 : 0)
           || String(left.name || left.device_id).localeCompare(String(right.name || right.device_id)))
-      const connected = others.filter((item) => networkEdgeConnected(edges, device.device_id, item.device_id)).length
+      const connected = others.filter((item) => networkEdgeConnected(edges, shown.device_id, item.device_id)).length
       return h('aside', {
+        'aria-label': '节点详情',
+        'data-network-detail': true,
+        'aria-hidden': !open,
+        className: 'tether-ui-dialog-panel',
         style: {
-          position: 'absolute', top: 8, right: 8, bottom: 8, width: 300, zIndex: 8, overflow: 'hidden',
+          position: 'absolute', top: 8, right: 8, bottom: 8, width: 'var(--tether-network-detail-width)', zIndex: 8, overflow: 'hidden',
           display: 'flex', flexDirection: 'column', borderRadius: 12, border: '1px solid ' + C.line,
-          background: C.panel, boxShadow: '0 18px 50px rgba(16,24,40,0.22)'
+          background: C.panel, boxShadow: '0 18px 50px rgba(16,24,40,0.22)',
+          opacity: visible ? 1 : 0,
+          transform: visible ? 'translate3d(0,0,0)' : 'translate3d(12px,0,0)',
+          transition: 'opacity ' + (open ? MOTION_TOKENS.normal : MOTION_TOKENS.fast) + ' ' + MOTION_TOKENS.ease + ', transform ' + (open ? MOTION_TOKENS.normal : MOTION_TOKENS.fast) + ' ' + MOTION_TOKENS.ease,
+          pointerEvents: open ? 'auto' : 'none'
         }
       },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '12px 12px 10px', flex: '0 0 auto' } },
-          dot(device.online),
+          dot(shown.online),
           h('div', { style: { minWidth: 0, flex: '1 1 auto' } },
-            h('div', { style: { fontSize: 13, fontWeight: 'var(--tether-strong, 600)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, device.name || device.device_id),
-            h('div', { className: 'tether-num', style: { fontSize: 10.5, color: C.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, device.device_id)),
+            h('div', { style: { fontSize: 13, fontWeight: 'var(--tether-strong, 600)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, shown.name || shown.device_id),
+            h('div', { className: 'tether-num', style: { fontSize: 10.5, color: C.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, shown.device_id)),
           h('button', {
-            type: 'button', title: '打开原生工作区', 'aria-label': '打开原生工作区', onClick: () => onOpen(device), className: 'tether-hover',
+            type: 'button', title: '打开原生工作区', 'aria-label': '打开原生工作区', onClick: () => onOpen(shown), className: 'tether-hover',
             style: { width: 26, height: 26, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: C.sub, cursor: 'pointer' }
           }, h(Glyph, { name: 'monitor', size: 15 })),
           h('button', {
@@ -2995,7 +3104,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           })),
         h('div', { className: 'tether-scroll', style: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', padding: '0 8px 10px', display: 'flex', flexDirection: 'column', gap: 2 } },
           others.map((item) => {
-            const on = networkEdgeConnected(edges, device.device_id, item.device_id)
+            const on = networkEdgeConnected(edges, shown.device_id, item.device_id)
             return h('div', {
               key: item.device_id,
               style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 38, padding: '0 6px', borderRadius: 6, background: C.bg }
@@ -3006,7 +3115,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 h('div', { className: 'tether-num', style: { fontSize: 10, color: C.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.device_id === localId ? '本机' : item.device_id)),
               h(NetworkLinkSwitch, {
                 checked: on, label: (on ? '断开 ' : '连接 ') + (item.name || item.device_id),
-                onChange: (next) => onToggleEdge({ from: device.device_id, to: item.device_id }, next)
+                onChange: (next) => onToggleEdge({ from: shown.device_id, to: item.device_id }, next)
               }))
           }),
           !others.length ? h('div', { style: { padding: 16, color: C.mute, fontSize: 12, textAlign: 'center' } }, others.length ? '没有匹配的设备' : '没有其他设备') : null),
@@ -3052,6 +3161,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         subtitle: rows.length + ' 条连接',
         onClose,
         standalone,
+        animated: !standalone,
         windowControls,
         windowMaximized,
         width: 'min(760px, calc(100% - 32px))',
@@ -3122,6 +3232,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         onClose,
         disabledClose: saving,
         standalone,
+        animated: !standalone,
         windowControls,
         windowMaximized,
         width: 'min(420px, calc(100% - 32px))',
@@ -3148,7 +3259,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           error ? h('div', { role: 'alert', style: { color: C.red, fontSize: 12 } }, error) : null))
     }
 
-    function FileTree({ roots, children, open, onToggle, onOpenFile, onContextMenuNode, selected, onHoverEntry, onLeaveEntry }) {
+    function FileTree({ roots, children, open, onToggle, onOpenFile, onContextMenuNode, selected, onHoverEntry, onLeaveEntry, onCreateWorkspace, onImportWorkspace }) {
       const rows = []
       const walk = (node, depth, ancestors) => {
         const isDir = node.dir !== false
@@ -3181,7 +3292,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           key: node.id,
           onMouseEnter: (event) => { if (onHoverEntry) onHoverEntry(event, { ...node, dir: isDir }) },
           onMouseLeave: () => { if (onLeaveEntry) onLeaveEntry() },
-          onContextMenu: (event) => { if (onContextMenuNode) onContextMenuNode(event, node) },
+          onContextMenu: (event) => { if (onContextMenuNode) onContextMenuNode(event, { ...node, isWorkspaceRoot: depth === 0 && node.groupId === 'workspaces' }) },
           style: { display: 'flex', alignItems: 'center', minWidth: 0 }
         },
           row,
@@ -3206,8 +3317,21 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         }
       }
       const groupStyle = { display: 'flex', alignItems: 'center', height: 30, padding: '0 ' + UI.pad + 'px', fontSize: 11, lineHeight: '18px', fontWeight: 'var(--tether-strong, 600)', letterSpacing: '0.04em', color: C.mute }
+      const groupBtnStyle = { width: 22, height: 22, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: C.mute, cursor: 'pointer', padding: 0, flex: '0 0 auto' }
       roots.forEach((group) => {
-        rows.push(h('div', { key: 'g:' + group.id, style: { ...groupStyle, marginTop: group.first ? 0 : 8 } }, group.label))
+        const isWorkspacesGroup = group.first && group.label === '工作区'
+        rows.push(h('div', { key: 'g:' + group.id, style: { ...groupStyle, marginTop: group.first ? 0 : 8 } },
+          h('span', { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, group.label),
+          isWorkspacesGroup && onImportWorkspace ? h('button', {
+            type: 'button', title: '添加现有目录到工作区', 'aria-label': '添加现有目录到工作区',
+            className: 'tether-hover tether-press', onClick: (ev) => { ev.stopPropagation(); onImportWorkspace() },
+            style: groupBtnStyle
+          }, h(Glyph, { name: 'folderClose', size: 13 })) : null,
+          isWorkspacesGroup && onCreateWorkspace ? h('button', {
+            type: 'button', title: '新建工作区', 'aria-label': '新建工作区',
+            className: 'tether-hover tether-press', onClick: (ev) => { ev.stopPropagation(); onCreateWorkspace() },
+            style: groupBtnStyle
+          }, h(Glyph, { name: 'plus', size: 13 })) : null))
         ;(group.groups || []).forEach((subgroup) => {
           rows.push(h('div', { key: 'g:' + subgroup.id, style: { ...groupStyle, marginTop: 8 } }, subgroup.label))
           subgroup.nodes.forEach((node) => walk(node, 0, new Set()))
@@ -3220,7 +3344,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
     function SidePanel(props) {
       const { width, hidden, resizing, onResizeStart, onResetWidth, onCollapse,
         treeRoots, treeChildren, treeOpen, onToggleTree, onOpenFile, onContextMenuNode, treeSelected,
-        onHoverEntry, onLeaveEntry, loadingTree } = props
+        onHoverEntry, onLeaveEntry, loadingTree, onCreateWorkspace, onImportWorkspace } = props
       const targetWidth = hidden ? 0 : width
       const innerWidth = Math.max(width || 220, 180)
       return h('aside', {
@@ -3238,7 +3362,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           h('div', { className: 'tether-scroll', onScroll: props.onLeaveEntry, style: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', padding: '0 ' + UI.pad + 'px ' + UI.pad + 'px' } },
             h(FileTree, {
               roots: treeRoots || [], children: treeChildren, open: treeOpen, selected: treeSelected,
-              onToggle: onToggleTree, onOpenFile, onContextMenuNode, onHoverEntry, onLeaveEntry
+              onToggle: onToggleTree, onOpenFile, onContextMenuNode, onHoverEntry, onLeaveEntry,
+              onCreateWorkspace, onImportWorkspace
             })
           )
         ),
@@ -3379,20 +3504,27 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const [attempt, setAttempt] = React.useState(0)
       const [slow, setSlow] = React.useState(false)
       const [styleBroken, setStyleBroken] = React.useState(false)
+      const [capsuleDismissedKey, setCapsuleDismissedKey] = React.useState('')
       const lastOnlineRef = React.useRef(0)
       const [, setOfflineTick] = React.useState(0)
+      const isLocalAppHost = !!(host && host.kind === 'app' && localDeviceId && deviceId === localDeviceId)
       if (online) lastOnlineRef.current = Date.now()
       // The controller presence channel can blip for a few seconds (the node
       // reconnects on its own). Do not tear a loaded DSH document down for a
-      // brief 409: keep the last state during a short grace window.
+      // brief 409: keep the last state during a short grace window (and never
+      // drop a localDirect loopback webview over transient Hub presence blips).
       const offlineGrace = !online && state.status !== 'offline'
         && state.deviceId === deviceId && Date.now() - lastOnlineRef.current < 20000
+      const keepDuringTransientOffline = shouldKeepNativeSurfaceDuringTransientOffline({
+        online, offlineGrace, isLocalApp: isLocalAppHost, state
+      })
       React.useEffect(() => {
-        if (online || state.status === 'offline') return undefined
+        if (online || state.status === 'offline' || (isLocalAppHost && state.localDirect === true)) return undefined
         const timer = setTimeout(() => setOfflineTick((value) => value + 1), 20000)
         return () => clearTimeout(timer)
-      }, [online, state.status, deviceId])
-      const currentState = offlineGrace ? state : nativeSurfaceStateForDevice(state, deviceId, online)
+      }, [online, state.status, state.localDirect, isLocalAppHost, deviceId])
+      const currentState = keepDuringTransientOffline ? state : nativeSurfaceStateForDevice(state, deviceId, online)
+      const effectiveOnline = keepDuringTransientOffline
       const retryCountRef = React.useRef(0)
       const descriptorRetryCountRef = React.useRef(0)
       const documentRetryCountRef = React.useRef(0)
@@ -3807,46 +3939,41 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         pieces.push('账号：' + (loginLabels[loginState] || '未知') + loginSource)
         return pieces.join(' · ')
       }
-      async function inspectCurrentSurfaceLogin() {
+      async function inspectCurrentSurfaceLogin(signal) {
         const state = surfaceStateRef.current
-        const identity = state && state.deviceId === deviceId && state.identity
-        const urlValue = state && state.deviceId === deviceId && state.url
-        const partition = state && state.deviceId === deviceId && state.partition
-        const bridge = typeof window !== 'undefined' ? window.tetherApp : undefined
-        let result = { state: 'unknown', reason: 'no_account_source' }
-        if (host && host.workbench && typeof host.workbench.accountStatus === 'function') {
-          try {
-            const remote = await host.workbench.accountStatus(deviceId)
-            if (remote && ['logged_in', 'logged_out', 'unknown'].includes(remote.state)) {
-              result = { state: remote.state, reason: remote.reason || 'account_op' }
-            }
-          } catch (_) { /* unknown; never reuse the Hub token as DSH state */ }
-        }
-        const isLocalTarget = !!(localDeviceId && deviceId === localDeviceId)
-        if (result.state === 'unknown' && isLocalTarget && identity && urlValue && partition && bridge
-            && typeof bridge.inspectSurfaceLogin === 'function') {
-          let parsed
-          try { parsed = new URL(urlValue) } catch (_) { return }
-          try {
-            const local = await bridge.inspectSurfaceLogin({
-              partition, origin: parsed.origin,
-              identity: { profile: identity.profile, pid: identity.pid, instanceKind: identity.kind }
-            })
-            if (local && local.ok && ['logged_in', 'logged_out'].includes(local.state)) {
-              result = { state: local.state, reason: 'partition_cookie' }
-            }
-          } catch (_) { /* retain unknown */ }
-        }
-        if (!['logged_in', 'logged_out'].includes(result.state)) return
+        if (!state || state.deviceId !== deviceId) return
+        const identity = state.identity
+        const instance = identity?.profile && identity.pid && identity.port ? {
+          ...(identity.profile ? { profile: identity.profile } : {}),
+          ...(identity.pid ? { pid: identity.pid } : {}),
+          ...(identity.port ? { port: identity.port } : {}),
+          ...(identity.pidStartedAt ? { pid_started_at: identity.pidStartedAt } : {}),
+        } : null
+        let result = { state: 'unknown', reason: 'account_status_unavailable' }
+        try {
+          let remote = host?.workbench?.accountStatus
+            ? (state.grantId && await host.workbench.accountStatus(deviceId, instance, state.grantId))
+            : (instance && await post('/api/devices/' + encodeURIComponent(deviceId) + '/fs/dsh_account_status', { instance }))
+          if (state.localDirect && instance && (!remote || !remote.instance) && remote?.reason === 'host_changed') {
+            remote = await post('/api/devices/' + encodeURIComponent(deviceId) + '/fs/dsh_account_status', { instance })
+          }
+          if (remote && ['logged_in', 'logged_out', 'unknown'].includes(remote.state)) result = remote
+        } catch (_) { /* status remains unknown */ }
+        if (signal.aborted) return
         const previous = surfaceStateRef.current
-        if (!previous || previous.deviceId !== deviceId) return
-        if (previous.loginState === result.state) return
+        if (!previous || previous.deviceId !== deviceId || previous.grantId !== state.grantId
+            || previous.url !== state.url || previous.identity !== identity) return
+        const priorInstance = previous.accountInstance
+        const nextInstance = result.instance
+        if (previous.loginState === result.state && previous.loginReason === result.reason
+            && ['profile', 'pid', 'port', 'pid_started_at'].every((key) => priorInstance?.[key] === nextInstance?.[key])) return
         const reloadAfterLogin = previous.loginState === 'logged_out' && result.state === 'logged_in'
-          && previous.status === 'native-document-loaded'
-        setState((prev) => prev.deviceId === deviceId
-          ? { ...prev, loginState: result.state, loginReason: result.reason, reloadAfterLogin } : prev)
+          && ['native-document-loaded', 'native-document-error', 'document-loaded', 'error'].includes(previous.status)
+        setState((prev) => prev.deviceId === deviceId && prev.grantId === state.grantId && prev.url === state.url && prev.identity === identity
+          ? { ...prev, loginState: result.state, loginReason: result.reason,
+            accountInstance: result.instance, reloadAfterLogin } : prev)
         if (reloadAfterLogin) {
-          setState((prev) => prev.deviceId === deviceId
+          setState((prev) => prev.deviceId === deviceId && prev.grantId === state.grantId && prev.identity === identity
             ? { ...prev, status: 'loading', url: '', message: 'DSH 已登录，正在重新加载工作区…' } : prev)
           setAttempt((value) => value + 1)
         }
@@ -3896,9 +4023,23 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const controller = new AbortController()
         if (!authReady) { setState({ deviceId, status: 'no-device', url: '' }); return () => { current = false; controller.abort() } }
         if (!deviceId) { setState({ deviceId, status: 'no-device', url: '' }); return () => { current = false } }
-        if (!online) { setState({ deviceId, status: 'offline', url: '' }); return () => { current = false } }
-        if (!visible && !preload) return () => { current = false; controller.abort() }
         const existing = surfaceStateRef.current
+        const localDirectActive = !!(isLocalAppHost && existing && existing.deviceId === deviceId
+          && existing.localDirect === true && existing.url
+          && ['native-document-loading', 'native-document-loaded'].includes(existing.status))
+        if (!online) {
+          if (localDirectActive) return () => { current = false; controller.abort() }
+          if (offlineGrace && existing && existing.deviceId === deviceId && existing.url
+              && ['document-loading', 'document-loaded', 'native-document-loading', 'native-document-loaded'].includes(existing.status)) {
+            return () => { current = false; controller.abort() }
+          }
+          setState({ deviceId, status: 'offline', url: '' })
+          return () => { current = false }
+        }
+        if (!visible && !preload) return () => { current = false; controller.abort() }
+        if (localDirectActive) {
+          return () => { current = false; controller.abort() }
+        }
         if (existing && existing.deviceId === deviceId && existing.sourceKey === surfaceSourceKey
             && ['document-loading', 'document-loaded', 'native-document-loading', 'native-document-loaded'].includes(existing.status) && existing.url) {
           return () => { current = false; controller.abort() }
@@ -4113,14 +4254,16 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       }, [visible, currentState.status, currentState.deviceId])
 
       React.useEffect(() => {
-        const active = ['document-loading', 'document-loaded', 'native-document-loading', 'native-document-loaded']
-          .includes(currentState.status) && currentState.deviceId === deviceId
-        if (!active || !currentState.partition || !currentState.identity) return undefined
-        void inspectCurrentSurfaceLogin()
-        const timer = setInterval(() => void inspectCurrentSurfaceLogin(), 5000)
-        return () => clearInterval(timer)
-      }, [deviceId, currentState.status, currentState.partition, currentState.deviceId,
-          currentState.identity && currentState.identity.kind, currentState.identity && currentState.identity.pid])
+        if (!visible || !online || !deviceId || currentState.deviceId !== deviceId) return undefined
+        const controller = new AbortController()
+        let timer
+        async function poll() {
+          await inspectCurrentSurfaceLogin(controller.signal)
+          if (!controller.signal.aborted) timer = setTimeout(poll, 5000)
+        }
+        void poll()
+        return () => { controller.abort(); clearTimeout(timer) }
+      }, [visible, online, deviceId, currentState.deviceId, currentState.url, currentState.identity])
 
       React.useEffect(() => {
         if (currentState.status !== 'native-document-loading') return undefined
@@ -4144,6 +4287,11 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         styleRepairRef.current = false
         setStyleBroken(false)
         setSlow(false)
+        setDshError('')
+        setDshActionError('')
+        dshAutoCheckedKeyRef.current = ''
+        setDesktopUpgrade((prev) => prev && prev.device_id === deviceId && (prev.stage === 'repair_required' || prev.error)
+          ? { ...prev, stage: '', error: '' } : prev)
         setState({ deviceId, status: 'loading', url: '' })
         setAttempt((value) => value + 1)
       }
@@ -4169,7 +4317,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const styleRepairRef = React.useRef(false)
       const [dsh, setDsh] = React.useState(null)
       const [dshBusy, setDshBusy] = React.useState('')
-      const dshWatch = visible && (deviceId === localDeviceId || dshRelevant || !!dshBusy)
+      const dshWatch = visible && effectiveOnline
       const [dshError, setDshError] = React.useState('')
       const [dshActionError, setDshActionError] = React.useState('')
       const [dshWeb, setDshWeb] = React.useState(null)
@@ -4459,7 +4607,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             : dshRunning && !dshWebBusy && !(dshWeb && dshWeb.installing) ? '正在连接…' : '正在启动…'
       const dshStalled = !dshStarting && dshRunning && !dshWebActive
         && (currentState.status === 'error' || dshSurfaceMissing)
-      const dshStopped = dshWatch && !!dsh && dsh.running === false
+      const dshStopped = dshWatch && !!dsh && dsh.running === false && !dshWebActive
       const dshSurfaceError = dshRelevant || dshStopped
       const dshDetecting = dshWatch && !dsh && !dshWeb && currentState.status === 'error'
         const onNativeGuest = (guest) => {
@@ -4496,7 +4644,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               ? safeLocalDshNativeUrl(guest.getURL(), state.url)
               : state.mesh
                 ? (dshWebGuestSameOrigin(state.url, guest.getURL()) ? approvedEndpoint : '')
-                : safeDshNativeEndpoint(guest.getURL())
+                : (dshWebGuestSameOrigin(state.url, guest.getURL()) ? approvedEndpoint : '')
             if (!approvedEndpoint || !guestEndpoint || (!state.localDirect && guestEndpoint !== approvedEndpoint)) return
             try {
               const hasContent = await guest.executeJavaScript('document.body && (document.body.children.length > 0 || document.body.innerText.trim().length > 0)')
@@ -4631,23 +4779,292 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         return () => window.removeEventListener('message', onMessage)
       }, [currentState.status, currentState.deviceId, currentState.grantId, deviceId])
       const dshLoginState = currentState.loginState || 'unknown'
-      const dshLoginSource = currentState.loginReason || 'none'
+      const accountBridge = typeof window !== 'undefined' ? window.tetherApp : undefined
+      const [dshLoginBusy, setDshLoginBusy] = React.useState(false)
+      const [dshLoginError, setDshLoginError] = React.useState('')
+      const [desktopUpgrade, setDesktopUpgrade] = React.useState(null)
+      const loginScope = React.useRef(null)
+      const grantId = currentState.grantId
+      React.useEffect(() => {
+        loginScope.current = visible && online ? {} : null
+        setDshLoginBusy(false)
+        setDshLoginError('')
+        return () => {
+          loginScope.current = null
+          if (grantId) void accountBridge?.cancelDshAccountLogin?.(grantId)?.catch(() => {})
+        }
+      }, [visible, online, deviceId, grantId])
+      React.useEffect(() => { setDesktopUpgrade(null) }, [deviceId])
+
+      const openTargetDshLogin = async () => {
+        const scope = loginScope.current
+        if (!scope || !grantId || !currentState.accountInstance || !accountBridge?.startDshAccountLogin) return
+        setDshLoginBusy(true)
+        setDshLoginError('')
+        const result = await accountBridge.startDshAccountLogin(deviceId, grantId, currentState.accountInstance)
+          .catch(() => ({ ok: false, code: 'account_login_unavailable' }))
+        if (scope !== loginScope.current) return
+        setDshLoginBusy(false)
+        if (result.ok) {
+          const controller = new AbortController()
+          await inspectCurrentSurfaceLogin(controller.signal)
+          return
+        }
+        if (result.code === 'account_cancelled') return
+        setDshLoginError(({
+          account_login_busy: '目标 DSH 正在登录，请先完成或取消该登录。',
+          account_exchange_failed: '目标 DSH 未确认授权。请重新登录；若官方页面拒绝回调，请在目标设备完成登录。',
+          account_timeout: '登录已超时，请重试。',
+          host_changed: '目标 DSH 实例已变化，请重新打开工作区。',
+          host_unreachable: '目标 DSH 未响应，请确认该设备上的 DSH 已启动。',
+        })[result.code] || '目标缺少远程登录能力。请更新目标 Node 和 DSH 工作区插件，或在目标设备使用官方登录。')
+      }
+      const dshAutoCheckedKeyRef = React.useRef('')
+      const dshUpgradeStageRef = React.useRef('')
+      dshUpgradeStageRef.current = desktopUpgrade?.device_id === deviceId
+        ? (desktopUpgrade.installing ? 'installing' : String(desktopUpgrade.stage || '')) : ''
+      const updateTargetDsh = React.useCallback(async (action, opts = {}) => {
+        const silent = opts && opts.silent === true
+        if (silent && (dshUpgradeStageRef.current === 'upgrade_ready' || dshUpgradeStageRef.current === 'installing')) return
+        const scope = loginScope.current
+        const instance = currentState.accountInstance
+        if (!scope || !instance) return
+        setDesktopUpgrade((prev) => {
+          const base = action === 'check' ? { ...(prev?.device_id === deviceId ? prev : {}), device_id: deviceId } : (prev || { device_id: deviceId })
+          return { ...base, pending: silent ? '' : action, ...(silent ? {} : { error: '' }) }
+        })
+        try {
+          const result = await post('/api/devices/' + encodeURIComponent(deviceId) + '/fs/dsh_upgrade', {
+            action, instance, candidate_version: desktopUpgrade?.candidate_version,
+          })
+          if (scope === loginScope.current) {
+            setDesktopUpgrade((prev) => ({ ...(prev?.device_id === deviceId ? prev : {}), device_id: deviceId, ...result, pending: '', error: '' }))
+          }
+        } catch (error) {
+          if (scope === loginScope.current && !silent) {
+            setDesktopUpgrade((prev) => ({
+              ...(prev?.device_id === deviceId ? prev : { device_id: deviceId }),
+              pending: '',
+              error: error.code === 'bad_op' || error.status === 404
+                ? '目标 Node 缺少 DSH 更新接口，请先升级目标 Node。' : error.message
+            }))
+          }
+        }
+      }, [deviceId, currentState.accountInstance, desktopUpgrade?.candidate_version, post])
+
+      React.useEffect(() => {
+        const inst = currentState.accountInstance
+        if (!visible || !online || !grantId || !inst || !inst.pid || !inst.port) return undefined
+        const checkKey = deviceId + ':' + inst.pid + ':' + inst.port
+        if (dshAutoCheckedKeyRef.current !== checkKey) {
+          dshAutoCheckedKeyRef.current = checkKey
+          void updateTargetDsh('check', { silent: true })
+        }
+        const timer = setInterval(() => {
+          void updateTargetDsh('check', { silent: true })
+        }, 15 * 60 * 1000)
+        return () => clearInterval(timer)
+      }, [visible, online, deviceId, grantId, currentState.accountInstance?.pid, currentState.accountInstance?.port, updateTargetDsh])
+
+      React.useEffect(() => {
+        if (!dsh || dsh.device_id !== deviceId || dsh.installing || dsh.error || dsh.stage === 'repair_required') return
+        setDesktopUpgrade((prev) => {
+          if (!prev || prev.device_id !== deviceId) return prev
+          if (prev.stage !== 'repair_required' && !prev.error) return prev
+          return { ...prev, stage: '', error: '', current_version: dsh.version || prev.current_version }
+        })
+      }, [deviceId, dsh?.device_id, dsh?.installing, dsh?.error, dsh?.stage, dsh?.version])
+
+      React.useEffect(() => {
+        if (desktopUpgrade?.device_id !== deviceId || !desktopUpgrade.installing || !visible || !online) return undefined
+        let active = true
+        let timer
+        const poll = async () => {
+          try {
+            const result = await post('/api/devices/' + encodeURIComponent(deviceId) + '/fs/dsh_status', {})
+            if (!active) return
+            setDesktopUpgrade((previous) => ({ ...previous, ...result }))
+            if (result.installing) timer = setTimeout(poll, 2000)
+            else if (result.stage === 'done') {
+              dshAutoCheckedKeyRef.current = ''
+              retryDocument()
+            }
+          } catch (_) {
+            if (active) setDesktopUpgrade((previous) => ({ ...previous, installing: false,
+              error: '未能读取目标升级状态，请重新检查。' }))
+          }
+        }
+        timer = setTimeout(poll, 2000)
+        return () => { active = false; clearTimeout(timer) }
+      }, [desktopUpgrade?.installing, visible, online, deviceId])
+
+      const floatBtnStyle = {
+        height: 28, padding: '0 10px', border: '1px solid ' + C.line, borderRadius: 6,
+        background: C.panel, color: C.sub, fontSize: 12, cursor: 'pointer',
+        boxShadow: C.shadow
+      }
+      const bindingUnavailable = effectiveOnline && visible && grantId && !desktopUpgrade?.installing && !currentState.accountInstance
+        && currentState.loginReason === 'host_changed'
+      const upgradeStatus = desktopUpgrade?.device_id === deviceId ? desktopUpgrade
+        : dsh?.device_id === deviceId && dsh.current_version && dsh.stage === 'repair_required' ? dsh : null
+      const dshPersonIcon = h('span', {
+        'aria-hidden': true,
+        style: {
+          width: 22, height: 22, borderRadius: '50%', display: 'grid', placeItems: 'center', flex: '0 0 auto',
+          background: C.soft, color: C.sub
+        }
+      }, h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' },
+        h('circle', { cx: 8, cy: 5.2, r: 2.5 }),
+        h('path', { d: 'M3.4 13.4c.7-2.2 2.4-3.4 4.6-3.4s3.9 1.2 4.6 3.4' })))
+      const dshDownloadIcon = h('svg', {
+        width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, style: { flex: '0 0 auto' }
+      },
+        h('path', { d: 'M8 2.6v7.2' }),
+        h('path', { d: 'M5.2 7.2L8 10l2.8-2.8' }),
+        h('path', { d: 'M3 11.4v1.4c0 .4.3.7.7.7h8.6c.4 0 .7-.3.7-.7v-1.4' }))
+
+      const canStartDshLogin = !!(accountBridge?.startDshAccountLogin && (dshLoginState === 'logged_out' || currentState.loginReason === 'account_rpc_unavailable'))
+      const dshUpdatePillStyle = {
+        height: 24, padding: '0 8px', border: 0, borderRadius: 6,
+        display: 'inline-flex', alignItems: 'center', gap: 4,
+        background: 'color-mix(in srgb, ' + C.blue + ' 12%, ' + C.panel + ')',
+        color: C.blue, fontSize: 12, fontWeight: 500, cursor: 'pointer', whiteSpace: 'nowrap'
+      }
+      const dshUpdatePill = upgradeStatus?.update_owner === 'node'
+        ? h(MinimalUpdateButton, { React, h, api, post, deviceId, localDeviceId, host, C, Glyph,
+          originProduct: 'node', alwaysVisible: true, onRemoteDone: retryDocument })
+        : upgradeStatus?.installing
+          ? h('span', {
+            role: 'status', className: 'tether-num',
+            title: upgradeStatus.stage === 'download'
+              ? ('正在下载 DSH ' + (upgradeStatus.candidate_version || '') + '：' + (upgradeStatus.progress || 0) + '%')
+              : '正在安装更新并重启 DSH…',
+            style: { ...dshUpdatePillStyle, cursor: 'default' }
+          },
+            upgradeStatus.stage === 'download'
+              ? dshDownloadIcon
+              : h('span', { className: 'tether-spin', style: { display: 'inline-flex' } }, h(Glyph, { name: 'refresh', size: 12 })),
+            upgradeStatus.stage === 'download' ? ((upgradeStatus.progress || 0) + '%') : '正在升级…')
+          : upgradeStatus?.stage === 'upgrade_ready'
+            ? h('button', {
+              type: 'button', className: 'tether-hover tether-press',
+              disabled: !!upgradeStatus.pending,
+              title: '安装 DSH ' + (upgradeStatus.candidate_version || '') + ' 并重启恢复会话',
+              onClick: () => { void updateTargetDsh('apply') },
+              style: { ...dshUpdatePillStyle, background: C.primary, color: C.onPrimary }
+            }, dshDownloadIcon, h('span', null, '安装并重启'))
+            : upgradeStatus?.available && !['done', 'repair_required'].includes(upgradeStatus.stage)
+              ? h('button', {
+                type: 'button', className: 'tether-hover tether-press',
+                disabled: !!upgradeStatus.pending,
+                title: '发现新版本 ' + (upgradeStatus.candidate_version || '') + (upgradeStatus.current_version ? '（当前 ' + upgradeStatus.current_version + '）' : '') + '，点击下载更新',
+                onClick: () => { void updateTargetDsh('prepare') },
+                style: dshUpdatePillStyle
+              }, dshDownloadIcon, h('span', null, '新版本'))
+              : upgradeStatus?.pending === 'check'
+                ? h('span', { role: 'status', style: { fontSize: 11.5, color: C.mute, padding: '0 4px' } }, '检查中…')
+                : null
+
+      const dshLoginPill = canStartDshLogin
+        ? (dshLoginBusy
+          ? h('button', {
+            type: 'button', className: 'tether-hover tether-press',
+            onClick: () => { void accountBridge.cancelDshAccountLogin(grantId) },
+            style: { height: 24, padding: '0 8px', border: '1px solid ' + C.line, borderRadius: 6, background: C.bg, color: C.sub, fontSize: 12, cursor: 'pointer' }
+          }, '取消登录')
+          : h('button', {
+            type: 'button', className: 'tether-hover tether-press',
+            onClick: () => { void openTargetDshLogin() },
+            style: { height: 24, padding: '0 10px', border: 0, borderRadius: 6, background: C.primary, color: C.onPrimary, fontSize: 12, fontWeight: 500, cursor: 'pointer' }
+          }, '登录'))
+        : null
+
+      const reopenTargetDsh = () => {
+        if (dsh && dsh.installed !== false && dsh.running === false) {
+          startUnifiedDsh()
+          return
+        }
+        retryDocument()
+      }
+
+      const hasActionableUpdate = !!(dshUpdatePill && upgradeStatus?.pending !== 'check')
+      const capsuleState = resolveDshStatusCapsuleState({
+        online: effectiveOnline,
+        visible,
+        grantId,
+        bindingUnavailable,
+        accountInstance: currentState.accountInstance,
+        loginState: dshLoginState,
+        hasLoginControl: !!dshLoginPill,
+        hasUpdateAction: hasActionableUpdate,
+        installing: !!upgradeStatus?.installing,
+        error: dshLoginError || upgradeStatus?.error || '',
+        dismissedKey: capsuleDismissedKey,
+        deviceId,
+        upgradeStage: upgradeStatus?.stage || '',
+        candidateVersion: upgradeStatus?.candidate_version || '',
+      })
+      const capsuleStyle = {
+        position: 'absolute', right: capsuleState.rightPx, bottom: capsuleState.bottomPx, zIndex: 4,
+        display: 'inline-flex', alignItems: 'center', gap: 8, padding: '5px 8px 5px 10px',
+        borderRadius: 10, background: C.panel, border: '1px solid ' + C.line,
+        boxShadow: C.shadow, color: C.ink, fontSize: 12.5, maxWidth: 'calc(100% - 28px)'
+      }
+      const dshStatusCapsuleBar = capsuleState.mode === 'reopen'
+        ? h('div', { className: 'tether-glass', style: capsuleStyle },
+          h('span', { role: 'status', style: { color: C.sub } }, '实例已更新'),
+          btn('重开', reopenTargetDsh))
+        : capsuleState.visible
+          ? h('div', { className: 'tether-glass', style: capsuleStyle },
+            h('button', {
+              type: 'button',
+              onClick: () => { if (!upgradeStatus?.installing && !upgradeStatus?.pending) void updateTargetDsh('check') },
+              title: (upgradeStatus?.current_version ? ('DSH ' + upgradeStatus.current_version + (upgradeStatus.channel ? ' · ' + upgradeStatus.channel : '') + ' · ') : '') + '点击检查 DSH 新版本',
+              style: {
+                display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 2px', border: 0,
+                background: 'transparent', color: dshLoginState === 'logged_out' ? C.sub : C.ink,
+                fontSize: 12.5, cursor: 'pointer', whiteSpace: 'nowrap'
+              }
+            },
+              dshPersonIcon,
+              h('span', null, dshLoginState === 'logged_in' ? 'DSH 更新' : dshLoginState === 'logged_out' ? '尚未登录' : 'DeepSeek')),
+            dshLoginPill,
+            dshUpdatePill,
+            (dshLoginError || upgradeStatus?.error) ? h('span', {
+              role: 'alert',
+              title: dshLoginError || upgradeStatus?.error,
+              style: { color: C.red, fontSize: 11.5, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+            }, dshLoginError || upgradeStatus?.error) : null,
+            !upgradeStatus?.installing ? h('button', {
+              type: 'button',
+              'aria-label': '关闭提示',
+              title: '关闭提示',
+              onClick: () => setCapsuleDismissedKey(capsuleState.dismissKey),
+              style: {
+                width: 20, height: 20, padding: 0, border: 0, borderRadius: 6,
+                background: 'transparent', color: C.mute, display: 'inline-grid', placeItems: 'center', cursor: 'pointer'
+              }
+            }, h(Glyph, { name: 'close', size: 12 })) : null)
+          : null
+
       const nativeSurfaceGuest = ['native-document-loading', 'native-document-loaded', 'native-document-error'].includes(currentState.status)
-          && currentState.deviceId === deviceId && host.kind === 'app' ? (
+          && currentState.deviceId === deviceId && effectiveOnline && !dshStopped && host.kind === 'app' ? (
         h('div', { className: 'tether-native-surface', style: { ...nativeSurfaceContainerStyle(visible, layered), ...(layered ? {} : { position: 'relative' }) } },
-          currentState.status === 'native-document-loading' && currentState.fromWorkbenchOpen ? h('div', { role: 'status', 'aria-live': 'polite', style: { position: 'absolute', inset: 0, zIndex: 2, display: 'grid', placeItems: 'center', background: 'rgba(255,255,255,.86)', color: C.sub, fontSize: 13 } }, '正在连接 DSH…') : null,
+          currentState.status === 'native-document-loading' && currentState.fromWorkbenchOpen ? h('div', { role: 'status', 'aria-live': 'polite', style: { position: 'absolute', inset: 0, zIndex: 2, display: 'grid', placeItems: 'center', background: C.bg, color: C.sub, fontSize: 13 } }, '正在连接 DSH…') : null,
           currentState.status === 'native-document-error' ? h('div', { role: 'alert', style: { position: 'absolute', inset: 0, zIndex: 2, display: 'grid', placeItems: 'center', alignContent: 'center', gap: 10, background: C.bg } },
             h('div', null, currentState.message || 'DSH 页面无法连接。'), btn('重试', currentState.fromWorkbenchOpen ? reloadNativeGuest : retryDocument, { primary: true })) : null,
           h('webview', { key: currentState.grantId + ':' + nativeGuestAttempt, partition: currentState.partition, src: currentState.url, ref: onNativeGuest,
             style: { width: '100%', height: '100%', border: 0, display: 'flex' } }),
-          currentState.fromWorkbenchOpen ? h('div', { style: { position: 'absolute', top: 10, right: 10, display: 'flex', gap: 6, zIndex: 3 } },
+          dshStatusCapsuleBar,
+          currentState.fromWorkbenchOpen ? h('div', { style: { position: 'absolute', top: 10, right: 10, display: 'flex', alignItems: 'center', gap: 6, zIndex: 3 } },
             h('button', {
               type: 'button', className: 'tether-hover', onClick: reloadNativeGuest, title: '重新加载',
-              style: { height: 28, padding: '0 10px', border: 0, borderRadius: 6, background: 'rgba(255,255,255,.94)', color: C.sub, fontSize: 12, cursor: 'pointer', boxShadow: '0 1px 4px rgba(16,24,40,.16)' }
+              style: floatBtnStyle
             }, '重新加载'),
             h('button', {
               type: 'button', className: 'tether-hover', onClick: closeWorkbenchDsh, title: '关闭',
-              style: { height: 28, padding: '0 10px', border: 0, borderRadius: 6, background: 'rgba(255,255,255,.94)', color: C.sub, fontSize: 12, cursor: 'pointer', boxShadow: '0 1px 4px rgba(16,24,40,.16)' }
+              style: floatBtnStyle
             }, '关闭')
           ) : null,
           folderPick ? h(TetherFolderPickDialog, {
@@ -4676,7 +5093,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         || !!(dshWebEnabled && ['ready', 'stopped', 'starting'].includes(dshWeb.state))
         || dshInstallOnly
       return nativeSurfaceGuest || h('div', { className: 'tether-native-surface', style: nativeSurfaceContainerStyle(visible, layered) },
-        ['document-loading', 'document-loaded'].includes(currentState.status) && currentState.deviceId === deviceId && online && !dshStopped
+        ['document-loading', 'document-loaded'].includes(currentState.status) && currentState.deviceId === deviceId && effectiveOnline && !dshStopped
           ? h('div', { style: { position: 'relative', display: 'flex', flex: '1 1 auto', minWidth: 0, minHeight: 0 } },
             h('iframe', {
               key: deviceId + ':' + (currentState.pid || 0),
@@ -4724,6 +5141,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               h('div', { style: { fontSize: 14, color: C.ink } }, 'DSH 样式异常'),
               btn('重试', retryDocument, { primary: true })
             ) : null,
+            dshStatusCapsuleBar,
             currentState.status === 'document-loaded' ? h('button', {
               type: 'button', onClick: retryDocument, title: '重新加载', 'aria-label': '重新加载',
               style: { position: 'absolute', right: 10, bottom: 10, width: 26, height: 26, border: 0, borderRadius: 999, background: 'rgba(255,255,255,.9)', color: C.sub, fontSize: 14, cursor: 'pointer', boxShadow: '0 1px 4px rgba(16,24,40,.16)' }
@@ -4765,6 +5183,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
                           : null))
                     : h(React.Fragment, null,
                       h('div', { style: { fontSize: 13, color: C.sub } }, message),
+                      dshLoginPill || dshUpdatePill ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } }, dshLoginPill, dshUpdatePill) : null,
                       currentState.status !== 'loading' && currentState.status !== 'local'
                         ? btn('重试', retryDocument, { primary: true }) : null))
       )
@@ -4870,22 +5289,36 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       React.useEffect(() => {
         if (!containerRef.current || !EditorRuntime || !EditorRuntime.monaco) return undefined
         const monaco = EditorRuntime.monaco
+        const editorOptions = (editorPreferences = readCodegEditorPreferences()) => {
+          let zoom = 100
+          try { zoom = Number(window.localStorage.getItem('tether.zoom')) || 100 } catch (_) {}
+          return EditorRuntime.editorAppearanceOptions(editorPreferences, zoom)
+        }
         const editor = monaco.editor.create(containerRef.current, {
           value: '', language: 'plaintext', theme: EditorRuntime.preferredTheme(),
-          fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace',
-          fontSize: 13, lineHeight: 21, letterSpacing: 0.1, fontLigatures: true,
+          ...editorOptions(),
           minimap: { enabled: true, renderCharacters: false, showSlider: 'mouseover', scale: 1, maxColumn: 100 },
           glyphMargin: false, folding: true,
           lineNumbersMinChars: 3, lineDecorationsWidth: 22, renderLineHighlight: 'line', scrollBeyondLastLine: false,
           smoothScrolling: true, cursorBlinking: 'smooth', cursorSmoothCaretAnimation: 'on',
           automaticLayout: true, padding: { top: 10, bottom: 24 },
-          tabSize: 2, insertSpaces: true, detectIndentation: true, wordWrap: 'off',
+          tabSize: 2, insertSpaces: true, detectIndentation: true,
           overviewRulerBorder: false, hideCursorInOverviewRuler: true,
           scrollbar: { verticalScrollbarSize: 9, horizontalScrollbarSize: 9, useShadows: false },
           stickyScroll: { enabled: true }, bracketPairColorization: { enabled: true },
           guides: { bracketPairs: true, indentation: true }, readOnly
         })
         editorRef.current = editor
+        const onEditorPreferences = (event) => editor.updateOptions(editorOptions(event.detail?.editorPreferences))
+        const onStoredPreference = (event) => {
+          if (event.key === CODEG_EDITOR_PREFERENCES_KEY || event.key === 'tether.zoom') onEditorPreferences(event)
+        }
+        const onSettings = (event) => {
+          if (typeof event.detail?.zoomLevel === 'number') onEditorPreferences(event)
+        }
+        window.addEventListener('tether-editor-preferences', onEditorPreferences)
+        window.addEventListener('tether-settings-sync', onSettings)
+        window.addEventListener('storage', onStoredPreference)
         const changes = editor.onDidChangeModelContent(() => {
           if (!applyingRef.current) callbacksRef.current.onChange(editor.getValue())
         })
@@ -4896,6 +5329,9 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           run: () => callbacksRef.current.onSave()
         })
         return () => {
+          window.removeEventListener('tether-editor-preferences', onEditorPreferences)
+          window.removeEventListener('tether-settings-sync', onSettings)
+          window.removeEventListener('storage', onStoredPreference)
           save.dispose(); cursor.dispose(); changes.dispose(); editor.dispose()
           for (const model of modelsRef.current.values()) model.dispose()
           modelsRef.current.clear(); editorRef.current = null
@@ -4972,7 +5408,10 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const [identityBindPassword, setIdentityBindPassword] = React.useState('')
       const [identityBindTotp, setIdentityBindTotp] = React.useState('')
       const stateLoadRequestRef = React.useRef(null)
-      const [deviceId, setDeviceId] = React.useState('')
+      const [selectedDeviceId, setDeviceId] = React.useState('')
+      // The initial URL and subsequent window updates own the child window's target.
+      const [mainWindowTarget, setMainWindowTarget] = React.useState(standaloneDeviceId)
+      const deviceId = mainWindowTarget || selectedDeviceId
       const manuallySelectedDeviceRef = React.useRef(false)
       const deviceSelectionScopeRef = React.useRef('')
       const selectDevice = (value) => {
@@ -5021,12 +5460,20 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const [view, setView] = host && host.kind === 'app'
         ? React.useState('chat')
         : usePersisted('tether.ui.view.v1', 'chat')
+      const [filesMounted, setFilesMounted] = React.useState(() => view === 'files')
+      React.useEffect(() => { if (view === 'files') setFilesMounted(true) }, [view])
+      const [networkMounted, setNetworkMounted] = React.useState(() => view === 'network')
+      React.useEffect(() => { if (view === 'network') setNetworkMounted(true) }, [view])
+      const [codegSettingsRequest, setCodegSettingsRequest] = React.useState(null)
+      React.useEffect(() => {
+        setCodegSettingsRequest((request) => request && request.targetId === deviceId ? request : null)
+      }, [deviceId])
       const [agentsMounted, setAgentsMounted] = React.useState(() => view === 'agents')
       React.useEffect(() => { if (view === 'agents') setAgentsMounted(true) }, [view])
       const [transferMounted, setTransferMounted] = React.useState(() => view === 'transfer')
       React.useEffect(() => { if (view === 'transfer') setTransferMounted(true) }, [view])
       const [transferSummary, setTransferSummary] = React.useState(null)
-      React.useEffect(() => {
+      React.useLayoutEffect(() => {
         if (typeof document === 'undefined' || !document.body) return undefined
         const ACCENT_HEX = {
           neutral: '#1570ef',
@@ -5042,24 +5489,19 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           let themeColor = 'neutral'
           let zoomLevel = 100
           let fontScale = 100
-          let density = 'comfortable'
+          let herdrTheme = null
           let chatAnimations = true
           let chatContentWidth = 768
           let desktopNotifications = true
           let closeBehavior = 'minimize'
           let defaultShell = null
           let colorizeCommandOutput = true
-          let autoCheckUpdates = true
-          let showReasoning = true
-          let delegationEnabled = true
-          let delegationDepthLimit = 3
-          let delegationCacheMb = 128
           try { theme = window.localStorage.getItem('tether.theme') || 'system' } catch (_) { /* ignore */ }
           try { locale = window.localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) { /* ignore */ }
           try { themeColor = window.localStorage.getItem('tether.accent') || 'neutral' } catch (_) { /* ignore */ }
           try { const z = Number(window.localStorage.getItem('tether.zoom')); if (Number.isFinite(z) && z >= 80) zoomLevel = z } catch (_) { /* ignore */ }
           try { const fs = Number(window.localStorage.getItem('tether.fontScale')); if (Number.isFinite(fs) && fs >= 80) fontScale = fs } catch (_) { /* ignore */ }
-          try { density = window.localStorage.getItem('tether.density') || 'comfortable' } catch (_) { /* ignore */ }
+          try { herdrTheme = window.localStorage.getItem('tether.herdrTheme') } catch (_) { /* ignore */ }
           try { chatAnimations = window.localStorage.getItem('tether.chatAnimations') !== '0' } catch (_) { /* ignore */ }
           try { const w = Number(window.localStorage.getItem('tether.chatWidth')); if (Number.isFinite(w) && w >= 480) chatContentWidth = w } catch (_) { /* ignore */ }
           try { desktopNotifications = window.localStorage.getItem('tether.notifications') !== '0' } catch (_) { /* ignore */ }
@@ -5072,20 +5514,15 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             defaultShell = (!ds || ds === 'system' || ds === 'auto') ? null : ds
           } catch (_) { /* ignore */ }
           try { colorizeCommandOutput = window.localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) { /* ignore */ }
-          try { autoCheckUpdates = window.localStorage.getItem('tether.autoCheckUpdates') !== '0' } catch (_) { /* ignore */ }
-          try { showReasoning = window.localStorage.getItem('tether.showReasoning') !== '0' } catch (_) { /* ignore */ }
-          try { delegationEnabled = window.localStorage.getItem('tether.delegationEnabled') !== '0' } catch (_) { /* ignore */ }
-          try { const dl = Number(window.localStorage.getItem('tether.delegationDepthLimit')); if (Number.isFinite(dl) && dl >= 1) delegationDepthLimit = dl } catch (_) { /* ignore */ }
-          try { const dc = Number(window.localStorage.getItem('tether.delegationCacheMb')); if (Number.isFinite(dc) && dc >= 16) delegationCacheMb = dc } catch (_) { /* ignore */ }
           return {
-            theme, locale, themeColor, zoomLevel, fontScale, density,
+            theme, locale, themeColor, zoomLevel, fontScale, herdrTheme,
             chatAnimations, chatContentWidth, desktopNotifications, closeBehavior,
-            defaultShell, colorizeCommandOutput, autoCheckUpdates, showReasoning,
-            delegation: { enabled: delegationEnabled, depth_limit: delegationDepthLimit, completed_cache_max_mb: delegationCacheMb }
+            defaultShell, colorizeCommandOutput
           }
         }
         const pushSettingsToFrames = (detail) => {
           const payload = { type: 'tether:sync-settings', ...(detail || readSyncSnapshot()) }
+          delete payload.delegation // Also drop stale patches from an older settings window.
           try {
             Array.from(document.querySelectorAll('iframe')).forEach((frame) => {
               if (frame && frame.contentWindow && /token\.html|\/workspace/.test(frame.src || '')) {
@@ -5099,17 +5536,22 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             })
           } catch (_) { /* ignore frame postMessage error */ }
         }
+        let windowTheme
         const applyThemeAndPreferences = (detail) => {
           const snap = { ...readSyncSnapshot(), ...(detail || {}) }
           const dark = snap.theme === 'dark' || (snap.theme === 'system' && typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
-          if (dark) document.body.setAttribute('data-ds-dark-theme', '')
-          else document.body.removeAttribute('data-ds-dark-theme')
+          document.documentElement.toggleAttribute('data-ds-dark-theme', dark)
+          document.body.toggleAttribute('data-ds-dark-theme', dark)
+          if (host?.windowControls && windowTheme !== snap.theme + ':' + dark) {
+            windowTheme = snap.theme + ':' + dark
+            void host.windowControls.action({ theme: snap.theme }).catch(() => {})
+          }
           injectDesignTokenVars(document.documentElement)
           const accent = ACCENT_HEX[snap.themeColor] || ACCENT_HEX.neutral
           document.documentElement.style.setProperty('--dsw-alias-state-business-primary', accent)
           document.documentElement.style.setProperty('--dsh-chat-content-width', snap.chatContentWidth + 'px')
           document.documentElement.style.setProperty('--tether-font-scale', String((Number(snap.fontScale) || 100) / 100))
-          document.documentElement.style.setProperty('--tether-density', String(snap.density || 'comfortable'))
+          document.documentElement.setAttribute('data-tether-editor-accent', snap.themeColor)
           document.documentElement.lang = snap.locale === 'en' ? 'en' : 'zh-CN'
           pushSettingsToFrames(snap)
         }
@@ -5120,10 +5562,14 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const onSettingsSyncEvent = (event) => {
           applyThemeAndPreferences(event && event.detail ? event.detail : null)
         }
+        const onStoredTheme = (event) => {
+          if (event.key === 'tether.theme' || event.key === null) applyThemeAndPreferences()
+        }
         applyThemeAndPreferences()
         const media = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null
         window.addEventListener('tether-theme-pref', onLocalThemePref)
         window.addEventListener('tether-settings-sync', onSettingsSyncEvent)
+        window.addEventListener('storage', onStoredTheme)
         if (media && media.addEventListener) media.addEventListener('change', applyThemeAndPreferences)
         let channel = null
         if (typeof BroadcastChannel === 'function') {
@@ -5135,12 +5581,16 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               if (!msg) return
               if (msg.type === 'theme') applyThemeAndPreferences()
               if (msg.type === 'settings-sync') applyThemeAndPreferences(msg.detail || null)
+              if (!standaloneWindowKind && (msg.type === 'open-codeg-delegation' || msg.type === 'open-codeg-editor-settings')) {
+                openTargetCodegSettings(msg.type === 'open-codeg-editor-settings' ? 'editor' : 'delegation', msg.targetId)
+              }
             }
           } catch (_) { channel = null }
         }
         return () => {
           window.removeEventListener('tether-theme-pref', onLocalThemePref)
           window.removeEventListener('tether-settings-sync', onSettingsSyncEvent)
+          window.removeEventListener('storage', onStoredTheme)
           if (media && media.removeEventListener) media.removeEventListener('change', applyThemeAndPreferences)
           if (channel) {
             try { channel.close() } catch (_) { /* ignore */ }
@@ -5181,6 +5631,10 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const setNotice = React.useCallback((value, level) => {
         setNoticeRaw(normalizeToastValue(value, level))
       }, [])
+      const onCodegSettingsSettled = React.useCallback((id, error) => {
+        setCodegSettingsRequest((request) => request?.id === id ? null : request)
+        if (error) setNotice(error, 'error')
+      }, [setNotice])
       const [busy, setBusy] = React.useState(false)
       const [native, setNative] = React.useState([])
       const [nativeError, setNativeError] = React.useState('')
@@ -5191,47 +5645,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const [runId, setRunId] = React.useState('')
       const [runEvents, setRunEvents] = React.useState([])
       const [task, setTask] = React.useState('')
-      const [showSettings, setShowSettings] = React.useState(false)
-      const [permissionsWidth, setPermissionsWidth] = React.useState(() => {
-        try {
-          const saved = Number(window.localStorage.getItem('tether.permissionsWidth'))
-          if (Number.isFinite(saved) && saved >= 480) return saved
-        } catch (_) { /* storage unavailable */ }
-        return Math.round(Math.min(880, Math.max(620, window.innerWidth * 0.52)))
-      })
-      const permissionsWidthRef = React.useRef(permissionsWidth)
-      permissionsWidthRef.current = permissionsWidth
-      const permissionsDraggingRef = React.useRef(false)
-      const startPermissionsResize = (event) => {
-        if (permissionsDraggingRef.current) return
-        permissionsDraggingRef.current = true
-        event.preventDefault()
-        const startX = event.clientX
-        const startWidth = permissionsWidthRef.current
-        const move = (ev) => {
-          setPermissionsWidth(Math.max(480, Math.min(window.innerWidth - 48, startWidth + startX - ev.clientX)))
-        }
-        const stop = () => {
-          permissionsDraggingRef.current = false
-          window.removeEventListener('pointermove', move)
-          window.removeEventListener('mousemove', move)
-          window.removeEventListener('pointerup', stop)
-          window.removeEventListener('mouseup', stop)
-          try { window.localStorage.setItem('tether.permissionsWidth', String(permissionsWidthRef.current)) } catch (_) { /* storage unavailable */ }
-        }
-        window.addEventListener('pointermove', move)
-        window.addEventListener('mousemove', move)
-        window.addEventListener('pointerup', stop)
-        window.addEventListener('mouseup', stop)
-      }
-      React.useEffect(() => {
-        if (!showSettings) return undefined
-        const onKey = (event) => { if (event.key === 'Escape') setShowSettings(false) }
-        window.addEventListener('keydown', onKey)
-        return () => window.removeEventListener('keydown', onKey)
-      }, [showSettings])
-      const showSettingsRef = React.useRef(false)
-      showSettingsRef.current = showSettings
       const [policy, setPolicy] = React.useState(null)
       const [audit, setAudit] = React.useState([])
       const [auditCount, setAuditCount] = React.useState(0)
@@ -5239,7 +5652,12 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const [auditLoading, setAuditLoading] = React.useState(false)
       const [mode, setMode] = React.useState('default')
       const [rootsText, setRootsText] = React.useState('')
+      // Which device the `policy`/`mode`/`rootsText` currently on screen belong
+      // to. Anything but the selected device means "not loaded yet" and blocks
+      // saving so one device's permissions cannot be written onto another.
+      const [policyLoadedDevice, setPolicyLoadedDevice] = React.useState('')
       const [ask, setAsk] = React.useState(null)
+      const { confirmAction, confirmDialogProps } = useConfirmDialog()
       const [path, setPath] = React.useState('')
       const [pathDraft, setPathDraft] = React.useState('')
       const [pathEditing, setPathEditing] = React.useState(false)
@@ -5250,6 +5668,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const [selectedPaths, setSelectedPaths] = React.useState([])
       const [band, setBand] = React.useState(null)
       const [file, setFile] = React.useState(null)
+      const fileTabLayoutTransition = tabLayoutTransition(useFileTabReducedMotion())
       const [draft, setDraft] = React.useState('')
       const [workbookDraft, setWorkbookDraft] = React.useState(null)
       const [dirty, setDirty] = React.useState(false)
@@ -5310,7 +5729,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         return undefined
       }, [remoteDesktopView])
       const [previewBusy, setPreviewBusy] = React.useState(false)
-      const [previewError, setPreviewError] = React.useState('')
       const [editMode, setEditMode] = React.useState(false)
       const [tableView, setTableView] = React.useState(true)
       const [tableEdit, setTableEdit] = React.useState(false)
@@ -5372,13 +5790,39 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const setUpdateToast = React.useCallback((value, level) => {
         setUpdateToastRaw(normalizeToastValue(value, level))
       }, [])
-      React.useEffect(() => {
-        if (standaloneDeviceId) setDeviceId(standaloneDeviceId)
-      }, [standaloneDeviceId])
       const [showAppSettings, setShowAppSettings] = React.useState(() => standaloneWindowKind === 'settings')
+      const [settingsCloseRequested, setSettingsCloseRequested] = React.useState(false)
       const [showHub, setShowHub] = React.useState(false)
       const [desktopAppVersion, setDesktopAppVersion] = React.useState('')
       const [desktopPlatform, setDesktopPlatform] = React.useState('')
+      const [desktopControllerUrl, setDesktopControllerUrl] = React.useState('')
+      const [clientBootstrap, setClientBootstrap] = React.useState(() => normalizeClientBootstrapPayload(null))
+      const [dismissedNoticeKeys, setDismissedNoticeKeys] = React.useState(() => {
+        try {
+          const raw = JSON.parse(window.localStorage.getItem('tether.notices.dismissed') || '[]')
+          return Array.isArray(raw) ? raw.filter((item) => typeof item === 'string') : []
+        } catch (_) { return [] }
+      })
+      const [skippedUpdateVersion, setSkippedUpdateVersion] = React.useState(() => {
+        try { return window.localStorage.getItem('tether.updates.skippedVersion') || '' } catch (_) { return '' }
+      })
+      const [sessionDismissedUpdateVersion, setSessionDismissedUpdateVersion] = React.useState('')
+      const dismissClientNotice = React.useCallback((notice) => {
+        const key = noticeDismissKey(notice)
+        if (!key) return
+        setDismissedNoticeKeys((prev) => {
+          if (prev.includes(key)) return prev
+          const next = [...prev.slice(-99), key]
+          try { window.localStorage.setItem('tether.notices.dismissed', JSON.stringify(next)) } catch (_) {}
+          return next
+        })
+      }, [])
+      const skipUpdateNotesVersion = React.useCallback((version) => {
+        const ver = String(version || '').trim()
+        if (!ver) return
+        setSkippedUpdateVersion(ver)
+        try { window.localStorage.setItem('tether.updates.skippedVersion', ver) } catch (_) {}
+      }, [])
       React.useEffect(() => {
         if (!host || host.kind !== 'app' || typeof host.appInfo !== 'function') return undefined
         let active = true
@@ -5386,9 +5830,57 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           if (!active || !info) return
           if (typeof info.version === 'string') setDesktopAppVersion(info.version)
           if (typeof info.platform === 'string') setDesktopPlatform(info.platform)
+          const ctrlUrl = typeof info.controller === 'string' && info.controller
+            ? info.controller
+            : (info.services && typeof info.services.remoteUrl === 'string' ? info.services.remoteUrl : '')
+          if (ctrlUrl) setDesktopControllerUrl(ctrlUrl)
         }).catch(() => {})
         return () => { active = false }
       }, [host])
+      React.useEffect(() => {
+        if (standaloneWindowKind) return undefined
+        let alive = true
+        const applyBootstrapData = (data) => {
+          if (!alive || !data || typeof data !== 'object') return false
+          const normalized = normalizeClientBootstrapPayload(data)
+          setClientBootstrap(normalized)
+          if (typeof window !== 'undefined') window.__TETHER_REMOTE_FLAGS__ = normalized.flags
+          return true
+        }
+        const pullBootstrap = async () => {
+          const currentVer = desktopAppVersion || updateInfo?.app?.current_version || ''
+          const channel = (updateInfo?.app?.channel || '').trim()
+          const params = { app: 'tether', version: currentVer, channel, platform: desktopPlatform || '' }
+          const bootstrapPath = buildClientBootstrapPath(params)
+          if (host && host.kind === 'app' && !EXPLICIT_AUTHORITY && typeof host.hubRequest === 'function') {
+            try {
+              const res = await host.hubRequest({ method: 'GET', path: bootstrapPath })
+              if (res && res.status >= 200 && res.status < 300 && applyBootstrapData(res.body)) return
+            } catch (_) { /* session not ready yet; fall through to public HTTP origin fallback */ }
+          }
+          if (typeof fetch !== 'function') return
+          const hubCfg = host && typeof host.hubConfig === 'function' ? host.hubConfig() : null
+          const webOrigin = (host && host.kind === 'web' && typeof window !== 'undefined' && /^https?:$/i.test(window.location?.protocol || ''))
+            ? window.location.origin
+            : ''
+          const origin = (hubCfg && hubCfg.url) || ACTIVE_BASE || desktopControllerUrl || webOrigin || ''
+          const targetUrl = buildClientBootstrapUrl(origin, params)
+          if (!targetUrl || !/^https?:/i.test(targetUrl)) return
+          try {
+            const resp = await fetch(targetUrl, { cache: 'no-store', signal: AbortSignal.timeout(6000) })
+            if (!resp.ok) return
+            const data = await resp.json().catch(() => null)
+            applyBootstrapData(data)
+          } catch (_) { /* older hub / transient offline stays quiet */ }
+        }
+        const bootTimer = setTimeout(() => { void pullBootstrap() }, 1200)
+        const intervalTimer = setInterval(() => { void pullBootstrap() }, 5 * 60 * 1000)
+        return () => {
+          alive = false
+          clearTimeout(bootTimer)
+          clearInterval(intervalTimer)
+        }
+      }, [host, standaloneWindowKind, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.channel])
       const deviceSnapshot = state || hubUnavailableLocalState(state, appLocalDevice, desktopPlatform)
       const [localDsh, setLocalDsh] = React.useState(null)
       const [dshBusy, setDshBusy] = React.useState('')
@@ -5418,6 +5910,19 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       accountAvatarRef.current = accountAvatar
       const accountPendingRef = React.useRef(null)
       const [windowMaximized, setWindowMaximized] = React.useState(false)
+      const [settingsSection, setSettingsSection] = React.useState(() => standaloneSection || 'general')
+      const permissionsVisible = showAppSettings && settingsSection === 'permissions'
+      const permissionsVisibleRef = React.useRef(false)
+      permissionsVisibleRef.current = permissionsVisible
+      React.useEffect(() => {
+        if (!host || !host.panelWindows || typeof host.panelWindows.onUpdate !== 'function') return undefined
+        return host.panelWindows.onUpdate((payload) => {
+          if (!standaloneWindowKind || !payload || payload.kind !== standaloneWindowKind) return
+          if (standaloneWindowKind === 'settings') setSettingsCloseRequested(false)
+          if (payload.section) setSettingsSection(payload.section)
+          if (payload.deviceId) setMainWindowTarget(payload.deviceId)
+        })
+      }, [host, standaloneWindowKind])
       React.useEffect(() => {
         if (!host || !host.windowControls) return undefined
         let alive = true
@@ -5429,7 +5934,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         })
         return () => { alive = false; if (typeof off === 'function') off() }
       }, [host])
-      const [settingsSection, setSettingsSection] = React.useState(() => standaloneSection || 'account')
       const [hubUnsafeExistingUrl, setHubUnsafeExistingUrl] = React.useState(false)
       const [hubStatus, setHubStatus] = React.useState('unknown')
       const [hubState, setHubState] = React.useState(null)
@@ -5914,9 +6418,9 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             reloadSurface: typeof host.reloadLocalPluginSurface === 'function' ? () => host.reloadLocalPluginSurface() : undefined,
             status: () => host.localPluginUpdates('status')
           })
-          if (result.status === 'active') setNotice('插件更新已立即生效')
-          else if (result.status === 'reload_failed') setNotice('DSH 插件未能在线重载，请手动重启 DeepSeek Harness。')
-          else setNotice('当前 DSH 无法在线重启；请手动重启一次以加载本次更新。')
+          if (result.status === 'active') setNotice('插件更新已立即生效', 'success')
+          else if (result.status === 'reload_failed') setNotice('DSH 插件未能在线重载，请手动重启 DeepSeek Harness。', 'warning')
+          else setNotice('当前 DSH 无法在线重启；请手动重启一次以加载本次更新。', 'warning')
         } catch (error) {
           setComponentUpdateError('localPlugin', shortUpdateError(error), null)
         }
@@ -6197,7 +6701,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
                   }
                 }
               } else if (component === 'localPlugin') {
-                if (result.restart_scheduled === true) setNotice('插件已安装，DSH 正在自动重启…')
+                if (result.restart_scheduled === true) setNotice('插件已安装，DSH 正在自动重启…', 'success')
                 else await applyDshUpdate()
               }
             } catch (error) {
@@ -6287,9 +6791,14 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const timer = setInterval(poll, runningUpdateKey ? 1200 : 4000)
         return () => { alive = false; clearInterval(timer) }
       }, [showUpdate, host, appLocalDevice, deviceId, runningUpdateKey])
-      React.useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), 4000); return () => clearTimeout(t) }, [notice])
-      React.useEffect(() => { if (!updateToast) return; const t = setTimeout(() => setUpdateToast(''), 4000); return () => clearTimeout(t) }, [updateToast])
-      React.useEffect(() => { if (!projectsError) return; const t = setTimeout(() => setProjectsError(''), 4000); return () => clearTimeout(t) }, [projectsError])
+      React.useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), feedbackDuration(notice)); return () => clearTimeout(t) }, [notice])
+      React.useEffect(() => { if (!updateToast) return; const t = setTimeout(() => setUpdateToast(''), feedbackDuration(updateToast)); return () => clearTimeout(t) }, [updateToast])
+      React.useEffect(() => { if (!projectsError) return; const t = setTimeout(() => setProjectsError(''), FEEDBACK_DURATIONS.error); return () => clearTimeout(t) }, [projectsError])
+      React.useEffect(() => {
+        if (!stateRefreshError || !(initialCheckDone || !stateLoading)) return undefined
+        const timer = setTimeout(() => setStateRefreshError(''), FEEDBACK_DURATIONS.warning)
+        return () => clearTimeout(timer)
+      }, [stateRefreshError, initialCheckDone, stateLoading])
       React.useEffect(() => {
         let alive = true
         let pending = false
@@ -6369,17 +6878,15 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               }
             }
             setDeviceId((current) => {
-              const devices = Array.isArray(data && data.devices) ? data.devices : []
-              if (savedDeviceId && devices.some((d) => d.device_id === savedDeviceId)) {
-                manuallySelectedDeviceRef.current = true
-                return savedDeviceId
-              }
-              if (!scopeChanged && current && devices.some((d) => d.device_id === current)) return current
-              manuallySelectedDeviceRef.current = false
-              const local = appLocalDeviceRef.current
-              if (local && devices.some((d) => d.device_id === local)) return local
-              const online = devices.find((d) => d.online)
-              return (online && online.device_id) || ((devices[0] || {}).device_id || '')
+              const resolved = resolveLoadedDevice({
+                current,
+                savedDeviceId,
+                scopeChanged,
+                localDeviceId: appLocalDeviceRef.current,
+                devices: data && data.devices
+              })
+              if (resolved.manuallySelected !== null) manuallySelectedDeviceRef.current = resolved.manuallySelected
+              return resolved.deviceId
             })
           } catch (error) {
             if (generation !== ACTIVE_BASE_GENERATION || base !== ACTIVE_BASE) return
@@ -6569,7 +7076,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           if (!result?.ok) throw new Error(result?.error || '本机接入未完成。')
           appLocalDeviceRef.current = result.device_id
           setAppLocalDevice(result.device_id)
-          setNotice('已接入本机，正在刷新设备。')
+          setNotice('已接入本机，正在刷新设备。', 'success')
           await loadState(true)
         } catch (error) {
           if (generation === ACTIVE_BASE_GENERATION) fail(error)
@@ -6607,7 +7114,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setWorkbenchAuthReady(false)
         hubAuthRequiredRef.current = true
         setShowAppSettings(false)
-        setShowSettings(false)
         setIdentityBindRequired(false)
         setIdentityBindEmail('')
         setIdentityBindPassword('')
@@ -6642,7 +7148,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         } catch (error) {
           if (Object.prototype.hasOwnProperty.call(patch, 'display_name')) setAccountName(previous.display_name)
           if (Object.prototype.hasOwnProperty.call(patch, 'avatar')) setAccountAvatar(previous.avatar)
-          setNotice('账号资料未保存：' + String((error && error.message) || error))
+          setNotice('账号资料未保存：' + String((error && error.message) || error), 'error')
           return false
         } finally {
           if (accountPendingRef.current === ticket) accountPendingRef.current = null
@@ -6752,12 +7258,16 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       React.useEffect(() => () => { if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current) }, [])
 
       const device = deviceSnapshot && deviceSnapshot.devices.find((d) => d.device_id === deviceId)
+      const devicePresent = !!device
       const editableFile = file && file.editable === true && !file.truncated
       const updateStatus = updateTriggerState(updateInfo, updateErrors, updateRefreshing, deviceSnapshot && deviceSnapshot.devices, anyUpdateRunning)
       const updateStatusColor = updateStatus === 'available' ? C.red
         : updateStatus === 'failed' ? C.amber
           : updateStatus === 'current' ? C.green : C.mute
       const deviceOnline = !!(device && device.online)
+      // Saving is only safe once the on-screen policy belongs to the selected
+      // device; while a newly selected device is still loading, block it.
+      const policySaveBlocked = busy || !device || !device.online || policyLoadedDevice !== deviceId
       const safeSidebarWidth = clamp(sidebarWidth, UI.minSide, UI.maxSide)
       const previewUrl = React.useMemo(() => {
         if (!file) return ''
@@ -6777,16 +7287,27 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         : null), [file && file.path, file && file.name, file && file.kind, file && file.truncated, draft])
 
       React.useEffect(() => {
+        if (!workbenchAuthReady || permissionsVisibleRef.current) return
         let alive = true
         if (!deviceId) {
           setPolicy(null)
+          setPolicyLoadedDevice('')
           setAudit([])
           setAuditCount(0)
           return () => { alive = false }
         }
         const cachedPolicy = policyCacheRef.current.get(deviceId)
         const cachedAudit = auditCacheRef.current.get(deviceId)
-        if (cachedPolicy) setPolicy(cachedPolicy)
+        if (cachedPolicy) {
+          setPolicy(cachedPolicy)
+        } else {
+          // Switching to a device whose policy is not cached yet: never let the
+          // previous device's permissions masquerade as this one's.
+          setPolicy(null)
+          setPolicyLoadedDevice('')
+          setMode('default')
+          setRootsText('')
+        }
         if (cachedAudit) {
           setAudit(cachedAudit.entries || [])
           setAuditCount(cachedAudit.count || 0)
@@ -6800,7 +7321,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             cacheStore(policyCacheRef.current, deviceId, data, 32)
             if (!alive || deviceIdRef.current !== deviceId) return
             setPolicy(data)
-            if (!showSettingsRef.current) {
+            if (!permissionsVisibleRef.current) {
               setMode(data.mode)
               setRootsText((data.allowed_roots || []).join('\n'))
             }
@@ -6814,11 +7335,18 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           })
         ])
         return () => { alive = false }
-      }, [deviceId])
+      }, [deviceId, workbenchAuthReady])
 
       const projectsRetryRef = React.useRef({ key: '', count: 0, timer: null })
-      const loadProjects = React.useCallback(async () => {
-        if (!deviceId || (host && host.kind === 'app' && !EXPLICIT_AUTHORITY && !workbenchAuthReadyRef.current)) {
+      const workspaceListSig = (payload) => {
+        if (!payload || !Array.isArray(payload.workspaces)) return ''
+        return [payload.root || '', payload.node_workspace || '',
+          ...payload.workspaces.map((w) => [w.id || '', w.name || '', w.path || '', w.kind || '', w.writable ? '1' : '0'].join('|'))
+        ].join(';;')
+      }
+      const loadProjects = React.useCallback(async (opts = {}) => {
+        const silent = !!(opts && opts.silent)
+        if (!deviceId || (host && host.kind === 'app' && !EXPLICIT_AUTHORITY && !workbenchAuthReadyRef.current && !(appLocalDevice && deviceId === appLocalDevice))) {
           setProjects(null); setProject(null); setProjectsDevice(''); projectsRef.current = null; projectRef.current = null; projectsDeviceRef.current = ''; setProjectsError(''); return
         }
         const requestDevice = deviceId
@@ -6828,10 +7356,10 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           if (projectsRetryRef.current.timer) clearTimeout(projectsRetryRef.current.timer)
           projectsRetryRef.current = { key: retryKey, count: 0, timer: null }
         }
-        setProjectsError('')
+        if (!silent) setProjectsError('')
         const stillCurrent = () => treeResponseIsCurrent(requestDevice, deviceIdRef.current, requestEpoch, treeDeviceEpochRef.current)
         const cached = workspaceCacheRef.current.get(requestDevice)
-        if (cached) {
+        if (cached && !silent) {
           setProjects(cached); setProjectsDevice(requestDevice)
           projectsRef.current = cached; projectsDeviceRef.current = requestDevice
           setProject((current) => current && cached.workspaces.some((w) => w.path === current.path) ? current : (cached.workspaces[0] || null))
@@ -6840,16 +7368,20 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const data = validateWorkspaceResponse(await api('/api/devices/' + encodeURIComponent(requestDevice) + '/workspaces'))
           if (!stillCurrent()) return
           projectsRetryRef.current.count = 0
+          const prevSig = workspaceListSig(projectsRef.current)
+          const nextSig = workspaceListSig(data)
           cacheStore(workspaceCacheRef.current, requestDevice, data, 32)
           setProjectsError('')
           setNativeError('')
-          setProjects(data); setProjectsDevice(requestDevice)
-          projectsRef.current = data
-          projectsDeviceRef.current = requestDevice
-          setProject((current) => {
-            if (current && data.workspaces.some((w) => w.path === current.path)) return current
-            return data.workspaces[0] || null
-          })
+          if (!silent || prevSig !== nextSig || projectsDeviceRef.current !== requestDevice) {
+            setProjects(data); setProjectsDevice(requestDevice)
+            projectsRef.current = data
+            projectsDeviceRef.current = requestDevice
+            setProject((current) => {
+              if (current && data.workspaces.some((w) => w.path === current.path)) return current
+              return data.workspaces[0] || null
+            })
+          }
         } catch (e) {
           if (!stillCurrent()) return
           const dev = ((stateRef.current && stateRef.current.devices) || []).find((d) => d.device_id === requestDevice)
@@ -6931,6 +7463,28 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           setNativeLoaded(true)
         } catch (e) { if (!stillCurrent()) return; setNative([]); setNativeError(String(e.message || e)); setNativeLoaded(true) }
       }, [deviceId])
+
+      React.useEffect(() => {
+        if (!deviceId || (!workbenchAuthReady && !(appLocalDevice && deviceId === appLocalDevice))) return undefined
+        void loadProjects({ silent: true })
+        const onWinFocus = () => {
+          if (typeof document !== 'undefined' && document.hidden) return
+          void loadProjects({ silent: true })
+        }
+        window.addEventListener('focus', onWinFocus)
+        if (view !== 'files') {
+          return () => window.removeEventListener('focus', onWinFocus)
+        }
+        const isRemoteTarget = !!(appLocalDevice && deviceId !== appLocalDevice)
+        const timer = window.setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return
+          void loadProjects({ silent: true })
+        }, isRemoteTarget ? 15000 : 4000)
+        return () => {
+          window.clearInterval(timer)
+          window.removeEventListener('focus', onWinFocus)
+        }
+      }, [view, deviceId, appLocalDevice, workbenchAuthReady, loadProjects])
 
       React.useEffect(() => {
         if (view === 'files') {
@@ -7200,7 +7754,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const startTask = async () => {
         if (!task.trim() || !deviceId || !project) return
         if (!freshSession && (sendTargetBlocked || ((sessionId || currentRun) && !sendTarget))) {
-          setNotice('当前历史会话没有可继续的目标，请在此工作区新建会话。')
+          setNotice('当前历史会话没有可继续的目标，请在此工作区新建会话。', 'warning')
           return
         }
         setBusy(true)
@@ -7229,15 +7783,17 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
 
       const send = () => { if (task.trim() && deviceOnline) startTask() }
 
-      const loadPermissionsData = React.useCallback(async (target = deviceIdRef.current) => {
+      const loadPermissionsData = React.useCallback((target, devicePresent) => {
         if (!target) return
+        const applyPolicy = (policy) => {
+          setPolicy(policy)
+          setMode(policy ? policy.mode : 'default')
+          setRootsText((policy?.allowed_roots || []).join('\n'))
+          setPolicyLoadedDevice(policy ? target : '')
+        }
         const cachedPolicy = policyCacheRef.current.get(target)
         const cachedAudit = auditCacheRef.current.get(target)
-        if (cachedPolicy) {
-          setPolicy(cachedPolicy)
-          setMode(cachedPolicy.mode)
-          setRootsText((cachedPolicy.allowed_roots || []).join('\n'))
-        }
+        applyPolicy(cachedPolicy)
         if (cachedAudit) {
           setAudit(cachedAudit.entries || [])
           setAuditCount(cachedAudit.count || 0)
@@ -7246,7 +7802,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           setAudit([])
           setAuditCount(0)
         }
-        setAuditLoading(!cachedAudit)
+        setAuditLoading(devicePresent && !cachedAudit)
         if (host && host.kind === 'dsh') {
           let saved = {}
           try { saved = JSON.parse(window.localStorage.getItem('tether.hub') || '{}') } catch (_) { /* ignore malformed config */ }
@@ -7254,29 +7810,25 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           setHubUnsafeExistingUrl(hubUrlNeedsReplacement(saved.url || ''))
           setHubToken(saved.token || '')
         }
-        try {
-          const [p, a] = await Promise.all([
-            fetchPermission(target, '/policy'),
-            fetchPermission(target, '/audit?limit=200')
-          ])
-          if (deviceIdRef.current !== target) return
+        if (!devicePresent) return
+        // The policy response fills the form and marks the device save-ready in
+        // one update. The audit is a separate request: a slow or failed audit
+        // must never delay, block, or clear the policy form.
+        fetchPermission(target, '/policy').then((p) => {
           cacheStore(policyCacheRef.current, target, p, 32)
+          if (deviceIdRef.current !== target) return
+          applyPolicy(p)
+        }).catch((e) => { if (deviceIdRef.current === target) fail(e) })
+        fetchPermission(target, '/audit?limit=200').then((a) => {
           cacheStore(auditCacheRef.current, target, a, 32)
-          setPolicy(p)
-          if (!cachedPolicy) {
-            setMode(p.mode)
-            setRootsText((p.allowed_roots || []).join('\n'))
-          }
+          if (deviceIdRef.current !== target) return
           setAudit(a.entries || [])
           setAuditCount(a.count || 0)
           setAuditRetained(a.retained || 100000)
-        } catch (e) { fail(e) } finally { if (deviceIdRef.current === target) setAuditLoading(false) }
+        }).catch((e) => { if (deviceIdRef.current === target) fail(e) })
+          .finally(() => { if (deviceIdRef.current === target) setAuditLoading(false) })
       }, [])
 
-      const openSettings = async () => {
-        setShowSettings(true)
-        await loadPermissionsData(deviceIdRef.current)
-      }
       const rootList = () => rootsText.split(/\r?\n/).map((item) => item.trim()).filter(Boolean)
       const editRoot = (index) => {
         const list = rootList()
@@ -7293,16 +7845,27 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setRootsText(list.filter((_, itemIndex) => itemIndex !== index).join('\n'))
       }
       const savePolicy = async () => {
-        if (mode === 'full' && !window.confirm('Full-disk mode lets this Tether plugin write and delete files anywhere the node user can, except protected system directories and credential stores.\n\nEnable it?')) return
+        if (policySaveBlocked) return
+        if (mode === 'full' && !(await confirmAction({
+          title: '开启全盘读写模式',
+          message: '全盘模式允许 Tether 插件读写或删除当前系统用户权限范围内的任意文件（受保护的系统目录和凭证库除外）。确定开启？',
+          confirmLabel: '确认开启',
+          danger: true
+        }))) return
         setBusy(true)
         try {
           const roots = rootList()
           const p = await post('/api/devices/' + encodeURIComponent(deviceId) + '/policy', { mode, allowed_roots: roots })
           cacheStore(policyCacheRef.current, deviceId, p, 32)
-          setPolicy(p); setNotice('Policy updated: ' + p.mode)
-          const a = await api('/api/devices/' + encodeURIComponent(deviceId) + '/audit?limit=200')
-          cacheStore(auditCacheRef.current, deviceId, a, 32)
-          setAudit(a.entries || []); setAuditCount(a.count || 0); setAuditRetained(a.retained || 100000)
+          if (deviceIdRef.current === deviceId) {
+            setPolicy(p)
+            setNotice('Policy updated: ' + p.mode, 'success')
+          }
+          void api('/api/devices/' + encodeURIComponent(deviceId) + '/audit?limit=200').then((a) => {
+            cacheStore(auditCacheRef.current, deviceId, a, 32)
+            if (deviceIdRef.current !== deviceId) return
+            setAudit(a.entries || []); setAuditCount(a.count || 0); setAuditRetained(a.retained || 100000)
+          }).catch((e) => { if (deviceIdRef.current === deviceId) fail(e) })
         } catch (e) { fail(e) } finally { setBusy(false) }
       }
       const loadMoreAudit = async () => {
@@ -7333,7 +7896,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           hold = true
           setNotice(action === 'dsh_install' ? '正在安装 DSH…' : '正在启动 DSH…')
         } catch (error) {
-          if (isCurrent()) setNotice(shortUpdateError(error))
+          if (isCurrent()) setNotice(shortUpdateError(error), 'error')
         } finally {
           if (!hold && isCurrent()) setDshBusy('')
           if (isCurrent()) await loadState(true).catch(() => {})
@@ -7635,7 +8198,12 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const openPreview = async (entry, options) => {
         const opts = options || {}
         if (!entry || entry.dir) return
-        if (dirty && file && file.path !== entry.path && !window.confirm('有未保存的修改，确定打开其他文件？')) return
+        if (dirty && file && file.path !== entry.path && !(await confirmAction({
+          title: '未保存的修改',
+          message: '有未保存的修改，确定打开其他文件？',
+          confirmLabel: '放弃修改并打开',
+          danger: true
+        }))) return
         const requestDevice = deviceId
         if (!requestDevice) return
         const key = previewCacheKey(requestDevice, entry.path)
@@ -7655,7 +8223,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const controller = new AbortController()
         previewAbortRef.current = controller
         setDirError('')
-        setPreviewError('')
         const sameFile = !!(file && file.path === entry.path)
         const apply = (data) => {
           if (!responseBelongsToDevice(data, requestDevice)) throw new Error('目标设备身份校验失败，请重新打开文件')
@@ -7713,8 +8280,24 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           if (controller.signal.aborted || (e && e.name === 'AbortError')) return
           if (seq !== previewSeqRef.current || deviceIdRef.current !== requestDevice) return
           if (cached) previewCacheRef.current.delete(key)
-          setPreviewError(String((e && e.message) || e))
+          const reason = String((e && e.message) || e)
           fail(e)
+          // All open failures report through the global bottom-right card;
+          // the retry stays bound to the device/entry that actually failed.
+          const target = ((stateRef.current && stateRef.current.devices) || []).find((item) => item.device_id === requestDevice)
+          setNotice({
+            text: '打开文件失败：' + ((target && target.name) || requestDevice) + ' · ' + entry.path + '；' + reason,
+            level: 'error',
+            retryLabel: '重试',
+            retry: () => {
+              if (deviceIdRef.current === requestDevice) {
+                void openPreview(entry, { fresh: true })
+                return
+              }
+              selectDevice(requestDevice)
+              setTimeout(() => { void openPreviewRef.current(entry, { fresh: true }) }, 0)
+            }
+          })
         } finally { if (previewOpeningKeyRef.current === key) previewOpeningKeyRef.current = ''; if (seq === previewSeqRef.current) setPreviewBusy(false) }
       }
 
@@ -7789,7 +8372,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           })
           if (!responseBelongsToDevice(result, requestDevice)) throw new Error('目标设备身份校验失败，未确认保存')
           if (deviceIdRef.current !== requestDevice) throw new Error('目标设备已切换，未保存内容已保留')
-          setDirty(false); setNotice('已保存到 ' + requestDevice + ' · ' + requestFile.path)
+          setDirty(false); setNotice('已保存到 ' + requestDevice + ' · ' + requestFile.path, 'success')
           const key = previewCacheKey(requestDevice, requestFile.path)
           previewCacheRef.current.delete(key)
           invalidateDir(requestDevice, parentOf(requestFile.path))
@@ -7803,7 +8386,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           setTableEditFormat(null)
           if (path) loadDir(path, { push: false, keepFile: true, fresh: true })
         } catch (e) {
-          if (e && e.code === 'conflict') setNotice('目标文件已被其他程序修改，未保存内容已保留')
+          if (e && e.code === 'conflict') setNotice('目标文件已被其他程序修改，未保存内容已保留', 'warning')
           else fail(e)
         } finally { setBusy(false) }
       }
@@ -7821,7 +8404,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           })
           if (!responseBelongsToDevice(result, requestDevice)) throw new Error('目标设备身份校验失败，未确认保存')
           if (deviceIdRef.current !== requestDevice) throw new Error('目标设备已切换，未保存内容已保留')
-          setDirty(false); setNotice('已保存到 ' + requestDevice + ' · ' + requestFile.path)
+          setDirty(false); setNotice('已保存到 ' + requestDevice + ' · ' + requestFile.path, 'success')
           const key = previewCacheKey(requestDevice, requestFile.path)
           previewCacheRef.current.delete(key)
           invalidateDir(requestDevice, parentOf(requestFile.path))
@@ -7834,7 +8417,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           setWorkbookDraft(data.workbook && Array.isArray(data.workbook.sheets) ? data.workbook : null)
           if (path) loadDir(path, { push: false, keepFile: true, fresh: true, preserveSelection: true })
         } catch (e) {
-          if (e && e.code === 'conflict') setNotice('目标文件已被其他程序修改，未保存内容已保留')
+          if (e && e.code === 'conflict') setNotice('目标文件已被其他程序修改，未保存内容已保留', 'warning')
           else fail(e)
         } finally { setBusy(false) }
       }
@@ -7849,8 +8432,13 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setTableEditFormat({ ...format, newline: draft.includes(String.fromCharCode(13) + String.fromCharCode(10)) ? String.fromCharCode(13) + String.fromCharCode(10) : String.fromCharCode(10) })
         setTableEdit(true)
       }
-      const cancelTableEdit = () => {
-        if (dirty && !window.confirm('表格中未保存的修改将丢失，确定退出编辑？')) return
+      const cancelTableEdit = async () => {
+        if (dirty && !(await confirmAction({
+          title: '退出表格编辑',
+          message: '表格中未保存的修改将丢失，确定退出编辑？',
+          confirmLabel: '退出编辑',
+          danger: true
+        }))) return
         setTableEdit(false)
         setTableEditFormat(null)
         setDirty(false)
@@ -7929,22 +8517,115 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const deleteEntry = async (entry) => {
         const target = entry || selected
         if (!target) return
-        if (!window.confirm('Move "' + target.name + '" to .tether-trash?')) return
+        if (!(await confirmAction({
+          title: '移入回收站',
+          message: '确定将「' + target.name + '」移至 .tether-trash？',
+          confirmLabel: '删除',
+          danger: true
+        }))) return
         try { await post(fsPath('delete'), { path: target.path }); setContextMenu(null); setSelected(null); if (file && file.path === target.path) setFile(null); previewCacheRef.current.delete(previewCacheKey(deviceId, target.path)); invalidateDir(deviceId, parentOf(target.path)); await loadDir(path, { push: false, keepFile: true, fresh: true }) } catch (e) { fail(e) }
+      }
+      const [explorerWorkspacePickOpen, setExplorerWorkspacePickOpen] = React.useState(false)
+      const createSyncedWorkspace = async (name, opts = {}) => {
+        const requestDevice = deviceIdRef.current
+        if (!requestDevice || !projects) return
+        const target = joinPath(projects.root, name)
+        try {
+          await post('/api/devices/' + encodeURIComponent(requestDevice) + '/fs/workspace_create', { name })
+        } catch (err) {
+          if (err && (err.code === 'bad_op' || err.status === 404)) {
+            await post('/api/devices/' + encodeURIComponent(requestDevice) + '/fs/mkdir', { path: target })
+            await post('/api/devices/' + encodeURIComponent(requestDevice) + '/dsh/workspaces/register', { path: target, title: name }).catch(() => {})
+          } else {
+            throw err
+          }
+        }
+        await loadProjects()
+        if (opts.openInExplorer) {
+          setFile(null); setSelected(null)
+          await loadDir(target, { push: true, fresh: true })
+          setNotice('已新建并同步工作区「' + name + '」', 'success')
+        } else {
+          setProject({ name, path: target, kind: 'tether', source: 'Tether' })
+          setWorkspaceOpen((current) => ({ ...current, [target]: true }))
+          setFreshSession(true); setSessionId(''); setRunId(''); setView('chat')
+        }
       }
       const newProject = () => {
         if (!projects) return
         askValue('新建工作区（' + projects.root + '）', '', async (name) => {
+          try { await createSyncedWorkspace(name, { openInExplorer: false }) } catch (e) { fail(e) }
+        })
+      }
+      const createExplorerWorkspace = () => {
+        if (!projects) return
+        askValue('新建工作区（' + projects.root + '）', '', async (name) => {
+          try { await createSyncedWorkspace(name, { openInExplorer: true }) } catch (e) { fail(e) }
+        })
+      }
+      const importExplorerWorkspace = () => {
+        if (!deviceId) return
+        setExplorerWorkspacePickOpen(true)
+      }
+      const onImportWorkspacePicked = async (pickedPath) => {
+        setExplorerWorkspacePickOpen(false)
+        const target = Array.isArray(pickedPath) ? pickedPath[0] : pickedPath
+        if (!target || typeof target !== 'string') return
+        const requestDevice = deviceIdRef.current
+        try {
+          await post('/api/devices/' + encodeURIComponent(requestDevice) + '/fs/workspace_create', { path: target })
+          await loadProjects()
+          setFile(null); setSelected(null)
+          await loadDir(target, { push: true, fresh: true })
+          setNotice('已导入并同步工作区「' + pathBasename(target) + '」', 'success')
+        } catch (e) { fail(e) }
+      }
+      const renameWorkspaceEntry = (entry) => {
+        if (!entry) return
+        const requestDevice = deviceIdRef.current
+        askValue('重命名工作区', entry.name, async (name) => {
           try {
-            const target = joinPath(projects.root, name)
-            await post('/api/devices/' + encodeURIComponent(deviceId) + '/fs/mkdir', { path: target })
-            await post('/api/devices/' + encodeURIComponent(deviceId) + '/dsh/workspaces/register', { path: target, title: name }).catch(() => {})
+            const res = await post('/api/devices/' + encodeURIComponent(requestDevice) + '/fs/workspace_rename', {
+              path: entry.path, name, rename_dir: true
+            })
+            const newPath = (res && res.workspace && res.workspace.path) || entry.path
             await loadProjects()
-            setProject({ name, path: target, kind: 'tether', source: 'Tether' })
-            setWorkspaceOpen((current) => ({ ...current, [target]: true }))
-            setFreshSession(true); setSessionId(''); setRunId(''); setView('chat')
+            if (path && normPath(path) === normPath(entry.path) && normPath(newPath) !== normPath(entry.path)) {
+              await loadDir(newPath, { push: false, keepFile: true, fresh: true })
+            }
+            setNotice('工作区已重命名为「' + name + '」', 'success')
           } catch (e) { fail(e) }
         })
+      }
+      const deleteWorkspaceEntry = async (entry) => {
+        if (!entry) return
+        const requestDevice = deviceIdRef.current
+        const inManagedRoot = !!(projects && projects.root && normPath(entry.path).startsWith(normPath(projects.root) + '/'))
+          || /\/documents\/deepseek-harness\//i.test(normPath(entry.path))
+        const promptText = inManagedRoot
+          ? ('确定移除工作区「' + entry.name + '」并将工作区目录移入 .tether-trash？（将同步从 DSH 与多 Agent 页面移除）')
+          : ('确定从工作区移除「' + entry.name + '」？（将同步从 DSH、多 Agent 页面与工作区列表移除，保留原目录文件）')
+        if (!(await confirmAction({
+          title: '移除工作区',
+          message: promptText,
+          confirmLabel: inManagedRoot ? '移除并移入回收站' : '移除',
+          danger: true
+        }))) return
+        try {
+          await post('/api/devices/' + encodeURIComponent(requestDevice) + '/fs/workspace_delete', {
+            path: entry.path, workspace_id: entry.workspaceId || ''
+          })
+          setSelected(null)
+          if (file && normPath(file.path).startsWith(normPath(entry.path))) setFile(null)
+          invalidateDir(requestDevice, parentOf(entry.path))
+          await loadProjects()
+          if (path && normPath(path).startsWith(normPath(entry.path))) {
+            const remaining = ((projectsRef.current && projectsRef.current.workspaces) || []).filter((w) => w.kind !== 'node' && normPath(w.path) !== normPath(entry.path))
+            const nextDir = (remaining[0] && remaining[0].path) || (projectsRef.current && projectsRef.current.root) || ''
+            if (nextDir) await loadDir(nextDir, { push: false, fresh: true })
+          }
+          setNotice('已同步移除工作区「' + entry.name + '」', 'success')
+        } catch (e) { fail(e) }
       }
 
       const newSessionFor = (workspace) => {
@@ -8081,7 +8762,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           await post('/api/networks/' + encodeURIComponent(id) + '/retry', {})
           await loadPrivateNetworks()
           await loadState(true)
-          setNotice('已请求恢复私有网络「' + (network.name || id) + '」')
+          setNotice('已请求恢复私有网络「' + (network.name || id) + '」', 'success')
         } catch (error) {
           setPrivateNetworksError(error && error.message ? error.message : '私有网络恢复失败')
           await loadPrivateNetworks()
@@ -8098,37 +8779,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       React.useEffect(() => {
         if (view === 'network' && (hubLoggedIn || nativeNetworkOwner)) loadPrivateNetworks()
       }, [view, hubLoggedIn, nativeNetworkOwner])
-
-      React.useEffect(() => {
-        if (!contextMenu) return undefined
-        const close = () => setContextMenu(null)
-        const onKey = (event) => { if (event.key === 'Escape') close() }
-        window.addEventListener('pointerdown', close)
-        window.addEventListener('keydown', onKey)
-        return () => {
-          window.removeEventListener('pointerdown', close)
-          window.removeEventListener('keydown', onKey)
-        }
-      }, [contextMenu])
-
-      React.useEffect(() => {
-        if (!deviceMenu) return undefined
-        const close = () => setDeviceMenu(null)
-        const onKey = (event) => { if (event.key === 'Escape') close() }
-        window.addEventListener('pointerdown', close)
-        window.addEventListener('keydown', onKey)
-        return () => {
-          window.removeEventListener('pointerdown', close)
-          window.removeEventListener('keydown', onKey)
-        }
-      }, [deviceMenu])
-
-      React.useEffect(() => {
-        if (!showSettings) return undefined
-        const onKey = (event) => { if (event.key === 'Escape') setShowSettings(false) }
-        window.addEventListener('keydown', onKey)
-        return () => window.removeEventListener('keydown', onKey)
-      }, [showSettings])
 
       React.useEffect(() => {
         if (view !== 'files' || !deviceId || !projects || projects.synthetic) return
@@ -8215,7 +8865,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
 
       const explorerKeysRef = React.useRef(null)
       React.useEffect(() => {
-        if (view !== 'files' || file || ask || pathEditing || contextMenu || showSettings) return undefined
+        if (view !== 'files' || file || ask || confirmDialogProps.open || pathEditing || contextMenu || permissionsVisible) return undefined
         const onKey = (event) => {
           if (event.altKey || event.ctrlKey || event.metaKey) return
           const target = event.target
@@ -8251,7 +8901,20 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
-      }, [view, file, ask, pathEditing, contextMenu, showSettings])
+      }, [view, file, ask, confirmDialogProps.open, pathEditing, contextMenu, permissionsVisible])
+
+      React.useEffect(() => {
+        if ((!ask && !showUpdate) || confirmDialogProps.open || typeof window === 'undefined') return undefined
+        const onEscape = (event) => {
+          if (!event || event.key !== 'Escape') return
+          event.preventDefault()
+          event.stopPropagation()
+          if (ask) setAsk(null)
+          else if (showUpdate) setShowUpdate(false)
+        }
+        window.addEventListener('keydown', onEscape)
+        return () => window.removeEventListener('keydown', onEscape)
+      }, [ask, showUpdate, confirmDialogProps.open])
 
       const renderHoverTip = () => {
         if (!hoverTip || contextMenu || deviceMenu) return null
@@ -8263,9 +8926,10 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const top = Math.max(8, Math.min(hoverTip.y + 18, viewHeight - 86))
         return h('div', {
           role: 'tooltip',
+          className: 'tether-glass',
           style: {
             position: 'fixed', left, top, width, zIndex: 90, pointerEvents: 'none',
-            background: C.layer1, border: '1px solid rgba(16, 24, 40, 0.16)', borderRadius: 8,
+            background: C.layer1, border: '1px solid var(--tether-glass-border, rgba(16, 24, 40, 0.16))', borderRadius: 10,
             boxShadow: C.shadow, padding: '8px 10px', color: C.ink, fontSize: 12, lineHeight: '17px'
           }
         },
@@ -8374,18 +9038,21 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           }, '×'))
         const rows = []
         if (updateToast) {
-          const item = typeof updateToast === 'string' ? { text: updateToast, level: classifyNoticeLevel(updateToast) } : updateToast
-          rows.push(row(item.text, toneColor(item.level), () => setUpdateToast('')))
+          const item = typeof updateToast === 'string' ? { text: updateToast, level: 'info' } : updateToast
+          rows.push(row(item.text, toneColor(item.level), () => setUpdateToast(''), item.retry ? btn(item.retryLabel || '重试', item.retry) : null))
         }
         if (notice) {
-          const item = typeof notice === 'string' ? { text: notice, level: classifyNoticeLevel(notice) } : notice
-          rows.push(row(item.text, toneColor(item.level), () => setNotice('')))
+          const item = typeof notice === 'string' ? { text: notice, level: 'info' } : notice
+          rows.push(row(item.text, toneColor(item.level), () => setNotice(''), item.retry ? btn(item.retryLabel || '重试', item.retry) : null))
         }
         if (projectsError) rows.push(row(projectsError, C.red, () => setProjectsError(''), btn('重试工作区', loadProjects)))
+        if (stateRefreshError && (initialCheckDone || !stateLoading)) {
+          rows.push(row(stateRefreshError, C.amber, () => setStateRefreshError(''), btn('重试', () => loadState(true))))
+        }
         return h('div', {
           style: {
-            position: 'absolute', bottom: 14, right: 12, zIndex: 85, display: 'grid', gap: 8,
-            justifyContent: 'end', pointerEvents: 'none', maxWidth: 'min(480px, calc(100% - 24px))'
+            position: 'fixed', bottom: 16, right: 16, zIndex: 85, display: 'grid', gap: 8,
+            justifyContent: 'end', pointerEvents: 'none', maxWidth: 'min(480px, calc(100vw - 32px))'
           }
         }, rows)
       }
@@ -8397,7 +9064,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const target = entry || selected
           if (!target) return
           setClipboard({ ...target, deviceId: deviceIdRef.current })
-          setNotice('已复制 ' + target.name)
+          setNotice('已复制 ' + target.name, 'success')
         }
         const pasteEntry = async (base) => {
           const targetBase = String(base || '').replace(/[\\/]+$/, '')
@@ -8417,7 +9084,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             setContextMenu(null)
             invalidateDir(requestDevice, targetBase)
             await loadDir(targetBase, { push: false, keepFile: true, fresh: true })
-            setNotice('已粘贴 ' + source.name)
+            setNotice('已粘贴 ' + source.name, 'success')
           } catch (error) { fail(error) }
         }
         const iconButton = (name, label, onClick, disabled, spinning) => h('button', {
@@ -8500,9 +9167,14 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           )
         )
 
-        const closePreview = () => {
-          if (dirty && !window.confirm('有未保存的修改，确定关闭？')) return
-          setFile(null); setEditMode(false); setDirty(false); setDraft(''); setWorkbookDraft(null); setPreviewError(''); setTableEdit(false); setTableEditFormat(null); if (path) loadDir(path, { push: false })
+        const closePreview = async () => {
+          if (dirty && !(await confirmAction({
+            title: '未保存的修改',
+            message: '有未保存的修改，确定关闭？',
+            confirmLabel: '放弃修改并关闭',
+            danger: true
+          }))) return
+          setFile(null); setEditMode(false); setDirty(false); setDraft(''); setWorkbookDraft(null); setTableEdit(false); setTableEditFormat(null); if (path) loadDir(path, { push: false })
         }
         const viewToggle = (icon, label, active, onClick) => h('button', {
           type: 'button', onClick, title: label + '视图', 'aria-label': label + '视图',
@@ -8515,21 +9187,30 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const codeEditorFile = !!(file && file.kind === 'text' && CODE_FILE.test(String(file.name || file.path || '')))
         const markdownCanToggle = !!(file && file.kind === 'markdown' && editableFile)
         const fileTabBar = file ? h('div', {
-          className: 'tether-tabbar',
-          style: { display: 'flex', height: 37, flex: '0 0 auto', minWidth: 0, background: 'var(--tether-tabstrip, ' + C.panel + ')', boxSizing: 'border-box' }
+          className: 'tether-tabbar'
         },
-          h('div', {
-            className: 'tether-tab', title: file.path, 'data-dirty': dirty ? 'true' : undefined,
-            style: { display: 'flex', alignItems: 'center', gap: 7, height: 32, boxSizing: 'border-box', padding: '0 8px 0 10px', background: 'var(--tether-tab-bg, ' + C.bg + ')', maxWidth: 280, minWidth: 0, position: 'relative', flex: '0 0 auto' }
+          h(FileTabReorder.Group, {
+            as: 'div', axis: 'x', values: [file.path], onReorder: () => {},
+            className: 'tether-tab-strip-items'
           },
-            h('span', { className: 'tether-file-badge', 'aria-hidden': true }, fileTypeMark(file.name || file.path, file.format, file.kind)),
-            h('span', { className: 'tether-tab-title' }, file.name || pathBasename(file.path)),
-            dirty ? h('span', { className: 'tether-tab-dirty', title: '未保存', style: { width: 6, height: 6, borderRadius: '50%', background: 'var(--tether-chrome-ink)', flex: '0 0 auto' } }) : null,
-            (isWorkbookFile ? !workbookReadOnly : file.writable !== false) ? null : pill('只读', C.amber),
-            h('button', {
-              title: '关闭文件', 'aria-label': '关闭文件', onClick: closePreview, className: 'tether-tab-close',
-              style: { width: 20, height: 20, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: 5, background: 'transparent', color: C.mute, fontSize: 13.5, lineHeight: '16px', cursor: 'pointer', marginLeft: 2 }
-            }, '×')
+            h(FileTabReorder.Item, {
+              as: 'div', value: file.path, dragListener: false, layout: true,
+              transition: fileTabLayoutTransition,
+              className: 'browser-tab-item', 'data-active': 'true', title: file.path
+            },
+              h('span', { className: 'browser-tab-seat', 'aria-hidden': true }),
+              h('div', { className: 'browser-tab-content' },
+                h('div', { className: 'browser-tab-follow-clip' },
+                  h('div', { className: 'browser-tab-follow' },
+                    h('span', { className: 'tether-file-badge', 'aria-hidden': true }, fileTypeMark(file.name || file.path, file.format, file.kind)),
+                    h('span', { className: 'browser-tab-label' }, file.name || pathBasename(file.path)),
+                    dirty ? h('span', { className: 'tether-tab-dirty', title: '未保存', style: { width: 6, height: 6, borderRadius: '50%', background: 'var(--tether-chrome-ink)', flex: '0 0 auto' } }) : null,
+                    (isWorkbookFile ? !workbookReadOnly : file.writable !== false) ? null : pill('只读', C.amber)
+                  )
+                ),
+                h('button', { type: 'button', title: '关闭文件', 'aria-label': '关闭文件', onClick: closePreview, className: 'browser-tab-close' }, '×')
+              )
+            )
           ),
           h('div', { style: { flex: '1 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: 4, padding: '0 8px' } },
             file.truncated ? pill('已截断', C.amber) : null,
@@ -8556,9 +9237,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             h('span', { className: 'tether-spin', style: { width: 18, height: 18, display: 'grid', placeItems: 'center' } }, h(Glyph, { name: 'refresh', size: 18 })),
             h('span', null, '正在读取…'),
             h('button', { onClick: stopLoading, className: 'tether-hover', style: { border: 0, borderRadius: 6, padding: '4px 10px', background: C.soft, color: C.ink, fontSize: 11.5, cursor: 'pointer' } }, '停止加载'))
-          if (previewError) return h('div', { style: { flex: '1 1 auto', display: 'grid', placeItems: 'center', alignContent: 'center', gap: 8, color: C.red, fontSize: 12, padding: 24, textAlign: 'center' } },
-            h('div', null, '无法打开：' + previewError),
-            h('button', { onClick: () => openPreview({ path: file ? file.path : '', name: file ? file.name : '' }, { fresh: true }), className: 'tether-hover', style: { border: 0, borderRadius: 6, padding: '5px 10px', background: C.soft, color: C.ink, fontSize: 12, cursor: 'pointer' } }, '重试'))
           if (!file) return null
           if (file.kind === 'markdown') {
             if (editMode) return h(CodeEditor, {
@@ -8593,7 +9271,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             onNavigate: (entry) => { void openPreview(entry) },
             onCopy: async () => {
               const ok = await copyText(file.path)
-              setNotice(ok ? '已复制图片路径' : '复制路径失败')
+              setNotice(ok ? '已复制图片路径' : '复制路径失败', ok ? 'success' : 'error')
               return ok
             },
             onClose: closePreview,
@@ -8616,7 +9294,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const paths = (list || []).map((item) => item && item.path).filter(Boolean)
           if (!paths.length) return
           void copyText(paths.join('\n')).then((ok) => {
-            setNotice(ok ? (paths.length > 1 ? '已复制 ' + paths.length + ' 个路径' : '已复制路径') : '复制路径失败')
+            setNotice(ok ? (paths.length > 1 ? '已复制 ' + paths.length + ' 个路径' : '已复制路径') : '复制路径失败', ok ? 'success' : 'error')
           })
         }
         const selectedEntries = () => entries.filter((entry) => selectedPaths.includes(entry.path))
@@ -8738,34 +9416,36 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         }
 
         const menuItem = (icon, label, onClick, danger) => h('button', {
-          onClick, className: 'tether-hover',
-          style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', height: 30, padding: '0 8px', border: 0, borderRadius: 6, background: 'transparent', color: danger ? C.red : C.ink, fontSize: 13, textAlign: 'left', cursor: 'pointer' }
+          onClick, role: 'menuitem', className: 'tether-hover', 'data-variant': danger ? 'destructive' : undefined,
+          style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', height: 30, padding: '0 8px', border: 0, borderRadius: 6, background: 'transparent', fontSize: 13, textAlign: 'left', cursor: 'pointer' }
         }, h(Glyph, { name: icon, size: 15 }), h('span', null, label))
-        const context = contextMenu ? h('div', {
-          onPointerDown: (event) => event.stopPropagation(),
-          className: 'tether-glass',
-          style: { position: 'fixed', left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 190)), top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 250)), width: 178, zIndex: 120, borderRadius: 10, padding: 4, userSelect: 'none' }
-        },
-          contextMenu.entry ? menuItem('file', '打开', () => { setContextMenu(null); openFile(contextMenu.entry) }) : null,
-          terminalAllowed && contextMenu.entry && contextMenu.entry.dir ? menuItem('terminal', '在终端中打开', () => { openTerminal(contextMenu.entry.path); setContextMenu(null) }) : null,
-          terminalAllowed && contextMenu.entry && !contextMenu.entry.dir ? menuItem('terminal', '在所在目录打开终端', () => { openTerminal(parentOf(contextMenu.entry.path)); setContextMenu(null) }) : null,
-          contextMenu.entry ? menuItem('file', '复制', () => { copyEntry(contextMenu.entry); setContextMenu(null) }) : null,
-          contextMenu.entry ? menuItem('file', '复制路径', () => {
-            const list = selectedPaths.includes(contextMenu.entry.path) ? selectedEntries() : [contextMenu.entry]
+        const context = h(TetherMenu, {
+          menu: contextMenu,
+          onClose: () => setContextMenu(null),
+          label: '文件与目录操作'
+        }, (menu) => h('div', { style: { width: 178, userSelect: 'none' } },
+          menu.entry ? menuItem('file', '打开', () => { setContextMenu(null); openFile(menu.entry) }) : null,
+          terminalAllowed && menu.entry && menu.entry.dir ? menuItem('terminal', '在终端中打开', () => { openTerminal(menu.entry.path); setContextMenu(null) }) : null,
+          terminalAllowed && menu.entry && !menu.entry.dir ? menuItem('terminal', '在所在目录打开终端', () => { openTerminal(parentOf(menu.entry.path)); setContextMenu(null) }) : null,
+          menu.entry ? menuItem('file', '复制', () => { copyEntry(menu.entry); setContextMenu(null) }) : null,
+          menu.entry ? menuItem('file', '复制路径', () => {
+            const list = selectedPaths.includes(menu.entry.path) ? selectedEntries() : [menu.entry]
             setContextMenu(null)
             copyPathText(list)
           }) : null,
-          clipboard && contextMenu.base && !contextMenu.entry ? menuItem('file', '粘贴', () => pasteEntry(contextMenu.base)) : null,
-          contextMenu.entry ? menuItem('pencil', '重命名', () => { const entry = contextMenu.entry; setContextMenu(null); renameEntry(entry) }) : null,
-          contextMenu.entry ? menuItem('trash', '删除', () => { const entry = contextMenu.entry; setContextMenu(null); deleteEntry(entry) }, true) : null,
-          contextMenu.entry ? h('div', { style: { height: 1, background: C.line, margin: '4px 2px' } }) : null,
-          !contextMenu.entry && terminalAllowed ? menuItem('terminal', '在此打开终端', () => { openTerminal(contextMenu.base || path); setContextMenu(null) }) : null,
-          !contextMenu.entry ? menuItem('plus', '新建文件', () => { const base = contextMenu.base; setContextMenu(null); makeFile(base) }) : null,
-          !contextMenu.entry ? menuItem('files', '新建文件夹', () => { const base = contextMenu.base; setContextMenu(null); makeFolder(base) }) : null,
-          !contextMenu.entry ? menuItem('file', '复制当前路径', () => { const base = contextMenu.base || path; setContextMenu(null); copyPathText([{ path: base }]) }) : null,
+          clipboard && menu.base && !menu.entry ? menuItem('file', '粘贴', () => pasteEntry(menu.base)) : null,
+          menu.entry && menu.entry.isWorkspaceRoot ? menuItem('pencil', '重命名工作区', () => { const entry = menu.entry; setContextMenu(null); renameWorkspaceEntry(entry) }) : null,
+          menu.entry && menu.entry.isWorkspaceRoot ? menuItem('trash', '移除工作区', () => { const entry = menu.entry; setContextMenu(null); void deleteWorkspaceEntry(entry) }, true) : null,
+          menu.entry && !menu.entry.isWorkspaceRoot ? menuItem('pencil', '重命名', () => { const entry = menu.entry; setContextMenu(null); renameEntry(entry) }) : null,
+          menu.entry && !menu.entry.isWorkspaceRoot ? menuItem('trash', '删除', () => { const entry = menu.entry; setContextMenu(null); deleteEntry(entry) }, true) : null,
+          menu.entry ? h('div', { style: { height: 1, background: C.line, margin: '4px 2px' } }) : null,
+          !menu.entry && terminalAllowed ? menuItem('terminal', '在此打开终端', () => { openTerminal(menu.base || path); setContextMenu(null) }) : null,
+          !menu.entry ? menuItem('plus', '新建文件', () => { const base = menu.base; setContextMenu(null); makeFile(base) }) : null,
+          !menu.entry ? menuItem('files', '新建文件夹', () => { const base = menu.base; setContextMenu(null); makeFolder(base) }) : null,
+          !menu.entry ? menuItem('file', '复制当前路径', () => { const base = menu.base || path; setContextMenu(null); copyPathText([{ path: base }]) }) : null,
           h('div', { style: { height: 1, background: C.line, margin: '4px 2px' } }),
           menuItem('refresh', '刷新', () => { setContextMenu(null); refreshExplorer() })
-        ) : null
+        ))
 
         return h('div', {
           className: 'tether-view-enter',
@@ -8822,13 +9502,18 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         : []
       const openIndependentPanel = React.useCallback((kind, opts = {}) => {
         const openInlineModal = () => {
-          if (kind === 'settings') { if (opts.section) setSettingsSection(opts.section); setShowAppSettings(true) }
-          else if (kind === 'permissions') { void openSettings() }
+          if (kind === 'settings') {
+            if (showAppSettings && (!opts.section || settingsSection === opts.section)) return
+            if (opts.section) setSettingsSection(opts.section)
+            setShowAppSettings(true)
+          }
           else if (kind === 'network-links') { setShowNetworkLinks(true) }
           else if (kind === 'sftp-relay') { setRelayDialog(opts.initialPair || {}) }
         }
-        if (host && host.panelWindows && typeof host.panelWindows.open === 'function' && standaloneWindowKind !== kind) {
-          void host.panelWindows.open({ kind, ...opts }).then((result) => {
+        // Native sidebar and main-window entries share the same section dispatcher.
+        if (host && host.panelWindows && typeof host.panelWindows.open === 'function' && (kind === 'settings' || standaloneWindowKind !== kind)) {
+          const deviceId = opts.deviceId || (kind === 'settings' ? deviceIdRef.current : undefined)
+          void host.panelWindows.open({ kind, ...opts, ...(deviceId ? { deviceId } : {}) }).then((result) => {
             if (result && result.ok === true) return
             openInlineModal()
           }).catch(() => {
@@ -8837,24 +9522,16 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           return
         }
         openInlineModal()
-      }, [host, standaloneWindowKind])
+      }, [host, standaloneWindowKind, showAppSettings, settingsSection])
       const openTransferRelay = async (source, executor) => {
         await loadPrivateNetworks()
         openIndependentPanel('sftp-relay', { initialPair: { source, executor } })
       }
       React.useEffect(() => {
-        if (!host || !host.panelWindows || typeof host.panelWindows.onUpdate !== 'function') return undefined
-        return host.panelWindows.onUpdate((payload) => {
-          if (!payload || payload.kind !== standaloneWindowKind) return
-          if (payload.section) setSettingsSection(payload.section)
-          if (payload.deviceId) setDeviceId(payload.deviceId)
-        })
-      }, [host, standaloneWindowKind])
-      React.useEffect(() => {
-        if ((standaloneWindowKind === 'permissions' || (showAppSettings && settingsSection === 'permissions')) && deviceId) {
-          void loadPermissionsData(deviceId)
+        if (permissionsVisible && deviceId && workbenchAuthReady) {
+          void loadPermissionsData(deviceId, devicePresent)
         }
-      }, [standaloneWindowKind, showAppSettings, settingsSection, deviceId, loadPermissionsData])
+      }, [permissionsVisible, deviceId, devicePresent, workbenchAuthReady, loadPermissionsData])
       React.useEffect(() => {
         if (standaloneWindowKind === 'sftp-relay' && workbenchAuthReady) {
           void loadPrivateNetworks()
@@ -8895,7 +9572,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 ...current,
                 devices: current.devices.map((device) => device.device_id === updated.device_id ? updated : device)
               } : current)
-              setNotice('已重命名为「' + (updated.name || updated.device_id) + '」')
+              setNotice('已重命名为「' + (updated.name || updated.device_id) + '」', 'success')
             } catch (error) { fail(error) }
           })
         }
@@ -8909,27 +9586,34 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           onClick, className: 'tether-hover',
           style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', height: 30, padding: '0 8px', border: 0, borderRadius: 6, background: 'transparent', color: C.ink, fontSize: 13, textAlign: 'left', cursor: 'pointer' }
         }, h(Glyph, { name: icon, size: 15 }), h('span', null, label))
-        const deviceContext = deviceMenu ? h('div', {
-          onPointerDown: (event) => event.stopPropagation(),
-          className: 'tether-glass',
-          style: { position: 'fixed', left: Math.max(8, Math.min(deviceMenu.x, window.innerWidth - 190)), top: Math.max(8, Math.min(deviceMenu.y, window.innerHeight - 170)), width: 178, zIndex: 120, borderRadius: 10, padding: 4, userSelect: 'none' }
-        },
-          menuItem('apps', '节点详情', () => { const item = deviceMenu.device; setDeviceMenu(null); setNetworkDetailId(item.device_id) }),
-          menuItem('link', '连接设备', () => { const item = deviceMenu.device; setDeviceMenu(null); selectDevice(item.device_id); setNetworkConnectRequest({ deviceId: item.device_id, ts: Date.now() }) }),
-          menuItem('monitor', '打开工作区', () => { const item = deviceMenu.device; setDeviceMenu(null); openDevice(item) }),
-          host && host.kind === 'app' && host.workbench && deviceMenu.device && deviceMenu.device.online && deviceMenu.device.device_id !== localId
-            ? menuItem('monitor', '远程桌面', () => { void openRemoteDesktop(deviceMenu.device.device_id) })
+        const deviceContext = h(TetherMenu, {
+          menu: deviceMenu,
+          onClose: () => setDeviceMenu(null),
+          label: '设备操作'
+        }, (menu) => h('div', { style: { width: 178, userSelect: 'none' } },
+          menuItem('apps', '节点详情', () => { const item = menu.device; setDeviceMenu(null); setNetworkDetailId(item.device_id) }),
+          menuItem('link', '连接设备', () => { const item = menu.device; setDeviceMenu(null); selectDevice(item.device_id); setNetworkConnectRequest({ deviceId: item.device_id, ts: Date.now() }) }),
+          menuItem('monitor', '打开工作区', () => { const item = menu.device; setDeviceMenu(null); openDevice(item) }),
+          host && host.kind === 'app' && host.workbench && menu.device && menu.device.online && menu.device.device_id !== localId
+            ? menuItem('monitor', '远程桌面', () => { void openRemoteDesktop(menu.device.device_id) })
             : null,
-          menuItem('pencil', '重命名', () => renameDevice(deviceMenu.device)),
+          menuItem('pencil', '重命名', () => renameDevice(menu.device)),
           menuItem('refresh', '重启 Node', () => {
-            const item = deviceMenu.device
+            const item = menu.device
             setDeviceMenu(null)
-            if (!window.confirm('重启 ' + (item.name || item.device_id) + ' 的 Node？正在运行的任务会让重启被拒绝。')) return
-            post('/api/devices/' + encodeURIComponent(item.device_id) + '/node/restart', {})
-              .then(() => setNotice('已请求重启 Node'))
-              .catch(fail)
+            void (async () => {
+              if (!(await confirmAction({
+                title: '重启 Node',
+                message: '确定重启 ' + (item.name || item.device_id) + ' 的 Node？正在运行的任务会让重启被拒绝。',
+                confirmLabel: '重启',
+                danger: true
+              }))) return
+              post('/api/devices/' + encodeURIComponent(item.device_id) + '/node/restart', {})
+                .then(() => setNotice('已请求重启 Node', 'success'))
+                .catch(fail)
+            })()
           })
-        ) : null
+        ))
         const card = (item) => h('div', {
           key: item.device_id, onClick: () => { selectDevice(item.device_id) }, onDoubleClick: () => setNetworkDetailId(item.device_id),
           onContextMenu: (event) => openDeviceMenu(event, item),
@@ -8989,25 +9673,24 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               pager
             ),
             h('div', { className: 'tether-resizer', title: '拖动调整宽度，双击复位', onPointerDown: startNetworkResize, onDoubleClick: () => setNetworkListWidth(300), style: { width: 6, flex: '0 0 auto', cursor: 'col-resize', position: 'relative' } }),
-            h('div', { style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, position: 'relative', background: C.panel, borderRadius: 12, overflow: 'hidden' } },
+            h('div', { 'data-network-canvas': true, style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, position: 'relative', background: C.panel, borderRadius: 12, overflow: 'hidden', '--tether-network-detail-width': 'min(300px, max(0px, 100% - 72px))' } },
               h(NetworkGraph, {
                 devices, edges, localId, selectedId: deviceId,
                 detailOpen: !!networkDetail,
                 connectRequest: networkConnectRequest,
-                onSelect: (item) => selectDevice(item.device_id),
                 onOpen: openDevice,
                 onOpenDetails: (item) => setNetworkDetailId(item.device_id),
                 onToggleEdge: toggleNetworkEdge,
                 onContextMenu: openDeviceMenu
+              }),
+              h(NetworkDetailPanel, {
+                device: networkDetail, devices, edges, localId,
+                onToggleEdge: toggleNetworkEdge,
+                onClose: () => setNetworkDetailId(''),
+                onOpen: openDevice,
+                onOpenManager: () => openIndependentPanel('network-links', { deviceId: networkDetailId })
               })
-            ),
-            networkDetail ? h(NetworkDetailPanel, {
-              device: networkDetail, devices, edges, localId,
-              onToggleEdge: toggleNetworkEdge,
-              onClose: () => setNetworkDetailId(''),
-              onOpen: openDevice,
-              onOpenManager: () => openIndependentPanel('network-links', { deviceId: networkDetailId })
-            }) : null
+            )
           ),
           deviceContext
         )
@@ -9128,7 +9811,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         }
       })()
       const renderDevicePermissionsBody = () => h('div', { className: 'tether-drawer-body', style: { overflow: 'hidden', flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' } },
-        h('div', { style: { flex: '0 0 auto', maxHeight: standaloneWindowKind === 'permissions' || showSettings ? '58%' : undefined, overflowY: 'auto' } },
+        h('div', { style: { flex: '0 0 auto' } },
           h('div', { style: { display: 'grid', gap: 6, marginBottom: 4 } },
             [['default', '默认（系统盘只读 + 其他盘读写）', 'Windows 系统盘仅项目可写、其他盘可读写；Linux 仅项目可写'],
              ['full', '全盘读写', '系统与凭据目录仍拒绝'],
@@ -9168,7 +9851,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             )) : h('div', { style: { padding: '8px', fontSize: 11.5, color: C.mute } }, '未添加额外目录')
           ),
           h('div', { style: { display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' } },
-            h('button', { onClick: savePolicy, disabled: busy || !device || !device.online, className: 'tether-press tether-hover', title: policy ? ('更新于 ' + (policy.updated_by || 'default')) : '', style: { height: 28, padding: '0 10px', borderRadius: 6, border: 0, background: C.primary, color: C.onPrimary, fontSize: 12, cursor: busy || !device || !device.online ? 'not-allowed' : 'pointer', opacity: busy || !device || !device.online ? 0.5 : 1, display: 'flex', alignItems: 'center', gap: 6 } }, h(Glyph, { name: 'save', size: 14 }), '保存权限'))
+            h('button', { onClick: savePolicy, disabled: policySaveBlocked, className: 'tether-press tether-hover', title: policy ? ('更新于 ' + (policy.updated_by || 'default')) : '', style: { height: 28, padding: '0 10px', borderRadius: 6, border: 0, background: C.primary, color: C.onPrimary, fontSize: 12, cursor: policySaveBlocked ? 'not-allowed' : 'pointer', opacity: policySaveBlocked ? 0.5 : 1, display: 'flex', alignItems: 'center', gap: 6 } }, h(Glyph, { name: 'save', size: 14 }), '保存权限'))
         ),
         h('div', { style: { flex: '1 1 auto', minHeight: 160, display: 'flex', flexDirection: 'column' } },
           h('div', { title: 'Tether 文件服务操作，不含 DSH Agent 命令；写入含 intent/result', style: { fontSize: 12.5, lineHeight: '20px', fontWeight: 'var(--tether-body, 400)', color: C.mute, margin: '12px 0 6px', flex: '0 0 auto' } }, '审计 · ' + (auditCount || 0) + ' / ' + (auditRetained || 100000)),
@@ -9195,12 +9878,49 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         if (typeof window !== 'undefined' && window.location && host && host.kind === 'web') return window.location.origin
         return ''
       })()
+      const closeSettingsPanel = () => standaloneWindowKind === 'settings' && host && host.windowControls
+        ? void host.windowControls.action('close').catch(() => {})
+        : setShowAppSettings(false)
+      const openTargetCodegSettings = (kind, targetId) => {
+        if (typeof targetId !== 'string' || !targetId) {
+          setNotice('请先选择目标设备。', 'warning')
+          return
+        }
+        if (targetId !== deviceIdRef.current) {
+          setNotice('目标设备已切换，请从当前设备重新打开设置。', 'warning')
+          return
+        }
+        setCodegSettingsRequest({ targetId, id: String(Date.now()), kind })
+        setView('agents')
+        setActivePanel('agents')
+        setSidebarCollapsed(true)
+        setShowAppSettings(false)
+      }
+      const openCodegSettings = (kind) => {
+        if (standaloneWindowKind !== 'settings') return openTargetCodegSettings(kind, deviceIdRef.current)
+        const targetId = mainWindowTarget || standaloneDeviceId
+        if (!targetId) {
+          setNotice('请先从当前设备打开设置。', 'warning')
+          return
+        }
+        try {
+          if (!syncChannelRef.current) throw new Error('主窗口消息通道不可用')
+          syncChannelRef.current.postMessage({
+            type: kind === 'editor' ? 'open-codeg-editor-settings' : 'open-codeg-delegation',
+            targetId
+          })
+          setSettingsCloseRequested(true)
+        } catch (error) {
+          setNotice(error.message, 'error')
+        }
+      }
       const settingsPanelProps = {
         open: true,
-        onClose: () => standaloneWindowKind === 'settings' && host && host.windowControls
-          ? void host.windowControls.action('close').catch(() => {})
-          : setShowAppSettings(false),
+        onClose: closeSettingsPanel,
+        onOpenDelegationSettings: () => openCodegSettings('delegation'),
+        onOpenEditorSettings: () => openCodegSettings('editor'),
         standalone: standaloneWindowKind === 'settings',
+        closeRequested: settingsCloseRequested,
         windowControls: host && host.windowControls,
         windowMaximized,
         accountEmail: resolvedAccountEmail,
@@ -9210,7 +9930,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         Glyph,
         onAvatarChange: (value) => { void saveAccountProfile({ avatar: value }) },
         onAccountNameChange: (value) => { void saveAccountProfile({ display_name: value }) },
-        initialSection: settingsSection,
+        section: settingsSection,
+        onSectionChange: (section) => openIndependentPanel('settings', { section }),
         server: hubAddress || hubUrl || '',
         adminPortalUrl: (() => {
           try { if (resolvedHubOrigin) return new URL('/admin', resolvedHubOrigin).href } catch (_) { /* ignore */ }
@@ -9290,10 +10011,14 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           if (!id) return
           try {
             await post('/api/devices/' + encodeURIComponent(id) + '/node/restart', {})
-            setNotice('已请求重启本机 Node')
+            setNotice('已请求重启本机 Node', 'success')
           } catch (error) { fail(error) }
         },
-        onOpenPermissions: () => openIndependentPanel('permissions', { deviceId }),
+        permissionsDevicePicker: standaloneWindowKind === 'settings' && ((deviceSnapshot?.devices?.length || 0) > 1 || (mainWindowTarget && !device))
+          ? h(DeviceSwitcher, { devices: deviceSnapshot?.devices || [], value: deviceId, pinned: !!mainWindowTarget, onChange: (value) => {
+            if (!mainWindowTarget) selectDevice(value)
+            openIndependentPanel('settings', { deviceId: value })
+          } }) : null,
         onCheckUpdates: async () => { await refreshUpdateCenter(true) },
         onLogout: () => host.kind === 'app' ? logoutHub() : (() => {
           try { window.localStorage.removeItem('tether.hub') } catch (_) { /* storage unavailable */ }
@@ -9307,34 +10032,31 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         }
       }
 
+      const askModal = h(MotionDialog, null, ask ? h('div', {
+        onPointerDown: (ev) => { if (ev.target === ev.currentTarget) setAsk(null) },
+        style: {
+          position: standaloneWindowKind ? 'fixed' : 'absolute', inset: 0, background: 'rgba(16,24,40,0.42)',
+          display: 'grid', placeItems: 'center', padding: 24, zIndex: standaloneWindowKind ? 100 : 80
+        }
+      },
+        h('div', {
+          role: 'dialog', 'aria-modal': 'true', 'aria-label': ask.title,
+          onPointerDown: (ev) => ev.stopPropagation(),
+          style: { width: 'min(380px, calc(100vw - 32px))', background: C.bg, color: C.ink, borderRadius: 16, boxShadow: C.shadow, padding: 16, boxSizing: 'border-box', textAlign: 'left' }
+        },
+          h('div', { style: { fontSize: 15, fontWeight: 'var(--tether-strong, 600)', marginBottom: 12, color: C.ink, textAlign: 'left' } }, ask.title),
+          h('input', { autoFocus: true, value: ask.value, spellCheck: false, onChange: (ev) => setAsk({ ...ask, value: ev.target.value }), onKeyDown: (ev) => { if (ev.key === 'Enter') submitAsk(); if (ev.key === 'Escape') setAsk(null) }, style: { width: '100%', height: 32, boxSizing: 'border-box', border: '1px solid var(--tether-dialog-border, ' + C.line + ')', borderRadius: 6, padding: '0 8px', background: C.input, color: C.ink, fontSize: 13, outline: 'none' } }),
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 } }, btn('取消', () => setAsk(null)), btn('确定', submitAsk, { primary: true, disabled: !ask.value.trim() }))
+        )
+      ) : null)
       if (standaloneWindowKind) {
         const closeStandalone = () => {
           if (host && host.windowControls) void host.windowControls.action('close').catch(() => {})
           else if (typeof window !== 'undefined') window.close()
         }
-        const askModal = ask ? h('div', { style: { position: 'fixed', inset: 0, background: 'rgba(16,24,40,0.35)', display: 'grid', placeItems: 'center', zIndex: 100 } },
-          h('div', { style: { width: 380, background: C.bg, borderRadius: 10, boxShadow: C.shadow, padding: 18 } },
-            h('div', { style: { fontSize: 14, fontWeight: 'var(--tether-strong, 600)', marginBottom: 10 } }, ask.title),
-            h('input', { autoFocus: true, value: ask.value, spellCheck: false, onChange: (ev) => setAsk({ ...ask, value: ev.target.value }), onKeyDown: (ev) => { if (ev.key === 'Enter') submitAsk(); if (ev.key === 'Escape') setAsk(null) }, style: { width: '100%', height: 32, boxSizing: 'border-box', border: 0, borderRadius: 6, padding: '0 8px', background: C.panel, fontSize: 13 } }),
-            h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 } }, btn('取消', () => setAsk(null)), btn('确定', submitAsk, { primary: true, disabled: !ask.value.trim() }))
-          )
-        ) : null
         let standaloneContent = null
         if (standaloneWindowKind === 'settings') {
           standaloneContent = h(Settings.SettingsPanel, settingsPanelProps)
-        } else if (standaloneWindowKind === 'permissions') {
-          const devs = (deviceSnapshot && deviceSnapshot.devices) || []
-          standaloneContent = h(FloatingWindow, {
-            title: '文件权限',
-            subtitle: device ? device.name : '',
-            onClose: closeStandalone,
-            standalone: true,
-            windowControls: host && host.windowControls,
-            windowMaximized,
-            headerExtra: devs.length > 1 ? h(DeviceSwitcher, { devices: devs, value: deviceId, onChange: selectDevice }) : null,
-            bodyStyle: { padding: '16px 20px' },
-            ariaLabel: '文件权限'
-          }, renderDevicePermissionsBody())
         } else if (standaloneWindowKind === 'network-links') {
           const allDevices = (deviceSnapshot && deviceSnapshot.devices) || []
           const edges = (deviceSnapshot && deviceSnapshot.edges) || []
@@ -9365,6 +10087,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             title: '自动中转',
             onClose: closeStandalone,
             standalone: true,
+            animated: false,
             windowControls: host && host.windowControls,
             windowMaximized,
             bodyStyle: { padding: 20, display: 'grid', placeItems: 'center', color: C.mute, fontSize: 12.5 },
@@ -9375,7 +10098,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           h('style', null, SCROLL_CSS),
           standaloneContent,
           notice || updateToast ? renderToasts() : null,
-          askModal
+          askModal,
+          h(ConfirmDialog, confirmDialogProps)
         )
       }
 
@@ -9395,6 +10119,56 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           style: { width: 46, height: '100%', border: 0, background: 'transparent', color: C.mute, display: 'grid', placeItems: 'center', cursor: 'default', padding: 0 }
         }, windowControlIcon(kind))
         : null
+      const visibleClientNotices = standaloneWindowKind
+        ? { banners: [], modals: [], toasts: [] }
+        : selectVisibleNotices(clientBootstrap.notices, dismissedNoticeKeys)
+      const activeServerBanner = visibleClientNotices.banners[0] || null
+      const activeServerNoticeModal = visibleClientNotices.modals[0] || null
+      const activeServerToast = visibleClientNotices.toasts[0] || null
+      const updateNotesModal = standaloneWindowKind
+        ? { visible: false }
+        : resolveUpdateNotesModalState({
+          updateInfo,
+          releaseMeta: clientBootstrap.release_meta,
+          flags: clientBootstrap.flags || DEFAULT_REMOTE_FLAGS,
+          currentVersion: desktopAppVersion || updateInfo?.app?.current_version || '',
+          skippedVersion: skippedUpdateVersion,
+          sessionDismissedVersion: sessionDismissedUpdateVersion,
+          hostKind: host?.kind || 'app',
+          updateError: updateErrors?.app || ''
+        })
+      const handleNoticeAction = (actionUrl, noticeObj) => {
+        if (!actionUrl) return
+        if (isUpdateActionHash(actionUrl)) {
+          if (noticeObj) dismissClientNotice(noticeObj)
+          setShowUpdate(true)
+          return
+        }
+        if (actionUrl.startsWith('#settings')) {
+          if (noticeObj) dismissClientNotice(noticeObj)
+          const sec = actionUrl.split(':')[1] || 'general'
+          openIndependentPanel('settings', { section: sec })
+          return
+        }
+        if (/^https:\/\//i.test(actionUrl) || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::|\/)/i.test(actionUrl)) {
+          if (host && typeof host.openExternal === 'function') host.openExternal(actionUrl)
+          else if (typeof window !== 'undefined' && typeof window.open === 'function') window.open(actionUrl, '_blank', 'noopener,noreferrer')
+        }
+      }
+      const stagedViewStyle = (id) => {
+        const active = view === id
+        return {
+          position: 'absolute', inset: 0, display: 'flex', minWidth: 0, minHeight: 0,
+          visibility: active ? 'visible' : 'hidden',
+          opacity: active ? 1 : 0,
+          transform: active ? 'translate3d(0,0,0)' : 'translate3d(0,4px,0)',
+          pointerEvents: active ? 'auto' : 'none',
+          zIndex: active ? 2 : -1,
+          transition: active
+            ? 'opacity ' + MOTION_TOKENS.normal + ' ' + MOTION_TOKENS.ease + ', transform ' + MOTION_TOKENS.normal + ' ' + MOTION_TOKENS.ease
+            : 'opacity ' + MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease + ', transform ' + MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease + ', visibility 0s linear ' + MOTION_TOKENS.fast
+        }
+      }
       return h('div', { className: 'tether-root', style: { position: 'relative', height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--tether-workbench-bg, ' + C.bg + ')', color: C.ink, fontSize: 13, fontWeight: 'var(--tether-body, 400)', overflow: 'hidden' } },
         h('style', null, SCROLL_CSS),
         h('div', { className: 'tether-topbar ' + (host && host.kind === 'app' ? 'tether-toolbar-app' : 'tether-toolbar'), style: { display: 'flex', alignItems: 'center', gap: 10, height: 40, padding: '0 0 0 12px', borderBottom: 0, background: C.soft, position: 'relative', zIndex: 40, flex: '0 0 auto', WebkitAppRegion: 'drag' } },
@@ -9426,7 +10200,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             }, hubLoginBusy ? '正在登录…' : (EXPLICIT_AUTHORITY ? '切换 OAuth' : 'Hub 登录')) : null,
             host && (host.kind === 'dsh' || host.kind === 'app') ? h(Connection.Trigger, {
               onClick: () => {
-                setSettingsSection('connection')
                 openIndependentPanel('settings', { section: 'connection' })
                 probeConfiguredHub()
               },
@@ -9453,19 +10226,22 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             h('div', { style: { fontSize: 20, fontWeight: 700, letterSpacing: 1.5, userSelect: 'all' } }, deviceLoginInfo.userCode)),
           h('div', null, h('span', { style: { color: C.sub, fontSize: 11 } }, '验证网址'),
             h('div', { style: { fontSize: 12, lineHeight: 1.4, overflowWrap: 'anywhere', userSelect: 'all' } }, deviceLoginInfo.verificationUri))) : null,
-        stateRefreshError && (initialCheckDone || !stateLoading) ? h('div', { role: 'status', 'aria-live': 'polite', style: { flex: '0 0 auto', padding: '6px 12px', background: C.soft,
-          color: C.amber, fontSize: 11 } }, stateRefreshError) : null,
-        notice || projectsError || updateToast ? renderToasts() : null,
+        notice || projectsError || updateToast || (stateRefreshError && (initialCheckDone || !stateLoading)) ? renderToasts() : null,
+        activeServerBanner ? h(NoticeBannerBar, {
+          notice: activeServerBanner,
+          onDismiss: dismissClientNotice,
+          onAction: handleNoticeAction
+        }) : null,
         h('div', { style: { display: 'flex', flex: '1 1 auto', minHeight: 0, background: 'var(--tether-activity-bg, ' + C.soft + ')' } },
           h(ActivityBar, {
             active: view === 'files' ? 'files' : (view === 'network' ? 'network' : (view === 'transfer' ? 'transfer' : (view === 'agents' ? 'agents' : 'workspaces'))),
             collapsed: sidebarCollapsed,
             onSelect: selectPanel,
-            onPermissions: () => openIndependentPanel('permissions', { deviceId }),
-            permissionsOpen: showSettings,
-            onAppSettings: () => { setSettingsSection('general'); openIndependentPanel('settings', { section: 'general' }) },
-            appSettingsOpen: showAppSettings,
-            onAccount: () => { setSettingsSection('account'); openIndependentPanel('settings', { section: 'account' }) },
+            onPermissions: () => openIndependentPanel('settings', { section: 'permissions', deviceId }),
+            permissionsOpen: permissionsVisible,
+            onAppSettings: () => openIndependentPanel('settings', { section: 'general' }),
+            appSettingsOpen: showAppSettings && !permissionsVisible,
+            onAccount: () => openIndependentPanel('settings', { section: 'account' }),
             accountEmail: accountName || hubEmail,
             accountAvatar
           }),
@@ -9494,7 +10270,12 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             onOpenFile: openFile,
             onHoverEntry: (event, node) => showHoverTip(event, node),
             onLeaveEntry: hideHoverTip,
-            onContextMenuNode: (event, node) => openContextMenu(event, { name: node.name, path: node.path, dir: node.dir }, node.dir ? node.path : parentOf(node.path)),
+            onCreateWorkspace: createExplorerWorkspace,
+            onImportWorkspace: importExplorerWorkspace,
+            onContextMenuNode: (event, node) => openContextMenu(event, {
+              name: node.name, path: node.path, dir: node.dir,
+              isWorkspaceRoot: !!node.isWorkspaceRoot, workspaceId: node.workspaceId || ''
+            }, node.dir ? node.path : parentOf(node.path)),
             treeSelected
           }),
           h('main', { className: 'tether-workbench', style: { flex: '1 1 auto', display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, position: 'relative', overflow: 'hidden' } },
@@ -9509,53 +10290,54 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 onClick: () => { if (hubAuthRequiredRef.current) loginHub(); else void loadState(true) }, style: { height: 28, padding: '0 12px', border: 0, borderRadius: 7,
                 background: C.soft, color: C.ink, fontSize: 12, cursor: hubAuthRequiredRef.current && hubLoginBusy ? 'default' : 'pointer' } },
                 hubAuthRequiredRef.current ? (hubLoginBusy ? '等待登录…' : '使用 Casdoor 登录') : stateLoading ? '正在读取…' : '重新读取')) : null,
-            identityBindRequired ? h('div', { role: 'presentation', style: { position: 'absolute', inset: 0, zIndex: 25, display: 'grid', placeItems: 'center', padding: 24,
-              background: 'rgba(16,24,40,.34)' } },
+            identityBindRequired ? h('div', { role: 'presentation', className: 'tether-dialog-backdrop', style: { position: 'absolute', inset: 0, zIndex: 25, display: 'grid', placeItems: 'center', padding: 24,
+              background: 'rgba(16,24,40,.42)' } },
               h('form', { role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'tether-identity-bind-title', onSubmit: bindLegacyIdentity,
-                style: { width: 'min(420px, 100%)', display: 'grid', gap: 14, padding: 22, borderRadius: 12, background: C.bg, boxShadow: C.shadow } },
+                className: 'tether-dialog-surface tether-ui-dialog-panel',
+                style: { width: 'min(420px, 100%)', display: 'grid', gap: 12, padding: 16, borderRadius: 16, background: C.bg, color: C.ink, boxShadow: C.shadow, textAlign: 'left' } },
                 h('div', { id: 'tether-identity-bind-title', style: { fontSize: 16, color: C.ink, fontWeight: 600 } }, '完成 Tether 账号设置'),
                 h('div', { style: { color: C.sub, fontSize: 12, lineHeight: 1.6 } }, '当前登录身份尚未关联 Tether 账号。可以创建全新账号（不会继承其他账号的数据），或绑定你已有的 Tether 账号。'),
                 h('div', { style: { display: 'flex', gap: 8 } },
                   h('button', { type: 'button', disabled: identityBindBusy, onClick: () => { setIdentityBindMode('register'); setIdentityBindError('') },
-                    style: { flex: 1, height: 34, border: '1px solid ' + C.line, borderRadius: 7, background: C.bg, color: C.ink, fontSize: 12, cursor: 'pointer' } }, '创建新 Tether 账号'),
+                    style: { flex: 1, height: 34, border: '1px solid ' + C.line, borderRadius: 6, background: C.bg, color: C.ink, fontSize: 12, cursor: 'pointer' } }, '创建新 Tether 账号'),
                   h('button', { type: 'button', disabled: identityBindBusy, onClick: () => { setIdentityBindMode('bind'); setIdentityBindError('') },
-                    style: { flex: 1, height: 34, border: '1px solid ' + C.line, borderRadius: 7, background: C.bg, color: C.ink, fontSize: 12, cursor: 'pointer' } }, '关联已有账号')),
+                    style: { flex: 1, height: 34, border: '1px solid ' + C.line, borderRadius: 6, background: C.bg, color: C.ink, fontSize: 12, cursor: 'pointer' } }, '关联已有账号')),
                 identityBindMode === 'bind' ? h(React.Fragment, null,
                 h('label', { style: { display: 'grid', gap: 5, color: C.sub, fontSize: 12 } }, '旧账号邮箱',
                   h('input', { type: 'email', autoComplete: 'username', required: true, value: identityBindEmail,
                     onChange: (event) => setIdentityBindEmail(event.target.value), disabled: identityBindBusy,
-                    style: { height: 34, boxSizing: 'border-box', border: '1px solid ' + C.line, borderRadius: 6, padding: '0 9px', color: C.ink, background: C.bg } })),
+                    style: { height: 34, boxSizing: 'border-box', border: '1px solid ' + C.line, borderRadius: 6, padding: '0 9px', color: C.ink, background: C.input } })),
                 h('label', { style: { display: 'grid', gap: 5, color: C.sub, fontSize: 12 } }, '旧账号密码',
                   h('input', { type: 'password', autoComplete: 'current-password', required: true, value: identityBindPassword,
                     onChange: (event) => setIdentityBindPassword(event.target.value), disabled: identityBindBusy,
-                    style: { height: 34, boxSizing: 'border-box', border: '1px solid ' + C.line, borderRadius: 6, padding: '0 9px', color: C.ink, background: C.bg } })),
+                    style: { height: 34, boxSizing: 'border-box', border: '1px solid ' + C.line, borderRadius: 6, padding: '0 9px', color: C.ink, background: C.input } })),
                 h('label', { style: { display: 'grid', gap: 5, color: C.sub, fontSize: 12 } }, '两步验证码（如账号启用）',
                   h('input', { type: 'text', inputMode: 'numeric', autoComplete: 'one-time-code', value: identityBindTotp,
                     onChange: (event) => setIdentityBindTotp(event.target.value), disabled: identityBindBusy,
-                    style: { height: 34, boxSizing: 'border-box', border: '1px solid ' + C.line, borderRadius: 6, padding: '0 9px', color: C.ink, background: C.bg } })),
+                    style: { height: 34, boxSizing: 'border-box', border: '1px solid ' + C.line, borderRadius: 6, padding: '0 9px', color: C.ink, background: C.input } })),
                 h('button', { type: 'button', disabled: identityBindBusy, onClick: () => setIdentityBindMode(''),
-                  style: { height: 30, border: '1px solid ' + C.line, borderRadius: 7, background: C.bg, color: C.sub, fontSize: 12, cursor: 'pointer' } }, '返回选择')) : null,
+                  style: { height: 30, border: '1px solid ' + C.line, borderRadius: 6, background: C.bg, color: C.sub, fontSize: 12, cursor: 'pointer' } }, '返回选择')) : null,
                 identityBindMode === 'register' ? h('div', { style: { color: C.sub, fontSize: 12, lineHeight: 1.5 } }, '使用当前已验证的登录身份创建新的 Tether 账号，不会尝试关联已有数据。') : null,
                 identityBindError ? h('div', { role: 'alert', style: { color: C.red, fontSize: 12 } }, identityBindError) : null,
                 identityBindMode ? h('button', { type: identityBindMode === 'bind' ? 'submit' : 'button', disabled: identityBindBusy,
                   onClick: identityBindMode === 'register' ? () => void registerNewIdentity() : undefined,
-                  style: { height: 34, border: 0, borderRadius: 7, background: C.primary, color: C.onPrimary, fontSize: 12, cursor: identityBindBusy ? 'default' : 'pointer', opacity: identityBindBusy ? 0.6 : 1 } },
+                  style: { height: 34, border: 0, borderRadius: 6, background: C.primary, color: C.onPrimary, fontSize: 12, cursor: identityBindBusy ? 'default' : 'pointer', opacity: identityBindBusy ? 0.6 : 1 } },
                 identityBindBusy ? '正在处理…' : identityBindMode === 'bind' ? '绑定并继续' : '创建新账号并继续') : null)) : null,
             h(SurfaceDeck, { devices: (deviceSnapshot && deviceSnapshot.devices) || [], deviceId, localDeviceId: appLocalDevice, visible: view === 'chat', authReady: workbenchAuthReady, localOnly: !state && !!appLocalDevice }),
-            view === 'files' ? renderExplorer() : view === 'network' ? renderNetwork() : null,
+            (filesMounted || view === 'files') ? h('div', {
+              className: 'tether-view-stage',
+              'aria-hidden': view !== 'files' ? 'true' : undefined,
+              style: stagedViewStyle('files')
+            }, renderExplorer()) : null,
+            (networkMounted || view === 'network') ? h('div', {
+              className: 'tether-view-stage',
+              'aria-hidden': view !== 'network' ? 'true' : undefined,
+              style: stagedViewStyle('network')
+            }, renderNetwork()) : null,
             (transferMounted || view === 'transfer') ? h('div', {
+              className: 'tether-view-stage',
               'aria-hidden': view !== 'transfer' ? 'true' : undefined,
-              style: {
-                position: 'absolute', inset: 0, display: 'flex', minWidth: 0, minHeight: 0,
-                visibility: view === 'transfer' ? 'visible' : 'hidden',
-                opacity: view === 'transfer' ? 1 : 0,
-                transform: view === 'transfer' ? 'translate3d(0,0,0)' : 'translate3d(0,4px,0)',
-                pointerEvents: view === 'transfer' ? 'auto' : 'none',
-                zIndex: view === 'transfer' ? 2 : -1,
-                transition: view === 'transfer'
-                  ? 'opacity ' + MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease + ', transform ' + MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease
-                  : 'opacity 140ms ' + MOTION_TOKENS.ease + ', visibility 0s linear 140ms'
-              }
+              style: stagedViewStyle('transfer')
             },
               h(createTransferPage, {
                 React, Glyph, api, post, C,
@@ -9581,23 +10363,16 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               h('span', { className: 'tether-spin', style: { display: 'inline-flex', color: C.blue } }, h(Glyph, { name: 'transfer', size: 14 })),
               '传输中 ' + Math.round(transferSummary.percent || 0) + '%') : null,
             (agentsMounted || view === 'agents') ? h('div', {
+              className: 'tether-view-stage',
               'aria-hidden': view !== 'agents' ? 'true' : undefined,
-              style: {
-                position: 'absolute', inset: 0, display: 'flex', minWidth: 0, minHeight: 0,
-                visibility: view === 'agents' ? 'visible' : 'hidden',
-                opacity: view === 'agents' ? 1 : 0,
-                transform: view === 'agents' ? 'translate3d(0,0,0)' : 'translate3d(0,4px,0)',
-                pointerEvents: view === 'agents' ? 'auto' : 'none',
-                zIndex: view === 'agents' ? 2 : -1,
-                transition: view === 'agents'
-                  ? 'opacity ' + MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease + ', transform ' + MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease
-                  : 'opacity 140ms ' + MOTION_TOKENS.ease + ', visibility 0s linear 140ms'
-              }
+              style: stagedViewStyle('agents')
             },
               h(createAgentsPage, {
                 key: ACTIVE_BASE_GENERATION + '|' + String((state && state.user && (state.user.id || state.user.email)) || accountName || hubEmail || ''),
                 React, Glyph, post, api, C, host,
                 isActive: view === 'agents',
+                codegSettingsRequest,
+                onCodegSettingsSettled,
                 devices: (deviceSnapshot && deviceSnapshot.devices) || [],
                 localDevice: appLocalDevice,
                 activeDevice: deviceId,
@@ -9725,7 +10500,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               setHubCheckedAt(result.checkedAt ? new Date(result.checkedAt) : new Date())
               setHubError('')
               setShowHub(false)
-              setNotice('登录成功' + (user && user.email ? '：' + user.email : '，已连接 Hub'))
+              setNotice('登录成功' + (user && user.email ? '：' + user.email : '，已连接 Hub'), 'success')
               loadState()
               refreshUpdateCenter(true)
             } catch (error) {
@@ -9749,15 +10524,19 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           onClose: () => setShowNetworkLinks(false)
         }) : null,
         showAppSettings ? h(Settings.SettingsPanel, settingsPanelProps) : null,
-        showUpdate ? h('div', {
+        h(MotionDialog, null, showUpdate ? h('div', {
           onPointerDown: (event) => { if (event.target === event.currentTarget) setShowUpdate(false) },
-          style: { position: 'absolute', inset: 0, background: 'rgba(16,24,40,0.35)', display: 'grid', placeItems: 'center', zIndex: 30, padding: 16, boxSizing: 'border-box' }
+          style: { position: 'absolute', inset: 0, background: 'rgba(16,24,40,0.42)', display: 'grid', placeItems: 'center', zIndex: 80, padding: 16, boxSizing: 'border-box' }
         },
-          h('div', { style: { width: 520, maxWidth: '100%', maxHeight: '100%', overflow: 'auto', background: C.bg, borderRadius: 10, boxShadow: C.shadow, padding: 18, boxSizing: 'border-box' } },
+          h('div', {
+            role: 'dialog', 'aria-modal': 'true', 'aria-label': '更新中心',
+            onPointerDown: (event) => event.stopPropagation(),
+            style: { width: 'min(520px, 100%)', maxWidth: '100%', maxHeight: '100%', overflow: 'auto', background: C.bg, color: C.ink, borderRadius: 16, boxShadow: C.shadow, padding: 16, boxSizing: 'border-box', textAlign: 'left' }
+          },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 } },
-              h('strong', { style: { fontSize: 14 } }, '更新中心'),
-              h('button', { onClick: () => { clearFinishedUpdateRuns(); refreshUpdateCenter(true) }, disabled: updateRefreshing, title: '强制刷新更新状态', 'aria-label': '刷新', className: 'tether-hover', style: { marginLeft: 'auto', width: 26, height: 26, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: C.sub, cursor: updateRefreshing ? 'default' : 'pointer' } }, updateRefreshing ? h('span', { className: 'tether-spin' }, h(Glyph, { name: 'refresh', size: 16 })) : h(Glyph, { name: 'refresh', size: 16 })),
-              h('button', { onClick: () => setShowUpdate(false), style: { border: 0, background: 'transparent', fontSize: 18, cursor: 'pointer', color: C.mute } }, '×')),
+              h('strong', { style: { fontSize: 15, color: C.ink } }, '更新中心'),
+              h('button', { onClick: () => { clearFinishedUpdateRuns(); refreshUpdateCenter(true) }, disabled: updateRefreshing, title: '强制刷新更新状态', 'aria-label': '刷新', className: 'tether-hover', style: { marginLeft: 'auto', width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: C.sub, cursor: updateRefreshing ? 'default' : 'pointer' } }, updateRefreshing ? h('span', { className: 'tether-spin' }, h(Glyph, { name: 'refresh', size: 16 })) : h(Glyph, { name: 'refresh', size: 16 })),
+              h('button', { type: 'button', title: '关闭', 'aria-label': '关闭', onClick: () => setShowUpdate(false), className: 'tether-hover', style: { width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', fontSize: 18, cursor: 'pointer', color: C.mute } }, '×')),
             host && host.kind === 'app' ? productCard('desktop') : null,
             host && host.kind === 'dsh' ? productCard('dsh') : null,
             (() => {
@@ -9770,7 +10549,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               const pager = (delta, label, disabled) => h('button', {
                 onClick: () => setUpdatePage(Math.max(1, Math.min(total, page + delta))), disabled,
                 'aria-label': label, title: label, className: 'tether-hover',
-                style: { width: 24, height: 24, display: 'grid', placeItems: 'center', border: 0, borderRadius: 5, background: 'transparent', color: disabled ? C.mute : C.sub, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.4 : 1 }
+                style: { width: 24, height: 24, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: disabled ? C.mute : C.sub, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.4 : 1 }
               }, h(Glyph, { name: delta < 0 ? 'chevronLeft' : 'chevronRight', size: 14 }))
               return [
                 others.length ? h('div', { key: 'label', style: { color: C.mute, fontSize: 11, margin: '4px 0 8px' } }, '其他设备') : null,
@@ -9780,22 +10559,36 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               ]
             })()
           )
-        ) : null,
-        showSettings ? h(FloatingWindow, {
-          title: '文件权限',
-          subtitle: device ? device.name : '',
-          onClose: () => setShowSettings(false),
-          width: 'min(' + permissionsWidth + 'px, calc(100% - 32px))',
-          height: 'min(580px, calc(100% - 32px))',
-          ariaLabel: '文件权限'
-        }, renderDevicePermissionsBody()) : null,
-        ask ? h('div', { style: { position: 'absolute', inset: 0, background: 'rgba(16,24,40,0.35)', display: 'grid', placeItems: 'center', zIndex: 30 } },
-          h('div', { style: { width: 380, background: C.bg, borderRadius: 10, boxShadow: C.shadow, padding: 18 } },
-            h('div', { style: { fontSize: 14, fontWeight: 'var(--tether-strong, 600)', marginBottom: 10 } }, ask.title),
-            h('input', { autoFocus: true, value: ask.value, spellCheck: false, onChange: (ev) => setAsk({ ...ask, value: ev.target.value }), onKeyDown: (ev) => { if (ev.key === 'Enter') submitAsk(); if (ev.key === 'Escape') setAsk(null) }, style: { width: '100%', height: 32, boxSizing: 'border-box', border: 0, borderRadius: 6, padding: '0 8px', background: C.panel, fontSize: 13 } }),
-            h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 } }, btn('取消', () => setAsk(null)), btn('确定', submitAsk, { primary: true, disabled: !ask.value.trim() }))
-          )
-        ) : null,
+        ) : null),
+        explorerWorkspacePickOpen && deviceId ? h(TetherFolderPickDialog, {
+          key: 'explorer-ws-import:' + deviceId,
+          React, C, Glyph, api, post, device: deviceId,
+          kind: 'folder', multiple: false,
+          onDone: onImportWorkspacePicked
+        }) : null,
+        askModal,
+        activeServerNoticeModal ? h(ServerNoticeModal, {
+          notice: activeServerNoticeModal,
+          onDismiss: dismissClientNotice,
+          onAction: handleNoticeAction
+        }) : null,
+        (!activeServerNoticeModal && !updateNotesModal.visible && activeServerToast) ? h(NoticeToastCard, {
+          notice: activeServerToast,
+          onDismiss: dismissClientNotice,
+          onAction: handleNoticeAction
+        }) : null,
+        (!activeServerNoticeModal && !showUpdate && updateNotesModal.visible) ? h(ReleaseNotesUpdateModal, {
+          modal: updateNotesModal,
+          onUpdateNow: (version) => {
+            if (updateNotesModal.canDismiss) setSessionDismissedUpdateVersion(version || '')
+            setShowUpdate(true)
+            if (host && host.kind === 'app') void runProductUpdate('desktop')
+          },
+          onLater: (version) => setSessionDismissedUpdateVersion(version || ''),
+          onSkip: skipUpdateNotesVersion,
+          onOpenDownload: (url) => handleNoticeAction(url)
+        }) : null,
+        h(ConfirmDialog, confirmDialogProps),
         hoverTip ? renderHoverTip() : null
       )
     }

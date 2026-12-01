@@ -321,6 +321,59 @@ class DshSessionStore:
         self._save_registry(data)
         return {"id": wid, "path": str(target), "title": title or target.name, "created": True}
 
+    @staticmethod
+    def _match_key(raw: str) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        try:
+            resolved = os.path.realpath(text)
+        except OSError:
+            resolved = os.path.abspath(text)
+        return os.path.normcase(resolved).replace("/", "\\").rstrip("\\")
+
+    def delete_workspace(self, path_or_id: str) -> bool:
+        needle = str(path_or_id or "").strip()
+        if not needle or not self._registry().is_file():
+            return False
+        data = self._read_registry()
+        workspaces = data["tables"]["workspaces"]
+        wanted_key = self._match_key(needle) if (":" in needle or "/" in needle or "\\" in needle) else ""
+        removed_ids = []
+        for wid, item in list(workspaces.items()):
+            item_path = str((item or {}).get("path") or "")
+            if wid == needle or (wanted_key and self._match_key(item_path) == wanted_key):
+                workspaces.pop(wid, None)
+                removed_ids.append(wid)
+        if not removed_ids:
+            return False
+        g = data.setdefault("global", {})
+        g["workspaceIds"] = [wid for wid in (g.get("workspaceIds") or []) if wid not in removed_ids]
+        if g.get("defaultWorkspaceId") in removed_ids:
+            g["defaultWorkspaceId"] = g["workspaceIds"][0] if g["workspaceIds"] else None
+        self._save_registry(data)
+        return True
+
+    def rename_workspace(self, path_or_id: str, title: str) -> bool:
+        needle = str(path_or_id or "").strip()
+        clean_title = str(title or "").strip()
+        if not needle or not clean_title or not self._registry().is_file():
+            return False
+        data = self._read_registry()
+        workspaces = data["tables"]["workspaces"]
+        wanted_key = self._match_key(needle) if (":" in needle or "/" in needle or "\\" in needle) else ""
+        now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        changed = False
+        for wid, item in workspaces.items():
+            item_path = str((item or {}).get("path") or "")
+            if wid == needle or (wanted_key and self._match_key(item_path) == wanted_key):
+                item["title"] = clean_title
+                item["updatedAt"] = now
+                changed = True
+        if changed:
+            self._save_registry(data)
+        return changed
+
     def attach_session(self, workspace_path: str, session_id: str) -> bool:
         data = self._read_registry()
         wanted = os.path.normcase(os.path.abspath(str(Path(workspace_path))))

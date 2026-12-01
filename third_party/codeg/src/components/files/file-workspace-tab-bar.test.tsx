@@ -33,7 +33,9 @@ vi.mock("motion/react", () => {
     "drag",
     "dragControls",
     "dragListener",
-    "whileDrag",
+    "layoutScroll",
+    "layout",
+    "transition",
     "value",
   ])
   const passthrough = ({
@@ -50,6 +52,7 @@ vi.mock("motion/react", () => {
   )
   return {
     Reorder: { Group: passthrough, Item: passthrough },
+    useReducedMotion: () => false,
     useDragControls: () => ({ start: vi.fn() }),
   }
 })

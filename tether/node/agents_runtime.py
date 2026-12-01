@@ -16,12 +16,13 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from .delegation_wakeup import DelegationWakeupWatcher
 from .extensions_inventory import extensions_overview
 from .magpie_gateway import magpie_status
+from .terminal import runtime_agent_command_path, runtime_agent_environment
 
 NO_WINDOW = 0x08000000
 BASE_PORT = 4200
@@ -42,6 +43,78 @@ LINUX_RUNTIME_MEMBERS = {
 DEEPSEEK_ACP_VERSION = "0.11.0"
 DEEPSEEK_ACP_PATCH_REV = "tether-mcp-optional-v1"
 DEEPSEEK_ANTHROPIC_BASE_URL = "https://api.deepseek.com/anthropic"
+HERDR_INTERACTIVE_AGENTS = ("codex", "claude_code", "gemini", "kimi_code", "open_code", "cursor", "qoder")
+_HERDR_PROVIDER_ENV = {
+    "codex": ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL"),
+    "claude_code": ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"),
+    "gemini": ("GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY", "GEMINI_MODEL"),
+    "kimi_code": ("KIMI_MODEL_BASE_URL", "KIMI_MODEL_API_KEY", "KIMI_MODEL_NAME"),
+    "cursor": ("CURSOR_API_BASE_URL", "CURSOR_API_KEY", "CURSOR_MODEL"),
+    "qoder": ("QODER_BASE_URL", "QODER_PERSONAL_ACCESS_TOKEN", "QODER_MODEL"),
+}
+_CLAUDE_PROVIDER_MODELS = {
+    "main": "ANTHROPIC_MODEL",
+    "reasoning": "ANTHROPIC_REASONING_MODEL",
+    "haiku": "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "sonnet": "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "opus": "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "fable": "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "customOption": "ANTHROPIC_CUSTOM_MODEL_OPTION",
+    "customOptionName": "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME",
+    "customOptionDescription": "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION",
+}
+_CLAUDE_PICKER_ENV = "CODEG_LAUNCH_CLAUDE_MODEL_PICKER"
+
+
+class HerdrUpgradeRequired(ValueError):
+    pass
+
+
+class HerdrAgentCliUnavailable(ValueError):
+    pass
+
+
+def _provider_model_json(model: str) -> Any:
+    try:
+        return json.loads(model)
+    except ValueError:
+        return None
+
+
+def _apply_herdr_provider_env(agent_type: str, provider: dict[str, Any],
+                             env: dict[str, str]) -> Any:
+    url_key, api_key, model_key = _HERDR_PROVIDER_ENV[agent_type]
+    for key, value in ((url_key, provider["api_url"]), (api_key, provider["api_key"])):
+        if value.strip():
+            env[key] = value
+
+    model = (provider["model"] or "").strip()
+    if agent_type == "claude_code":
+        selected = _provider_model_json(model)
+        selected = selected if isinstance(selected, dict) else {}
+        for field, key in _CLAUDE_PROVIDER_MODELS.items():
+            value = selected.get(field)
+            if isinstance(value, str) and value.strip():
+                env[key] = value.strip()
+            else:
+                env.pop(key, None)
+        return selected.get("pickerModels")
+    if agent_type == "codex":
+        selected = _provider_model_json(model)
+        if isinstance(selected, dict):
+            model = selected.get("default")
+            customs = selected.get("customs", selected.get("models"))
+            if not model and isinstance(customs, list):
+                model = next((entry["slug"] for entry in customs
+                              if isinstance(entry, dict) and isinstance(entry.get("slug"), str)
+                              and entry["slug"].strip()), None)
+        elif isinstance(selected, str):
+            model = selected
+    if isinstance(model, str) and model.strip():
+        env[model_key] = model.strip()
+    else:
+        env.pop(model_key, None)
+    return None
 
 
 def _runtime_dir() -> Path:
@@ -49,6 +122,41 @@ def _runtime_dir() -> Path:
     if override:
         return Path(override).resolve()
     return (Path(__file__).with_name("bin") / "agents-runtime").resolve()
+
+
+def _refresh_codeg_https_proxy(env: dict[str, str]) -> None:
+    if os.name != "nt" or env.get("TETHER_USE_SYSTEM_PROXY") != "1":
+        return
+    inherited = env.get("HTTPS_PROXY")
+    if not inherited:
+        return
+
+    from urllib.request import getproxies_registry
+
+    current = getproxies_registry().get("https")
+    if current == inherited:
+        return
+
+    # A long-lived Node can inherit a local proxy port that Windows has since
+    # replaced or turned off. Keep live overrides and renew or drop only stale
+    # loopback endpoints; reachable endpoints, the parent process env, and the
+    # system registry are never touched.
+    try:
+        proxy = urlsplit(inherited if "://" in inherited else "http://" + inherited)
+        host = proxy.hostname
+        port = proxy.port or (443 if proxy.scheme == "https" else 80)
+    except ValueError:
+        return
+    if host not in ("localhost", "127.0.0.1", "::1"):
+        return
+    try:
+        with socket.create_connection((host, port), timeout=0.5):
+            pass
+    except OSError:
+        if current:
+            env["HTTPS_PROXY"] = current
+        else:
+            env.pop("HTTPS_PROXY", None)
 
 
 class AgentsRuntime:
@@ -673,30 +781,95 @@ class AgentsRuntime:
             self._adopt()
             if not self._is_running() or not self.port or not self.token:
                 raise ValueError("Agents Runtime must be running to start an agent in Herdr")
-            try:
-                records = self._api_post("acp_list_agents", {}, self.port, self.token, 3.0)
-            except Exception:
-                raise ValueError("Agents Runtime agent catalog is unavailable") from None
-            if isinstance(records, dict) and isinstance(records.get("agents"), list):
-                records = records["agents"]
-            if not isinstance(records, list) or len(records) > 256:
-                raise ValueError("Agents Runtime returned an invalid agent catalog")
-            matches = [record for record in records
-                       if isinstance(record, dict) and record.get("agent_type") == agent_type]
-            if len(matches) != 1:
-                raise ValueError("The selected agent is not registered in Agents Runtime")
-            record = matches[0]
-            env = record.get("env")
-            if (record.get("enabled") is not True or record.get("available") is not True
-                    or not isinstance(env, dict)
-                    or any(not isinstance(key, str) or not isinstance(value, str)
-                           for key, value in env.items())):
-                raise ValueError("The selected agent is disabled or unavailable in Agents Runtime")
-            return {"agent_type": agent_type, "env": dict(env)}
+            record = self._catalog_agent_record(agent_type)
+            return {"agent_type": agent_type, "env": dict(record["env"])}
+
+    def _catalog_agent_record(self, agent_type: str) -> dict[str, Any]:
+        try:
+            records = self._api_post("acp_list_agents", {}, self.port, self.token, 3.0)
+        except Exception:
+            raise ValueError("Agents Runtime agent catalog is unavailable") from None
+        if isinstance(records, dict) and isinstance(records.get("agents"), list):
+            records = records["agents"]
+        if not isinstance(records, list) or len(records) > 256:
+            raise ValueError("Agents Runtime returned an invalid agent catalog")
+        matches = [record for record in records
+                   if isinstance(record, dict) and record.get("agent_type") == agent_type]
+        if len(matches) != 1:
+            raise ValueError("The selected agent is not uniquely registered in Agents Runtime")
+        record = matches[0]
+        env = record.get("env")
+        if (record.get("enabled") is not True or record.get("available") is not True
+                or not isinstance(env, dict)
+                or any(not isinstance(key, str) or not isinstance(value, str)
+                       for key, value in env.items())):
+            raise ValueError("The selected agent is disabled or unavailable in Agents Runtime")
+        return record
 
     def herdr_agent(self, agent_type: str) -> dict[str, Any]:
-        """Keep the existing Herdr caller on the shared authenticated catalog."""
+        """Keep the Herdr caller on the shared authenticated catalog."""
         return self.agent_record(agent_type)
+
+    def prepare_herdr_launch(self, agent_type: str, cwd: Path, node_env: dict[str, str],
+                             catalog_records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        if agent_type not in HERDR_INTERACTIVE_AGENTS:
+            raise ValueError("The selected agent does not support an interactive Herdr launch.")
+        with self.lock:
+            self._adopt()
+            if not self._is_running() or not self.port or not self.token:
+                raise ValueError("Open CodeG on the target node before starting Herdr.")
+            record = self._catalog_agent_record(agent_type)
+            configured = {key: value for key, value in record["env"].items()
+                          if key.upper() != "CODEG_TOKEN"}
+            # Check local CLI availability before reading provider credentials.
+            records = catalog_records or []
+            env = runtime_agent_environment(agent_type, configured, node_env, records)
+            command = runtime_agent_command_path(agent_type, env, records) if env is not None else ""
+            if not command:
+                raise HerdrAgentCliUnavailable("The selected agent CLI is not installed on this node.")
+
+            picker = record.get("claude_model_picker")
+            provider_id = record.get("model_provider_id")
+            if provider_id is not None and agent_type != "open_code":
+                provider = self._herdr_model_provider(provider_id)
+                picker = _apply_herdr_provider_env(agent_type, provider, env)
+            if agent_type == "claude_code":
+                env.pop(_CLAUDE_PICKER_ENV, None)
+                if env.get("ANTHROPIC_BASE_URL", "").strip() and isinstance(picker, list):
+                    ids = dict.fromkeys(item.strip() for item in picker if isinstance(item, str) and item.strip())
+                    if ids:
+                        env[_CLAUDE_PICKER_ENV] = json.dumps(list(ids), ensure_ascii=False, separators=(",", ":"))
+            try:
+                proxy = self._api_post("get_system_proxy_settings", {}, self.port, self.token, 2.0)
+            except (OSError, ValueError):
+                proxy = None
+            if isinstance(proxy, dict) and proxy.get("enabled") is True:
+                url, no_proxy = proxy.get("proxy_url"), proxy.get("no_proxy")
+                if isinstance(url, str) and url.strip() and (no_proxy is None or isinstance(no_proxy, str)):
+                    bypass = dict.fromkeys(["localhost", "127.0.0.1", "::1", "[::1]"]
+                                           + [host.strip() for host in (no_proxy or "").split(",") if host.strip()])
+                    present = {key.upper() for key in env}
+                    proxy_env = dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"), url.strip())
+                    proxy_env["NO_PROXY"] = "*" if "*" in bypass else ",".join(bypass)
+                    env.update({key: value for key, value in proxy_env.items() if key not in present})
+            return {"cwd": str(cwd), "command": command, "env": env}
+
+    def _herdr_model_provider(self, provider_id: int) -> dict[str, Any]:
+        try:
+            providers = self._api_post("list_model_providers", {}, self.port, self.token, 3.0)
+        except (OSError, ValueError):
+            raise ValueError("CodeG's bound model provider could not be read.") from None
+        if type(provider_id) is not int or not isinstance(providers, list):
+            raise ValueError("CodeG returned an unexpected schema for the bound model provider.")
+        matches = [row for row in providers if isinstance(row, dict)
+                   and type(row.get("id")) is int and row["id"] == provider_id]
+        if len(matches) != 1:
+            raise ValueError("CodeG's bound model provider could not be uniquely resolved.")
+        provider = matches[0]
+        if (not isinstance(provider.get("api_url"), str) or not isinstance(provider.get("api_key"), str)
+                or "model" not in provider or not isinstance(provider["model"], (str, type(None)))):
+            raise ValueError("CodeG returned an unexpected schema for the bound model provider.")
+        return provider
 
     def activity(self) -> dict[str, Any]:
         """Return a fail-closed snapshot of active Codeg work without starting it."""
@@ -987,6 +1160,7 @@ class AgentsRuntime:
                 "CODEG_TOKEN": token,
                 "CODEG_DATA_DIR": str(self.data_dir),
                 "CODEG_STATIC_DIR": static,
+                "TETHER_DSH_NATIVE_DESCRIPTOR": str(self.data_dir / ".native-dsh-node.json"),
                 "CODEG_BRIDGE_PORTS": "4311-4320",
                 "NO_COLOR": "1",
             }
@@ -996,6 +1170,7 @@ class AgentsRuntime:
                 os.environ.get("TETHER_NATIVE_DSH_HOME") or (Path.home() / ".dsh")).expanduser()))
             if extra_paths:
                 env["PATH"] = os.pathsep.join(extra_paths + [str(env.get("PATH") or "")])
+            _refresh_codeg_https_proxy(env)
             kwargs: dict[str, Any] = {
                 "cwd": str(self.workspace), "stdin": subprocess.DEVNULL,
                 "stdout": open(self._log_path(), "ab"), "stderr": subprocess.STDOUT,

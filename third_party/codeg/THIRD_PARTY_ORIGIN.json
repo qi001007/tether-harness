@@ -5,5 +5,9 @@
   "base_commit": "e3171d69d208bdf37697b15e8b14f8c9b70825bf",
   "license": "Apache-2.0",
   "ownership": "internal-fork",
-  "notes": "Tether-owned Codeg web frontend source tree (server binaries remain upstream v0.42.0). Build via scripts/build_codeg_runtime.ps1."
+  "notes": "Tether builds the Codeg web frontend via scripts/build_codeg_runtime.ps1 and pairs it directly with the official upstream v0.42.0 codeg-server binary. No custom Rust patches are applied.",
+  "server": {
+    "archive_url": "https://codeload.github.com/xintaofei/codeg/tar.gz/refs/tags/v0.42.0",
+    "archive_sha256": "424da2dbfa5bffc9177dcfe749873584c382bfc4b2d982d72fe30a54d2192ca1"
+  }
 }

@@ -1,4 +1,14 @@
 import * as monaco from 'monaco-editor/editor/editor.api'
+import '@fontsource-variable/jetbrains-mono'
+import '@fontsource-variable/fira-code'
+import '@fontsource-variable/geist-mono'
+import {
+  DEFAULT_EDITOR_FONT_ID, DEFAULT_EDITOR_FONT_SIZE, resolveFontStack
+} from '../../../third_party/codeg/src/lib/font-presets.ts'
+import { THEME_COLORS, ZOOM_LEVELS } from '../../../third_party/codeg/src/lib/theme-presets.ts'
+import {
+  editorTypography, monacoThemeColors, monacoTokenRules, withCanvasBackground
+} from '../../../third_party/codeg/src/lib/monaco-theme-data.ts'
 import 'monaco-editor/languages/definitions/python/register.js'
 import 'monaco-editor/languages/definitions/cpp/register.js'
 import 'monaco-editor/languages/definitions/java/register.js'
@@ -44,83 +54,26 @@ globalThis.MonacoEnvironment = {
   }
 }
 
-monaco.editor.defineTheme('tether-light', {
-  base: 'vs',
-  inherit: true,
-  rules: [
-    { token: 'comment', foreground: '008000', fontStyle: 'italic' },
-    { token: 'keyword', foreground: '0000FF' },
-    { token: 'string', foreground: 'A31515' },
-    { token: 'number', foreground: '098658' },
-    { token: 'type', foreground: '267F99' },
-    { token: 'type.identifier', foreground: '267F99' },
-    { token: 'function', foreground: '795E26' },
-    { token: 'variable', foreground: '001080' },
-    { token: 'tag', foreground: '800000' },
-    { token: 'attribute.name', foreground: 'E50000' }
-  ],
-  colors: {
-    'editor.background': '#FFFFFF',
-    'editor.foreground': '#1F1F1F',
-    'editorGutter.background': '#F7F7F8',
-    'editorLineNumber.foreground': '#929292',
-    'editorLineNumber.activeForeground': '#292929',
-    'editor.lineHighlightBackground': '#F3F3F3',
-    'editor.lineHighlightBorder': '#00000000',
-    'editor.selectionBackground': '#D7D7D788',
-    'editor.inactiveSelectionBackground': '#E5E5E588',
-    'editorCursor.foreground': '#1F1F1F',
-    'editorIndentGuide.background1': '#E1E1E1',
-    'editorIndentGuide.activeBackground1': '#A8A8A8',
-    'editorWidget.background': '#FFFFFF',
-    'editorWidget.border': '#D6D6D6',
-    'editorSuggestWidget.background': '#FFFFFF',
-    'editorSuggestWidget.border': '#D6D6D6',
-    'editorSuggestWidget.selectedBackground': '#E7E7E7',
-    'scrollbarSlider.background': '#8080802E',
-    'scrollbarSlider.hoverBackground': '#80808055',
-    'scrollbarSlider.activeBackground': '#60606070'
+for (const color of THEME_COLORS) {
+  for (const mode of ['light', 'dark']) {
+    monaco.editor.defineTheme('tether-' + mode + '-' + color, {
+      base: mode === 'dark' ? 'vs-dark' : 'vs',
+      inherit: true,
+      rules: monacoTokenRules[mode],
+      colors: withCanvasBackground(monacoThemeColors[mode], color, mode === 'dark')
+    })
   }
-})
+}
 
-monaco.editor.defineTheme('tether-dark', {
-  base: 'vs-dark',
-  inherit: true,
-  rules: [
-    { token: 'comment', foreground: '6A9955', fontStyle: 'italic' },
-    { token: 'keyword', foreground: '569CD6' },
-    { token: 'string', foreground: 'CE9178' },
-    { token: 'number', foreground: 'B5CEA8' },
-    { token: 'type', foreground: '4EC9B0' },
-    { token: 'type.identifier', foreground: '4EC9B0' },
-    { token: 'function', foreground: 'DCDCAA' },
-    { token: 'variable', foreground: '9CDCFE' },
-    { token: 'tag', foreground: '569CD6' },
-    { token: 'attribute.name', foreground: '9CDCFE' }
-  ],
-  colors: {
-    'editor.background': '#1E1E1E',
-    'editor.foreground': '#D4D4D4',
-    'editorGutter.background': '#232325',
-    'editorLineNumber.foreground': '#858585',
-    'editorLineNumber.activeForeground': '#C6C6C6',
-    'editor.lineHighlightBackground': '#252525',
-    'editor.lineHighlightBorder': '#00000000',
-    'editor.selectionBackground': '#5A5A5A88',
-    'editor.inactiveSelectionBackground': '#45454588',
-    'editorCursor.foreground': '#E6E6E6',
-    'editorIndentGuide.background1': '#404040',
-    'editorIndentGuide.activeBackground1': '#707070',
-    'editorWidget.background': '#252526',
-    'editorWidget.border': '#454545',
-    'editorSuggestWidget.background': '#252526',
-    'editorSuggestWidget.border': '#454545',
-    'editorSuggestWidget.selectedBackground': '#3A3A3A',
-    'scrollbarSlider.background': '#79797933',
-    'scrollbarSlider.hoverBackground': '#79797966',
-    'scrollbarSlider.activeBackground': '#9A9A9A88'
-  }
-})
+export function editorAppearanceOptions(preferences, zoom) {
+  return editorTypography(
+    resolveFontStack(preferences?.fontId ?? DEFAULT_EDITOR_FONT_ID, preferences?.customFont ?? '', 'mono'),
+    preferences?.fontSize ?? DEFAULT_EDITOR_FONT_SIZE,
+    ZOOM_LEVELS.includes(zoom) ? zoom : 100,
+    preferences?.ligatures ?? false,
+    preferences?.wordWrap ?? false
+  )
+}
 
 export function languageForPath(path) {
   const lower = String(path || '').toLowerCase()
@@ -146,10 +99,11 @@ export function modelUri(deviceId, path) {
 }
 
 export function preferredTheme() {
-  if (typeof document === 'undefined') return 'tether-light'
+  if (typeof document === 'undefined') return 'tether-light-neutral'
   const dark = !!(document.body && document.body.hasAttribute('data-ds-dark-theme'))
     || !!(document.documentElement && document.documentElement.hasAttribute('data-ds-dark-theme'))
-  return dark ? 'tether-dark' : 'tether-light'
+  const color = document.documentElement.getAttribute('data-tether-editor-accent')
+  return (dark ? 'tether-dark-' : 'tether-light-') + (THEME_COLORS.includes(color) ? color : 'neutral')
 }
 
 function watchHostTheme() {
@@ -158,7 +112,7 @@ function watchHostTheme() {
     try { monaco.editor.setTheme(preferredTheme()) } catch (_) { /* no editor yet */ }
   }
   const observer = new MutationObserver(apply)
-  const options = { attributes: true, attributeFilter: ['data-ds-dark-theme'] }
+  const options = { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-tether-editor-accent'] }
   observer.observe(document.documentElement, options)
   if (document.body) observer.observe(document.body, options)
 }

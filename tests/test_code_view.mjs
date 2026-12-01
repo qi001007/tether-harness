@@ -4,6 +4,7 @@ import test from 'node:test'
 
 const source = fs.readFileSync(new URL('../packages/tether-ui/src/app.js', import.meta.url), 'utf8')
 const monacoSource = fs.readFileSync(new URL('../packages/tether-ui/src/monaco-runtime.js', import.meta.url), 'utf8')
+const typographySource = fs.readFileSync(new URL('../third_party/codeg/src/lib/monaco-theme-data.ts', import.meta.url), 'utf8')
 
 test('code rendering has one Monaco path instead of a second handwritten highlighter', () => {
   assert.equal(source.includes('const highlightLines ='), false)
@@ -65,7 +66,9 @@ test('ordinary code files open Monaco directly with no preview switch', () => {
   assert.equal(source.includes('--tether-editor-rule'), false, 'gutter spacing must use color difference instead of a visible divider')
   assert.match(source, /\.tether-monaco-editor \.monaco-editor \.margin::after \{[^}]*width: 13px;[^}]*background: var\(--tether-workbench-bg\)/)
   assert.equal(source.includes('border-left: 1px solid var(--tether-editor-rule)'), false, 'gutter and code must not have an artificial divider line')
-  assert.match(source, /fontLigatures: true/)
+  assert.match(source, /EditorRuntime\.editorAppearanceOptions\(editorPreferences, zoom\)/)
+  assert.match(source, /editor\.updateOptions\(editorOptions\(event\.detail\?\.editorPreferences\)\)/)
+  assert.match(typographySource, /fontLigatures,\s*wordWrap: wordWrap \? "on" : "off",\s*mouseWheelZoom: true/)
   assert.match(source, /monaco\.KeyMod\.CtrlCmd \| monaco\.KeyCode\.KeyS/)
   assert.match(source, /callbacksRef\.current\.onSave\(\)/)
   assert.match(source, /const key = deviceId \+ '\|' \+ path/)
@@ -83,23 +86,17 @@ test('only renderable files expose a view switch and markdown edits in Monaco', 
   assert.match(source, /tablePreview && !tableEdit \? h\('div', \{ className: 'tether-viewtoggle'/)
 })
 
-test('Monaco registers common languages and uses a VSCode-like syntax palette', () => {
+test('Monaco registers common languages and uses the CodeG editor theme data', () => {
   for (const language of ['ini', 'yaml', 'xml', 'sql', 'shell', 'powershell', 'go', 'rust', 'csharp', 'php', 'ruby', 'lua']) {
     assert.match(monacoSource, new RegExp(`languages/definitions/${language}/register\\.js`), language + ' is registered')
   }
   assert.match(monacoSource, /'\.toml': 'ini'/)
-  assert.match(monacoSource, /\{ token: 'keyword', foreground: '0000FF' \}/)
-  assert.match(monacoSource, /\{ token: 'string', foreground: 'A31515' \}/)
-  assert.match(monacoSource, /\{ token: 'comment', foreground: '008000'/)
-  assert.match(monacoSource, /\{ token: 'keyword', foreground: '569CD6' \}/)
-  assert.match(monacoSource, /\{ token: 'string', foreground: 'CE9178' \}/)
-  assert.match(monacoSource, /'editor\.selectionBackground': '#D7D7D788'/)
-  assert.match(monacoSource, /'editorGutter\.background': '#F7F7F8'/)
-  assert.match(monacoSource, /'editorGutter\.background': '#232325'/)
-  assert.match(monacoSource, /'editorLineNumber\.activeForeground': '#292929'/)
+  assert.match(monacoSource, /rules: monacoTokenRules\[mode\]/)
+  assert.match(monacoSource, /colors: withCanvasBackground\(monacoThemeColors\[mode\], color, mode === 'dark'\)/)
+  assert.match(monacoSource, /return editorTypography\(/)
 })
 
 test('dirty edits ask before closing or switching files', () => {
-  assert.match(source, /if \(dirty && !window\.confirm\('有未保存的修改，确定关闭？'\)\) return/)
-  assert.match(source, /if \(dirty && file && file\.path !== entry\.path && !window\.confirm\('有未保存的修改，确定打开其他文件？'\)\) return/)
+  assert.match(source, /if \(dirty && !\(await confirmAction\(\{[\s\S]{0,200}?'有未保存的修改，确定关闭？'/)
+  assert.match(source, /if \(dirty && file && file\.path !== entry\.path && !\(await confirmAction\(\{[\s\S]{0,200}?'有未保存的修改，确定打开其他文件？'/)
 })

@@ -113,16 +113,10 @@ def test_preview2_tag_reaches_archive_stage_and_invalid_sequences_are_rejected(t
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     app_version = "0.5.8"
-    plugin_version = "0.2.93"
-    monkeypatch.setattr(module, "validate_versions", lambda frozen=None: {
-        "app": app_version, "node": app_version, "plugin": plugin_version})
-    manifest = tmp_path / "manifest.json"
-    archive = tmp_path / "plugin.zip"
+    monkeypatch.setattr(module, "validate_versions", lambda *_args, **_kwargs: {
+        "app": app_version, "node": app_version, "plugin": app_version})
     node_deb = tmp_path / "node.deb"
-    for path in (manifest, archive, node_deb):
-        path.write_bytes(b"fixture")
-    monkeypatch.setattr(module, "load_frozen_plugin", lambda *_args: (
-        {}, {"version": plugin_version}, f"tether-plugin-{plugin_version}/"))
+    node_deb.write_bytes(b"fixture")
     monkeypatch.setattr(module, "OUT", tmp_path / "release")
     deb_fields: list[str] = []
 
@@ -141,8 +135,7 @@ def test_preview2_tag_reaches_archive_stage_and_invalid_sequences_are_rejected(t
     monkeypatch.setattr(module.subprocess, "run", read_deb_field)
     monkeypatch.setattr(module, "add_tree", stop_before_large_archives)
     args = [
-        "--channel", "preview", "--release-tag", "v0.5.8-preview.2",
-        "--frozen-plugin-manifest", str(manifest), "--frozen-plugin-archive", str(archive),
+        "--channel", "preview", "--release-tag", f"v{app_version}-preview.2",
         "--node-deb", str(node_deb), "--output-dir", str(module.OUT),
     ]
     with pytest.raises(ArchiveStageReached):
@@ -161,44 +154,40 @@ def test_preview2_tag_reaches_archive_stage_and_invalid_sequences_are_rejected(t
 
 
 def test_frozen_plugin_build_keeps_signed_entry_and_packages_without_emitting_plugin_zip(tmp_path: Path, monkeypatch) -> None:
-    spec = importlib.util.spec_from_file_location("build_release_frozen", ROOT / "scripts" / "build_release.py")
+    """三端同号后不再有冻结插件输入：当前版本自己产出插件包，并把它并入 Node。"""
+    spec = importlib.util.spec_from_file_location("build_release_lockstep", ROOT / "scripts" / "build_release.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    frozen_version = "0.2.93"
-    archive_path = tmp_path / f"tether-plugin-{frozen_version}.zip"
-    root_prefix = f"tether-plugin-{frozen_version}/"
-    payload = b"official frozen repair input\n"
-    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
-        for package in ("dsh-plugin-tether", "dsh-plugin-tether-client", "tether-dsh-native-ui", "tether-dsh-surface"):
-            archive.writestr(root_prefix + f"packages/{package}/package.json",
-                             json.dumps({"version": frozen_version}))
-        archive.writestr(root_prefix + "packages/tether-dsh-surface/updater/tether/node/dsh_restart.py", payload)
-    plugin_entry = {"version": frozen_version, "url": "https://github.com/qi001007/tether-harness/releases/download/v0.2.93/tether-plugin-0.2.93.zip",
-                    "sha256": __import__("hashlib").sha256(archive_path.read_bytes()).hexdigest(),
-                    "size": archive_path.stat().st_size, "protocol": 1, "min_protocol": 1,
-                    "min_updater": "0.2.1", "rollout": {"percent": 100}}
-    manifest_path = tmp_path / "frozen-manifest.json"
-    manifest_path.write_text(json.dumps({"schema": 1, "channel": "stable", "components": {"plugin": plugin_entry},
-                                         "signature": "fixture"}), encoding="utf-8")
-    app_version = module.VERSION
+    version = module.VERSION
     monkeypatch.setattr(module, "OUT", tmp_path / "release")
-    monkeypatch.setattr(module, "validate_versions", lambda frozen=None: {
-        "app": app_version, "node": app_version, "plugin": frozen_version})
-    monkeypatch.setattr(module, "load_frozen_plugin", lambda _manifest, _archive: ({}, plugin_entry, root_prefix))
 
-    module.main(["--frozen-plugin-manifest", str(manifest_path), "--frozen-plugin-archive", str(archive_path)])
+    module.main([])
 
-    assert not (module.OUT / archive_path.name).exists()
-    assert (module.OUT / f"tether-app-{app_version}.zip").is_file()
-    node_path = module.OUT / f"tether-node-{app_version}.zip"
-    with zipfile.ZipFile(node_path) as node:
-        node_entry = f"tether-node-{app_version}/packages/tether-dsh-surface/updater/tether/node/dsh_restart.py"
-        assert node.read(node_entry) == payload
+    assert not (module.OUT / "tether-plugin-0.2.93.zip").exists()
+    app_archive = module.OUT / f"tether-app-{version}.zip"
+    node_archive = module.OUT / f"tether-node-{version}.zip"
+    plugin_archive = module.OUT / f"tether-plugin-{version}.zip"
+    assert app_archive.is_file() and node_archive.is_file() and plugin_archive.is_file()
+
     produced = json.loads((module.OUT / "tether-update.json").read_text(encoding="utf-8"))
-    assert produced["components"]["plugin"] == plugin_entry
-    assert produced["components"]["app"]["version"] == app_version
-    assert produced["components"]["node"]["version"] == app_version
+    for component in ("app", "plugin", "node"):
+        assert produced["components"][component]["version"] == version
+    plugin_entry = produced["components"]["plugin"]
+    plugin_payload = plugin_archive.read_bytes()
+    assert plugin_entry["sha256"] == hashlib.sha256(plugin_payload).hexdigest()
+    assert plugin_entry["size"] == len(plugin_payload)
+    assert plugin_entry["url"].endswith(f"/tether-plugin-{version}.zip")
+
+    with zipfile.ZipFile(plugin_archive) as plugin:
+        plugin_prefix = f"tether-plugin-{version}/"
+        updater = {name[len(plugin_prefix):]: plugin.read(name) for name in plugin.namelist()
+                   if name.startswith(plugin_prefix + "packages/tether-dsh-surface/updater/")}
+    assert updater, "the built plugin archive must carry the updater runtime"
+    with zipfile.ZipFile(node_archive) as node:
+        node_prefix = f"tether-node-{version}/"
+        for relative, payload in updater.items():
+            assert node.read(node_prefix + relative) == payload
 
 
 def test_frozen_plugin_arguments_must_be_paired(tmp_path: Path) -> None:
@@ -245,8 +234,8 @@ def test_standalone_plugin_archive_passes_offline_installer_preflight(tmp_path: 
         def __getattr__(self, name):
             return getattr(self.archive, name)
 
-    def add_tree_with_fixture(archive, source, prefix, *, plugin_version=None):
-        return original_add_tree(LockstepArchive(archive), source, prefix, plugin_version=plugin_version)
+    def add_tree_with_fixture(archive, source, prefix):
+        return original_add_tree(LockstepArchive(archive), source, prefix)
 
     def add_file_with_fixture(archive, relative, prefix):
         if relative == "version.json":
@@ -363,27 +352,47 @@ def test_standalone_plugin_archive_passes_offline_installer_preflight(tmp_path: 
 
 
 def test_split_version_metadata_requires_the_matching_frozen_plugin_fixture(tmp_path: Path, monkeypatch) -> None:
+    """旧的可选冻结插件入口已移除：三端版本元数据必须同号，否则拒绝构建。"""
     spec = importlib.util.spec_from_file_location("build_release_split_versions", ROOT / "scripts" / "build_release.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    frozen_version = "0.2.93"
     app_version = "0.4.4"
-    (tmp_path / "pyproject.toml").write_text(f'[project]\nversion = "{app_version}"\n', encoding="utf-8")
+    frozen_version = "0.2.93"
+
     (tmp_path / "version.json").write_text(json.dumps({"components": {
         "app": app_version, "node": app_version, "plugin": frozen_version,
     }}), encoding="utf-8")
-    app_package = tmp_path / "apps/tether-app"
-    app_package.mkdir(parents=True)
-    (app_package / "package.json").write_text(json.dumps({"version": app_version}), encoding="utf-8")
-    for name in ("dsh-plugin-tether", "dsh-plugin-tether-client", "tether-dsh-native-ui", "tether-dsh-surface"):
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nversion = "{app_version}"\n', encoding="utf-8")
+    (tmp_path / "apps/tether-app").mkdir(parents=True)
+    (tmp_path / "apps/tether-app/package.json").write_text(
+        json.dumps({"version": app_version}), encoding="utf-8")
+    (tmp_path / "apps/tether-app/package-lock.json").write_text(json.dumps({
+        "version": app_version, "packages": {"": {"version": app_version}},
+    }), encoding="utf-8")
+    for name in module.PLUGIN_PACKAGES:
         package = tmp_path / "packages" / name
         package.mkdir(parents=True)
         (package / "package.json").write_text(json.dumps({"version": frozen_version}), encoding="utf-8")
-    monkeypatch.setattr(module, "ROOT", tmp_path)
+    client_version = tmp_path / "packages/dsh-plugin-tether-client/version.json"
+    client_version.write_text(json.dumps({"version": frozen_version}), encoding="utf-8")
+    client = tmp_path / "packages/dsh-plugin-tether-client/lib/client.js"
+    client.parent.mkdir()
+    client.write_text("const PLUGIN_VERSION = '0.2.93'\n", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="explicitly verified frozen plugin"):
-        module.validate_versions()
-    assert module.validate_versions(frozen_version) == {
-        "app": app_version, "node": app_version, "plugin": frozen_version,
+    with pytest.raises(ValueError, match="differs from APP"):
+        module.validate_versions(tmp_path)
+
+    # 对齐到同一个版本后，当前的非冻结契约必须接受三端同号。
+    (tmp_path / "version.json").write_text(json.dumps({"components": {
+        "app": app_version, "node": app_version, "plugin": app_version,
+    }}), encoding="utf-8")
+    for name in module.PLUGIN_PACKAGES:
+        (tmp_path / "packages" / name / "package.json").write_text(
+            json.dumps({"version": app_version}), encoding="utf-8")
+    client_version.write_text(json.dumps({"version": app_version}), encoding="utf-8")
+    client.write_text("const PLUGIN_VERSION = '0.4.4'\n", encoding="utf-8")
+
+    assert module.validate_versions(tmp_path) == {
+        "app": app_version, "node": app_version, "plugin": app_version,
     }

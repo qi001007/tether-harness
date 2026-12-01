@@ -817,7 +817,7 @@ export function BranchSelectorList({
           // leaf, so the source branch re-lights while you're over its actions.
           onMouseEnter={() => setActiveIndex(bubble.ownerNavIndex)}
           // Flush against the popup's edge (no margin) so it reads as attached.
-          className="absolute z-50 w-56 rounded-xl border bg-popover p-1 shadow-lg"
+          className="absolute z-50 w-56 tether-menu-surface p-1"
           style={{
             top: bubble.top,
             ...(bubble.flipLeft ? { right: "100%" } : { left: "100%" }),

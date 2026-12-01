@@ -23,7 +23,16 @@ PLUGIN_PACKAGE = "tether-dsh-plugin"
 PLUGIN_PACKAGES = ("tether-dsh-plugin", "tether-dsh-client", "tether-dsh-surface", "tether-dsh-native-ui")
 PLUGIN_SOURCE_DIRS = ("dsh-plugin-tether", "dsh-plugin-tether-client",
                       "tether-dsh-native-ui", "tether-dsh-surface")
-REQUIRED_UI_PACKAGES = (
+PACKAGE_DIR_MAP = (
+    ("tether-dsh-plugin", "dsh-plugin-tether"),
+    ("tether-dsh-client", "dsh-plugin-tether-client"),
+    ("tether-dsh-native-ui", "tether-dsh-native-ui"),
+    ("tether-dsh-surface", "tether-dsh-surface"),
+)
+_IGNORE_NAMES = {"node_modules", "__pycache__", ".git", ".pytest_cache", ".source-digest"}
+# Host UI bundles must come from DSH's own runtime rather than pinned copies in the
+# profile node_modules; an old pinned copy shadows 0.2.2+ built-in UI and breaks Composer.
+SHADOWED_HOST_UI_PACKAGES = (
     "dsh-client-ui-chat",
     "dsh-client-ui-conversation",
     "dsh-client-ui-sidebar-files",
@@ -162,9 +171,36 @@ def _extract_plugin_archive(archive: bytes, target: Path) -> Path:
         raise
 
 
+def _tree_digest(root: Path, *, dirs: tuple[str, ...] | None = None) -> str:
+    digest = hashlib.sha256()
+    roots = [(name, root / name) for name in dirs] if dirs is not None else [("", root)]
+    for prefix, base in roots:
+        if not base.is_dir():
+            digest.update(f"missing:{prefix}\0".encode("utf-8"))
+            continue
+        files: list[Path] = []
+        for current, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(d for d in dirnames if d not in _IGNORE_NAMES and not d.startswith(".tether-sync-tmp-"))
+            for filename in sorted(filenames):
+                if filename in _IGNORE_NAMES:
+                    continue
+                files.append(Path(current) / filename)
+        for file_path in files:
+            rel = file_path.relative_to(base).as_posix()
+            key = f"{prefix}/{rel}" if prefix else rel
+            data = file_path.read_bytes()
+            digest.update(f"{key}:{len(data)}\0".encode("utf-8"))
+            digest.update(data)
+    return digest.hexdigest()
+
+
 def _stage_local_packages(source: Path, version: str, stage_root: Path) -> Path:
     target = stage_root / version
-    if (target / "packages" / "dsh-plugin-tether" / "package.json").is_file():
+    digest = _tree_digest(source, dirs=PLUGIN_SOURCE_DIRS)
+    marker = target / ".source-digest"
+    if ((target / "packages" / "dsh-plugin-tether" / "package.json").is_file()
+            and marker.is_file()
+            and marker.read_text(encoding="utf-8", errors="replace").strip() == digest):
         return target
     temp = target.with_name(target.name + ".tmp-" + uuid.uuid4().hex[:8])
     shutil.rmtree(temp, ignore_errors=True)
@@ -176,6 +212,7 @@ def _stage_local_packages(source: Path, version: str, stage_root: Path) -> Path:
             if not (origin / "package.json").is_file():
                 raise DshPluginError(f"本地插件包不完整: {name}", "plugin_source_invalid")
             shutil.copytree(origin, temp / "packages" / name, ignore=ignore)
+        (temp / ".source-digest").write_text(digest, encoding="utf-8")
         shutil.rmtree(target, ignore_errors=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(temp, target)
@@ -313,7 +350,74 @@ def _ensure_hoisted_layout(profile: Path) -> None:
         pass
 
 
-def _verify_profile(profile: Path) -> dict[str, Any]:
+def _sync_installed_packages(profile: Path, packages_dir: Path) -> None:
+    node_modules = profile / "node_modules"
+    node_modules.mkdir(parents=True, exist_ok=True)
+    ignore = shutil.ignore_patterns("node_modules", "__pycache__", ".git", ".pytest_cache")
+    for pkg_name, dir_name in PACKAGE_DIR_MAP:
+        src = packages_dir / dir_name
+        dst = node_modules / pkg_name
+        if not (src / "package.json").is_file():
+            raise DshPluginError(f"本地插件包不完整: {dir_name}", "plugin_source_invalid")
+        if dst.is_dir() and not dst.is_symlink() and _tree_digest(src) == _tree_digest(dst):
+            continue
+        temp = dst.with_name(f".{pkg_name}.tether-tmp-{uuid.uuid4().hex[:8]}")
+        shutil.rmtree(temp, ignore_errors=True)
+        try:
+            shutil.copytree(src, temp, ignore=ignore)
+            nested_nm = dst / "node_modules"
+            if dst.is_dir() and not dst.is_symlink() and nested_nm.is_dir():
+                shutil.move(str(nested_nm), str(temp / "node_modules"))
+            if dst.is_symlink():
+                dst.unlink()
+            else:
+                shutil.rmtree(dst, ignore_errors=True)
+            os.replace(temp, dst)
+        except Exception:
+            shutil.rmtree(temp, ignore_errors=True)
+            raise
+    _prune_shadowed_host_ui(profile)
+
+
+def _prune_shadowed_host_ui(profile: Path) -> list[str]:
+    scope = profile / "node_modules" / "@deepseek-ai"
+    if not scope.is_dir():
+        return []
+    removed: list[str] = []
+    for name in SHADOWED_HOST_UI_PACKAGES:
+        target = scope / name
+        if not (target.exists() or target.is_symlink()):
+            continue
+        if target.is_symlink():
+            target.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(target, ignore_errors=True)
+        removed.append(name)
+    return removed
+
+
+def profile_needs_sync(profile: Path, expected_packages: Path | None = None) -> bool:
+    packages = profile / "node_modules"
+    scope = packages / "@deepseek-ai"
+    if any((scope / name).exists() or (scope / name).is_symlink() for name in SHADOWED_HOST_UI_PACKAGES):
+        return True
+    source_dir = expected_packages
+    if source_dir is None:
+        if (LOCAL_PACKAGES / "dsh-plugin-tether" / "package.json").is_file():
+            source_dir = LOCAL_PACKAGES
+        else:
+            return False
+    for pkg_name, dir_name in PACKAGE_DIR_MAP:
+        src = source_dir / dir_name
+        dst = packages / pkg_name
+        if not (src / "package.json").is_file() or not (dst / "package.json").is_file():
+            return True
+        if _tree_digest(src) != _tree_digest(dst):
+            return True
+    return False
+
+
+def _verify_profile(profile: Path, *, expected_packages: Path | None = None) -> dict[str, Any]:
     profile_package = _read_json(profile / "package.json")
     dependencies = profile_package.get("dependencies") if isinstance(profile_package.get("dependencies"), dict) else {}
     bundles = (((profile_package.get("dsh") or {}).get("profile") or {}).get("bundles")
@@ -321,25 +425,38 @@ def _verify_profile(profile: Path) -> dict[str, Any]:
     packages = profile / "node_modules"
     versions: dict[str, str] = {}
     missing: list[str] = []
+    stale: list[str] = []
     for name in PLUGIN_PACKAGES:
         version = _package_version(packages / name)
         if not version:
             missing.append(name)
         else:
             versions[name] = version
-    missing_ui = [name for name in REQUIRED_UI_PACKAGES
-                  if not (packages / "@deepseek-ai" / name / "lib" / "client.js").is_file()]
+    if expected_packages is not None:
+        for pkg_name, dir_name in PACKAGE_DIR_MAP:
+            src = expected_packages / dir_name
+            dst = packages / pkg_name
+            if not (dst / "package.json").is_file():
+                continue
+            expected_version = _package_version(src)
+            if (expected_version and versions.get(pkg_name) != expected_version) or _tree_digest(src) != _tree_digest(dst):
+                stale.append(pkg_name)
+    scope = packages / "@deepseek-ai"
+    shadowed_ui = [name for name in SHADOWED_HOST_UI_PACKAGES
+                   if (scope / name).exists() or (scope / name).is_symlink()]
     if PLUGIN_PACKAGE not in dependencies or not isinstance(bundles, list) or PLUGIN_PACKAGE not in bundles:
         missing.append("profile-registration")
-    if missing or missing_ui:
+    if missing or shadowed_ui or stale:
         raise DshPluginError(
             "Tether 插件或 DSH UI 依赖未安装完整",
             "plugin_verify_failed",
             missing=missing,
-            missing_ui=missing_ui,
+            missing_ui=[],
+            shadowed_ui=shadowed_ui,
+            stale=stale,
             versions=versions,
         )
-    return {"versions": versions, "missing_ui": missing_ui, "dependencies": sorted(dependencies)}
+    return {"versions": versions, "missing_ui": [], "shadowed_ui": [], "dependencies": sorted(dependencies)}
 
 
 def _descriptor_state(dsh: DshDesktop) -> tuple[int, float]:
@@ -399,7 +516,8 @@ def install(dsh: DshDesktop, *, restart: bool = True) -> dict[str, Any]:
             _prepare_profile_dependency(profile, plugin_path)
             _run_cli(cli, dsh.dsh_home,
                      ["plugin", "--profile", PROFILE, "add", _file_spec(plugin_path)])
-            verified = _verify_profile(profile)
+            _sync_installed_packages(profile, packages)
+            verified = _verify_profile(profile, expected_packages=packages)
         except Exception:
             _restore_profile(profile, backup)
             _restart_after_failure(dsh, previous_running, previous_pid, started)

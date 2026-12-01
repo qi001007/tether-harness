@@ -1,5 +1,13 @@
 # 修改记录
 
+- 2026-12-01 · 托管 Herdr 订阅原生窗格创建和关闭事件，并在连接建立或恢复时对齐窗格列表。轮询返回待选窗格；确认按会话、项目和窗格 ID 启动，取消只清除待选项。
+
+- 2026-12-01 · 原生 DSH 回环接口支持旧会话登记预检、按预览 workspace ID 附加原 ID，以及在指定项目中转发 Host 改名。登记预检只读且使用已运行的 Host。
+- 2026-11-30 · 扩展只读总览的每个来源新增 `mcp_scan_error` / `skills_scan_error`：路径缺失仍沿用 `config_present` 与原计数且为 false；路径存在但读取/解析/目录枚举失败置 true，保留同来源其余成功文件的去重计数，不返回、不打印异常细节。`tests/test_extensions_inventory.py` 7 项通过。
+- 2026-11-30 · CodeG 打开原生 DSH 历史或草稿、创建和续聊时复用 Node 现有 DSH 启动路径。并发入口共享启动结果，等待原生 RPC 就绪。后台枚举和已有游标的历史轮询只访问运行中的 Host。
+- 2026-11-30 · Node 管理独立 Herdr 工作区，首窗格和新增窗格都复用 CodeG 选中的 Agent、账号环境与项目目录；新增窗格按 Herdr 实际焦点拆分，不再依赖缺失的 `HERDR_PANE_ID`。开发版实测两个 Codex CLI 窗格同时可用。
+- 2026-11-30 · CodeG 使用 Node 的受限回环接口访问选中的原生 DSH Host。支持按原生工作区列出和创建会话、保留部分失败回执、分页和按游标读历史、同 ID 续聊。旧会话格式需要迁移时返回错误。
+
 - 2026-11-27 · 保护 Linux 系统目录，断线重试加入抖动并延长至 60 秒，非特权 DEB 返回管理员升级状态。
 
 - 2026-11-25：Node 未显式配置 `TETHER_DEVICE` 时改用主机名派生 ID，不再把所有机器默认注册成 `DESKTOP-LOCAL`；显式配置仍优先，避免 2/10/100+ 设备身份碰撞。
@@ -211,3 +219,8 @@
 - 2026-11-24 工作台首屏 502：Caddy 每个请求都 `forward_auth` 到同一个 loopback Python 服务，默认 accept backlog 5 且每次 `Connection: close`；Codeg/DSH 首屏几十个并行资源在 Windows 被拒连，Caddy 回空 502（LAPTOP-01：串行 20/20 成功，8 并发 2 个、16 并发 8 个、32 并发 22 个 502；Caddy 日志 `dial tcp 127.0.0.1:51474 ... actively refused`，页面停在 spinner）。改 `_ManagerServer`（`request_queue_size=128`）并保持 HTTP/1.1 长连接（`/__tether/view` 先读掉 body、错误路径才 close、idle 75 秒），回归 `tests/test_service_access_manager.py` 4 项通过。
 
 - 2026-11-27 Linux arm64 按本机架构选择 croc 二进制和 Debian 更新包。
+
+- 2026-11-30：DSH 旧未登记会话按 Host 快照 cwd 校验已知工作区，并排除归档、子会话及模糊归属；Herdr 控制转发沿用 Node 会话范围。原生 DSH 继续单一写入者。源码针对性检查通过，后端构建与实机交付另记看板。
+
+- 2026-12-01：Herdr 现有私有 start 允许省略 Agent 创建空工作区，由现有 pane 订阅发现根窗格。能力回执增加 `herdr_empty_workspace`，保留旧调用语义。
+- 2026-12-01 · 原生 DSH 会话归档走同一 Host 的 workspace/archiveSession；会话索引附带完整归档集合及唯一项目成员，供 CodeG 刷新归档标记。

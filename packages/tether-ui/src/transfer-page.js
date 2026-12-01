@@ -2,6 +2,7 @@ import { newTransferId, transferCrocViaHub, transferFile, transferFileCroc, tran
 import { TargetFileExplorer } from './target-file-explorer.js'
 import { invalidateDirectory, loadDirectory } from './file-cache.js'
 import { createUiControls } from './ui-controls.js'
+import { createUiOverlays } from './ui-overlays.js'
 import { ICON_METRICS, MOTION_TOKENS, RADIUS_SCALE, SPACING_SCALE, TYPOGRAPHY_SCALE } from './design-tokens.js'
 
 const TRANSFER_UI = {
@@ -156,7 +157,7 @@ async function directErrorResponse(response, operation, signal) {
 
 function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, iconButton, devices,
   side, deviceId, deviceName = '', otherDeviceId, onDevice, path, onPath, selection, onSelection, onEntries,
-  onPointerRow, onDropItems, onContextItem, onBlankContextItem, active, onActivate, refreshKey = 0,
+  onPointerRow, onDropItems, onContextItem, onBlankContextItem, active, onActivate, refreshKey = 0, treeRefresh,
   onNewFolder, onNewFile, onRename, onDelete, onRefresh }) {
   const h = React.createElement
   const [roots, setRoots] = React.useState([])
@@ -170,28 +171,33 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [localRefresh, setLocalRefresh] = React.useState(0)
   const run = React.useRef(0)
+  const treeScopeRef = React.useRef(null)
+  const treeScope = treeScopeRef.current?.deviceId === deviceId ? treeScopeRef.current : null
   const pathRef = React.useRef(path)
   const lastRefreshRef = React.useRef({ refreshKey, localRefresh })
   pathRef.current = path
-  React.useEffect(() => {
-    let cancelled = false
+  React.useLayoutEffect(() => {
+    treeScopeRef.current = { deviceId }
     setTreeChildren({}); setExpanded({}); setRoots([]); setEntries(null)
-    if (!deviceId) { setRoots([]); setEntries(null); return undefined }
+    return () => { treeScopeRef.current = null }
+  }, [deviceId])
+  React.useEffect(() => {
+    if (!deviceId) return
+    const scope = treeScopeRef.current
     setLoading(true); setError('')
     Promise.all([
       api('/api/devices/' + encodeURIComponent(deviceId) + '/workspaces').catch(() => ({ workspaces: [] })),
       api('/api/devices/' + encodeURIComponent(deviceId) + '/drives').catch(() => ({ drives: [] }))
     ]).then(([workspaceData, driveData]) => {
-      if (cancelled) return
+      if (treeScopeRef.current !== scope) return
       const list = [
         ...((workspaceData && workspaceData.workspaces) || []).map((item) => ({ name: item.name || item.path, path: item.path, kind: 'workspace', dir: true })),
         ...((driveData && driveData.drives) || []).map((item) => ({ name: item.name || item.path, path: item.path, kind: 'drive', dir: true }))
       ].filter((item) => item.path)
       setRoots(list)
       if (!pathRef.current && list.length) onPath(list[0].path)
-    }).catch((cause) => { if (!cancelled) setError(cause.message || '读取根目录失败') })
-      .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
+    }).catch((cause) => { if (treeScopeRef.current === scope) setError(cause.message || '读取根目录失败') })
+      .finally(() => { if (treeScopeRef.current === scope) setLoading(false) })
   }, [deviceId])
   React.useEffect(() => {
     if (!deviceId || !path) { setEntries(null); onEntries([]); return undefined }
@@ -217,8 +223,22 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
       .finally(() => { if (!cancelled && token === run.current) setLoading(false) })
     return () => { cancelled = true }
   }, [deviceId, path, refreshKey, localRefresh])
+  // A remounted tree must not reuse a list request from an earlier visit to the same device.
+  const readTreeChildren = (scope, path) => postFs(scope.deviceId, 'list', { path })
+    .then((data) => ((data && data.entries) || []).filter((entry) => entry && entry.path && entry.name))
+  React.useEffect(() => {
+    if (!treeScope || !treeRefresh || treeRefresh.device !== deviceId || !treeChildren[treeRefresh.path]) return undefined
+    const key = treeRefresh.path
+    let cancelled = false
+    readTreeChildren(treeScope, key).then((list) => {
+      if (!cancelled && treeScopeRef.current === treeScope) setTreeChildren((current) => ({ ...current, [key]: list }))
+    }).catch(() => {
+      if (!cancelled && treeScopeRef.current === treeScope) setTreeChildren((current) => { const next = { ...current }; delete next[key]; return next })
+    })
+    return () => { cancelled = true }
+  }, [deviceId, treeRefresh])
   const toggleTree = async (item) => {
-    if (!item || !item.dir || !deviceId) return
+    if (!item || !item.dir || !treeScope || treeScopeRef.current !== treeScope) return
     const key = item.path
     if (expanded[key]) {
       setExpanded((current) => { const next = { ...current }; delete next[key]; return next })
@@ -227,12 +247,8 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
     setExpanded((current) => ({ ...current, [key]: true }))
     if (treeChildren[key]) return
     try {
-      const list = await loadDirectory({
-        deviceId, path: key,
-        load: () => postFs(deviceId, 'list', { path: key })
-          .then((data) => ((data && data.entries) || []).filter((entry) => entry && entry.path && entry.name))
-      })
-      setTreeChildren((current) => ({ ...current, [key]: list }))
+      const list = await readTreeChildren(treeScope, key)
+      if (treeScopeRef.current === treeScope) setTreeChildren((current) => ({ ...current, [key]: list }))
     } catch (_) { /* the right pane shows the directory error */ }
   }
   const fileIcon = (item) => h('span', {
@@ -308,11 +324,11 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
       React,
       colors: { bg: C.bg, soft: C.soft, ink: C.ink, sub: C.sub, mute: C.mute, line: C.line, hover: C.soft, red: C.red },
       compact: true,
-      roots,
+      roots: treeScope ? roots : [],
       deviceName,
       rootPath: '',
       path,
-      entries,
+      entries: treeScope ? entries : null,
       loading,
       error,
       selectedPaths: selection,
@@ -325,6 +341,10 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
       onRefresh: refresh,
       onRowPointerDown: onPointerRow,
       onContextMenu: (item, event) => { if (onContextItem) onContextItem(item, event) },
+      onTreeContextMenu: (item, event, parentPath) => {
+        if (!treeScope || treeScopeRef.current !== treeScope || !onContextItem) return
+        onContextItem(item, event, { device: treeScope.deviceId, parentPath, isCurrent: () => treeScopeRef.current === treeScope })
+      },
       onBlankContextMenu: (event) => { if (onBlankContextItem) onBlankContextItem(null, event) },
       fileIcon,
       formatTime: (value) => value ? new Date(value * 1000).toLocaleString('zh-CN', { hour12: false }) : '',
@@ -336,8 +356,8 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
       onSort: setSort,
       search,
       onSearch: setSearch,
-      treeChildren,
-      expanded,
+      treeChildren: treeScope ? treeChildren : null,
+      expanded: treeScope ? expanded : {},
       onToggleTree: (item) => { void toggleTree(item) },
       layoutKey: side
     }),
@@ -359,6 +379,14 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
   onNotice, onError, onLocalRelay, onJobSummary, hubOnly = false }) {
   const h = React.createElement
   const { StyledSelect } = React.useMemo(() => createUiControls(React), [React])
+  const { TetherMenu, ModalDialog } = React.useMemo(() => createUiOverlays(React, {
+    createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
+      ? globalThis.__tetherCreatePortal
+      : (typeof globalThis !== 'undefined' && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === 'function'
+        ? globalThis.ReactDOM.createPortal
+        : null)
+  }), [React])
+  const dialogSnapshotRef = React.useRef(null)
   const field = {
     height: 28, boxSizing: 'border-box', border: 0, borderRadius: TRANSFER_UI.radiusSm,
     background: C.soft, color: C.ink, fontSize: TRANSFER_UI.fontSm, padding: '0 8px', outline: 'none'
@@ -565,6 +593,7 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     } : null)
   }, [job, onJobSummary])
   const [menu, setMenu] = React.useState(null)
+  const [treeRefresh, setTreeRefresh] = React.useState(null)
   const [dialog, setDialog] = React.useState(null)
   const [dialogText, setDialogText] = React.useState('')
   const [drag, setDrag] = React.useState(null)
@@ -599,6 +628,11 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     return current.entries.filter((item) => current.selection.includes(item.path) && !item.dir)
   }
   const refresh = () => setRefreshKey((value) => value + 1)
+  const refreshDirectory = (device, path) => {
+    invalidateDirectory(device, path)
+    setTreeRefresh({ device, path })
+    refresh()
+  }
 
   const askConflict = (item, destination) => new Promise((resolve) => {
     setDialog({ kind: 'conflict', item, destination, resolve })
@@ -942,26 +976,26 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     const files = side(name).entries.filter((item) => !item.dir).map((item) => item.path)
     if (name === 'left') setLeftSelection(files); else setRightSelection(files)
   }
-  const copySelection = (name, cut) => {
-    const items = itemsFor(name)
+  const copySelection = (name, cut, items = itemsFor(name)) => {
     if (!items.length) return
-    clipboardRef.current = { side: name, items, cut: !!cut }
+    clipboardRef.current = { side: name, device: side(name).device, items, cut: !!cut }
     if (onNotice) onNotice((cut ? '已剪切 ' : '已复制 ') + items.length + ' 个文件')
   }
   const pasteInto = (name) => {
     const clip = clipboardRef.current
-    if (abortRef.current || pendingNativeJobRef.current || !clip || !clip.items.length || clip.side === name) return
+    if (abortRef.current || pendingNativeJobRef.current || !clip || clip.device !== side(clip.side).device || !clip.items.length || clip.side === name) return
     void startQueue(clip.side, clip.items, side(name).path, clip.cut)
     if (clip.cut) clipboardRef.current = null
   }
   const actionsRef = React.useRef({})
-  actionsRef.current = { selectAll, copySelection, pasteInto }
+  actionsRef.current = { selectAll, copySelection, pasteInto, treeMenuOpen: !!menu?.tree }
 
   React.useEffect(() => {
     const onKey = (event) => {
       if (!(event.ctrlKey || event.metaKey) || isTextInput(event.target)) return
       const key = String(event.key || '').toLowerCase()
       const actions = actionsRef.current
+      if (actions.treeMenuOpen) return
       if (key === 'a') { event.preventDefault(); actions.selectAll(latest.current.activeSide) }
       else if (key === 'c') { event.preventDefault(); actions.copySelection(latest.current.activeSide, false) }
       else if (key === 'x') { event.preventDefault(); actions.copySelection(latest.current.activeSide, true) }
@@ -971,16 +1005,9 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  React.useEffect(() => {
-    if (!menu) return undefined
-    const close = () => setMenu(null)
-    window.addEventListener('mousedown', close)
-    window.addEventListener('keydown', close)
-    return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', close) }
-  }, [menu])
-
   const openDialog = (kind, name, extra = {}) => {
-    setDialog({ kind, ...extra })
+    const target = kind === 'rename' ? side(extra.side) : null
+    setDialog({ kind, ...(target ? { device: target.device, parentPath: target.path } : {}), ...extra })
     setDialogText(name || '')
     setTimeout(() => {
       const input = document.getElementById('tether-explorer-name')
@@ -996,31 +1023,34 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     if (!dialog) return
     const name = dialogText.trim()
     if (!name) return
+    if (dialog.kind === 'rename' && /[\\/]|^[A-Za-z]:|^\.\.?$/.test(name)) {
+      if (onError) onError(new Error('请输入单个文件或文件夹名称'))
+      return
+    }
     const current = side(dialog.side)
+    const device = dialog.device || current.device
+    const path = dialog.parentPath || current.path
     try {
-      if (dialog.kind === 'newFolder') await postFs(current.device, 'mkdir', { path: joinPath(current.path, name) })
-      else if (dialog.kind === 'newFile') await postFs(current.device, 'write', { path: joinPath(current.path, name), text: '', overwrite: false })
-      else if (dialog.kind === 'rename') await postFs(current.device, 'rename', { path: dialog.item.path, dest: joinPath(current.path, name) })
-      invalidateDirectory(current.device, current.path)
+      if (dialog.kind === 'newFolder') await postFs(device, 'mkdir', { path: joinPath(path, name) })
+      else if (dialog.kind === 'newFile') await postFs(device, 'write', { path: joinPath(path, name), text: '', overwrite: false })
+      else if (dialog.kind === 'rename') await postFs(device, 'rename', { path: dialog.item.path, dest: joinPath(path, name) })
       setDialog(null); setDialogText('')
-      refresh()
+      refreshDirectory(device, path)
     } catch (cause) { if (onError) onError(cause) }
   }
-  const deleteSelected = async (name) => {
+  const deleteSelected = (name, explicitItems, context = {}) => {
     const current = side(name)
-    const items = current.entries.filter((item) => current.selection.includes(item.path))
+    const items = explicitItems || current.entries.filter((item) => current.selection.includes(item.path))
     if (!items.length) return
-    setDialog({ kind: 'delete', side: name, items })
+    setDialog({ kind: 'delete', side: name, items, device: current.device, parentPath: current.path, ...context })
   }
   const confirmDelete = async () => {
     if (!dialog || dialog.kind !== 'delete') return
-    const current = side(dialog.side)
     try {
-      for (const item of dialog.items) await postFs(current.device, 'delete', { path: item.path })
-      invalidateDirectory(current.device, current.path)
+      for (const item of dialog.items) await postFs(dialog.device, 'delete', { path: item.path })
       setDialog(null)
-      if (dialog.side === 'left') setLeftSelection([]); else setRightSelection([])
-      refresh()
+      if (!dialog.tree && side(dialog.side).device === dialog.device) side(dialog.side).setSelection([])
+      refreshDirectory(dialog.device, dialog.parentPath)
     } catch (cause) { if (onError) onError(cause) }
   }
 
@@ -1061,20 +1091,23 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
     window.addEventListener('pointerup', up)
   }
 
-  const openContext = (name) => (item, event) => {
+  const openContext = (name) => (item, event, treeContext) => {
     if (!event) return
     event.preventDefault(); event.stopPropagation()
     const current = side(name)
-    if (item) {
+    const tree = !!treeContext
+    if (tree && current.device !== treeContext.device) return
+    if (!tree && item) {
       if (!current.selection.includes(item.path)) {
         const next = event.ctrlKey || event.metaKey ? [...current.selection, item.path] : [item.path]
         if (name === 'left') setLeftSelection(next); else setRightSelection(next)
       }
-    } else if (current.selection.length) {
+    } else if (!tree && current.selection.length) {
       if (name === 'left') setLeftSelection([]); else setRightSelection([])
     }
     setActiveSide(name)
-    setMenu({ x: event.clientX, y: event.clientY, side: name, item: item || null })
+    setMenu({ x: event.clientX, y: event.clientY, side: name, item: item || null,
+      tree, device: current.device, parentPath: current.path, ...treeContext })
   }
 
   const [jobClosing, setJobClosing] = React.useState(false)
@@ -1120,6 +1153,7 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
       onPointerRow: (event, item) => startRowDrag(name, event, item),
       onContextItem: openContext(name),
       onBlankContextItem: openContext(name),
+      treeRefresh,
       onNewFolder: () => openDialog('newFolder', '', { side: name }),
       onNewFile: () => openDialog('newFile', '', { side: name }),
       onRename: () => { const item = current.entries.find((entry) => entry.path === current.selection[0]); if (item) openDialog('rename', item.name, { side: name, item }) },
@@ -1232,65 +1266,97 @@ export function createTransferPage({ React, Glyph, api, post, C, devices = [], l
             style: { width: 28, height: 28, flex: '0 0 auto', display: 'grid', placeItems: 'center', border: 0, borderRadius: TRANSFER_UI.radiusSm,
               background: C.blue, color: '#fff', cursor: 'pointer' }
           }, h(Glyph, { name: 'transfer', size: TRANSFER_UI.iconControl })))) : null,
-    menu ? h('div', {
-      role: 'menu', className: 'tether-pop-in', onMouseDown: (event) => event.stopPropagation(),
-      style: { position: 'fixed', left: menu.x, top: menu.y, zIndex: 2147483000, minWidth: 160, padding: 4,
-        background: C.bg, borderRadius: 10, boxShadow: '0 8px 24px rgba(16,24,40,.18)', border: '1px solid ' + C.line }
-    },
-      (menu.item ? [
-        ['复制', () => copySelection(menu.side, false)],
-        ['剪切', () => copySelection(menu.side, true)],
-        ['复制路径', () => { void copyText(menu.item.path).then((ok) => { if (onNotice) onNotice(ok ? '已复制路径' : '复制路径失败') }) }],
-        ['重命名', () => { const current = side(menu.side); const item = current.entries.find((entry) => entry.path === current.selection[0]); if (item) openDialog('rename', item.name, { side: menu.side, item }) }],
-        ['删除', () => { void deleteSelected(menu.side) }],
-        ['刷新', refresh]
+    h(TetherMenu, {
+      menu,
+      onClose: () => setMenu(null),
+      label: '文件转移操作'
+    }, (activeMenu) => {
+      const { side: name, item, tree, parentPath, device, isCurrent } = activeMenu
+      const context = { tree, parentPath, device }
+      const canCopy = !tree || !item.dir
+      const canModify = !tree || !!parentPath
+      const copyItems = (cut) => copySelection(name, cut, tree ? [item] : undefined)
+      const actions = item ? [
+        canCopy && ['复制', () => copyItems(false)],
+        canCopy && ['剪切', () => copyItems(true)],
+        ['复制路径', () => { void copyText(item.path).then((ok) => { if (onNotice) onNotice(ok ? '已复制路径' : '复制路径失败') }) }],
+        canModify && ['重命名', () => {
+          const current = side(name)
+          const entry = tree ? item : current.entries.find((entry) => entry.path === current.selection[0])
+          if (entry) openDialog('rename', entry.name, { side: name, item: entry, ...context })
+        }],
+        canModify && ['删除', () => deleteSelected(name, tree ? [item] : undefined, context)],
+        ['刷新', () => tree ? refreshDirectory(device, item.dir ? item.path : parentPath) : refresh()]
       ] : [
-        ['新建文件夹', () => openDialog('newFolder', '', { side: menu.side })],
-        ['新建文件', () => openDialog('newFile', '', { side: menu.side })],
-        clipboardRef.current ? ['粘贴到此处', () => pasteInto(menu.side)] : null,
-        ['复制当前路径', () => { void copyText(side(menu.side).path).then((ok) => { if (onNotice) onNotice(ok ? '已复制当前路径' : '复制路径失败') }) }],
+        ['新建文件夹', () => openDialog('newFolder', '', { side: name })],
+        ['新建文件', () => openDialog('newFile', '', { side: name })],
+        clipboardRef.current ? ['粘贴到此处', () => pasteInto(name)] : null,
+        ['复制当前路径', () => { void copyText(side(name).path).then((ok) => { if (onNotice) onNotice(ok ? '已复制当前路径' : '复制路径失败') }) }],
         ['刷新', refresh]
-      ]).filter(Boolean).map(([label, action]) => h('button', {
-        key: label, type: 'button',
-        title: label === '复制' ? 'Ctrl+C' : (label === '剪切' ? 'Ctrl+X' : (label === '粘贴到此处' ? 'Ctrl+V' : undefined)),
-        onClick: () => { setMenu(null); action() },
+      ]
+      return h('div', { style: { width: 160, userSelect: 'none' } }, actions.filter(Boolean).map(([label, action]) => h('button', {
+        key: label, type: 'button', role: 'menuitem',
+        title: tree ? undefined : (label === '复制' ? 'Ctrl+C' : (label === '剪切' ? 'Ctrl+X' : (label === '粘贴到此处' ? 'Ctrl+V' : undefined))),
+        onClick: () => {
+          setMenu(null)
+          const current = side(name)
+          if (current.device === device && (tree ? isCurrent() : current.path === parentPath)) action()
+        },
         className: 'tether-hover',
         style: { display: 'block', width: '100%', padding: '6px 10px', border: 0, borderRadius: 6, background: 'transparent',
           color: C.ink, fontSize: 12, textAlign: 'left', cursor: 'pointer' }
-      }, label))) : null,
+      }, label)))
+    }),
     drag ? h('div', {
       style: { position: 'fixed', left: drag.x + 12, top: drag.y + 12, zIndex: 2147483000, padding: '6px 10px',
         borderRadius: 6, background: C.primary, color: C.onPrimary, fontSize: 12, pointerEvents: 'none',
         boxShadow: '0 8px 24px rgba(16,24,40,.24)' }
     }, drag.items.length + ' 个文件') : null,
-    dialog ? h('div', {
-      style: { position: 'fixed', inset: 0, zIndex: 2147483000, display: 'grid', placeItems: 'center', background: 'rgba(16,24,40,.45)' },
-      onClick: (event) => { if (event.target === event.currentTarget) closeDialog() }
-    },
-      h('div', {
-        role: 'dialog', 'aria-modal': 'true', className: 'tether-pop-in',
-        onClick: (event) => event.stopPropagation(),
-        style: { width: 'min(380px, calc(100vw - 48px))', display: 'grid', gap: 12, padding: 16, borderRadius: 10, background: C.bg, color: C.ink,
-          boxShadow: '0 24px 64px rgba(16,24,40,.28)' }
-      },
-        h('div', { style: { fontSize: 14, fontWeight: 600 } },
-          dialog.kind === 'delete' ? '删除' : dialog.kind === 'conflict' ? '目标位置已有同名文件' : dialog.kind === 'rename' ? '重命名' : dialog.kind === 'newFolder' ? '新建文件夹' : '新建文件'),
-        dialog.kind === 'conflict'
-          ? h('div', { style: { color: C.sub, fontSize: 12.5, lineHeight: '19px' } },
-            dialog.destination + ' 已存在。要覆盖它，还是保留两者？')
-          : dialog.kind === 'delete'
-            ? h('div', { style: { color: C.sub, fontSize: 12.5, lineHeight: '19px' } }, '将 ' + dialog.items.length + ' 个项目移到 .tether-trash？')
+    (() => {
+      if (dialog) dialogSnapshotRef.current = dialog
+      const activeDialog = dialog || dialogSnapshotRef.current
+      const title = !activeDialog ? '' : (
+        activeDialog.kind === 'delete' ? '删除'
+          : activeDialog.kind === 'conflict' ? '目标位置已有同名文件'
+            : activeDialog.kind === 'rename' ? '重命名'
+              : activeDialog.kind === 'newFolder' ? '新建文件夹' : '新建文件'
+      )
+      return h(ModalDialog, {
+        open: !!dialog,
+        onClose: closeDialog,
+        onExited: () => { dialogSnapshotRef.current = null },
+        label: title || '确认操作',
+        width: 'min(380px, calc(100vw - 48px))',
+        panelStyle: { display: 'grid', gap: 12, padding: 16, borderRadius: 16 }
+      }, activeDialog ? h(React.Fragment, null,
+        h('div', { style: { fontSize: 15, fontWeight: 600, color: 'var(--tether-dialog-ink, ' + C.ink + ')', textAlign: 'left' } }, title),
+        activeDialog.kind === 'conflict'
+          ? h('div', { style: { color: 'var(--tether-dialog-sub, ' + C.sub + ')', fontSize: 12.5, lineHeight: '19px', overflowWrap: 'anywhere' } },
+            activeDialog.destination + ' 已存在。要覆盖它，还是保留两者？')
+          : activeDialog.kind === 'delete'
+            ? h('div', { style: { color: 'var(--tether-dialog-sub, ' + C.sub + ')', fontSize: 12.5, lineHeight: '19px', overflowWrap: 'anywhere' } },
+              '将 ' + ((devices.find((entry) => entry.device_id === activeDialog.device) || {}).name || activeDialog.device)
+                + ' 上的 ' + activeDialog.items.length + ' 个项目移到 .tether-trash？',
+              h('div', { style: { marginTop: 4, color: 'var(--tether-dialog-mute, ' + C.mute + ')', fontSize: 11.5 } },
+                activeDialog.items.length === 1 ? activeDialog.items[0].path : activeDialog.parentPath))
             : h('input', {
               id: 'tether-explorer-name', value: dialogText, autoFocus: true,
               onChange: (event) => setDialogText(event.target.value),
-              onKeyDown: (event) => { if (event.key === 'Enter') void submitName(); if (event.key === 'Escape') closeDialog() },
-              style: { ...field, height: 30, width: '100%' }
+              onKeyDown: (event) => { if (event.key === 'Enter') void submitName() },
+              style: { ...field, height: 32, width: '100%', borderRadius: 6, border: '1px solid var(--tether-dialog-border, ' + C.line + ')', background: C.input || C.bg, color: 'var(--tether-dialog-ink, ' + C.ink + ')' }
             }),
-        h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
-          h('button', { type: 'button', onClick: closeDialog, style: { ...field, height: 28, padding: '0 12px', cursor: 'pointer' } }, '取消'),
-          dialog.kind === 'conflict'
+        h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 } },
+          h('button', { type: 'button', onClick: closeDialog, className: 'tether-dialog-btn-cancel', style: { height: 30, padding: '0 12px', borderRadius: 6, cursor: 'pointer' } }, '取消'),
+          activeDialog.kind === 'conflict'
             ? h(React.Fragment, null,
-              h('button', { type: 'button', onClick: () => { const resolve = dialog.resolve; setDialog(null); resolve('keep') }, style: { ...field, height: 28, padding: '0 12px', cursor: 'pointer' } }, '保留两者'),
-              h('button', { type: 'button', onClick: () => { const resolve = dialog.resolve; setDialog(null); resolve('overwrite') }, style: { height: 28, padding: '0 12px', border: 0, borderRadius: 6, background: C.blue, color: '#fff', fontSize: 12, cursor: 'pointer' } }, '覆盖'))
-            : h('button', { type: 'button', onClick: dialog.kind === 'delete' ? confirmDelete : submitName, style: { height: 28, padding: '0 12px', border: 0, borderRadius: 6, background: C.blue, color: '#fff', fontSize: 12, cursor: 'pointer' } }, dialog.kind === 'delete' ? '删除' : '确定')))) : null)
+              h('button', { type: 'button', onClick: () => { const resolve = activeDialog.resolve; setDialog(null); resolve('keep') }, className: 'tether-dialog-btn-cancel', style: { height: 30, padding: '0 12px', borderRadius: 6, cursor: 'pointer' } }, '保留两者'),
+              h('button', { type: 'button', onClick: () => { const resolve = activeDialog.resolve; setDialog(null); resolve('overwrite') }, className: 'tether-dialog-btn-primary', style: { height: 30, padding: '0 14px', borderRadius: 6, cursor: 'pointer' } }, '覆盖'))
+            : h('button', {
+              type: 'button',
+              onClick: activeDialog.kind === 'delete' ? confirmDelete : submitName,
+              'data-variant': activeDialog.kind === 'delete' ? 'destructive' : 'primary',
+              className: activeDialog.kind === 'delete' ? 'tether-dialog-btn-danger' : 'tether-dialog-btn-primary',
+              style: { height: 30, padding: '0 14px', borderRadius: 6, cursor: 'pointer' }
+            }, activeDialog.kind === 'delete' ? '删除' : '确定'))) : null)
+    })())
 }

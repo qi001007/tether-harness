@@ -48,6 +48,7 @@ const WS_BACKOFF_MAX_MS = 32_000
 // unreachable (keep retrying). Bounded so a SYN black-hole (dead server still
 // completing the TCP handshake) can't hang the "Reconnect now" button.
 const HEALTH_PROBE_TIMEOUT_MS = 8_000
+const WORKBENCH_RECOVERY_TIMEOUT_MS = 8_000
 
 // Connection health of the web transport, surfaced to React via
 // `subscribeConnection`/`getConnectionSnapshot` so a single global dialog can
@@ -60,6 +61,8 @@ export type WebConnState =
   | "reconnecting"
   | "unauthorized"
   | "proxyUnauthorized"
+  | "recoveringWorkbench"
+  | "workbenchAuthUnavailable"
 
 interface WebEvent {
   channel: string
@@ -68,11 +71,17 @@ interface WebEvent {
 
 const getToken = getCodegToken
 
+function isManagedWorkbench(): boolean {
+  return typeof window !== "undefined" && /Electron\//.test(navigator.userAgent) &&
+    new URLSearchParams(window.location.search).get("tether_auth_recovery") === "1"
+}
+
 export class WebTransport implements Transport {
   private ws: WebSocket | null = null
   private handlers = new Map<string, Set<(payload: unknown) => void>>()
   private baseUrl: string
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private workbenchRecoveryTimer: ReturnType<typeof setTimeout> | null = null
   private wsFailCount = 0
   private readyPromise!: Promise<void>
   private readyResolve!: () => void
@@ -177,9 +186,12 @@ export class WebTransport implements Transport {
       () => controller.abort(),
       effectiveTimeoutMs
     )
-    let res: Response
+    // Keep the timeout armed until the body is fully read, not just until the
+    // response headers arrive. A server (or proxy) can return 200 + headers
+    // and then stall the body; clearing the timer on `fetch` resolution would
+    // leave that read hanging forever.
     try {
-      res = await fetch(`${this.baseUrl}/api/${command}`, {
+      const res = await fetch(`${this.baseUrl}/api/${command}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -188,6 +200,38 @@ export class WebTransport implements Transport {
         body: JSON.stringify(args ?? {}),
         signal: controller.signal,
       })
+      if (res.status === 401) {
+        if (isManagedWorkbench()) {
+          // A single command may reject its own authorization while the
+          // workbench session remains healthy. Never resend the command.
+          void this.probeHealth(true)
+          throw new Error("Unauthorized")
+        }
+        // Definitive auth failure. Surface the unified unauthorized dialog
+        // rather than an abrupt redirect — a hard `location.href` here would
+        // fight a reconnect dialog that may already be on screen. The user
+        // re-authenticates from the dialog's "Go to login" action, or reloads
+        // when the 401 came from a proxy in front of Codeg.
+        this.markUnauthorized(
+          unauthorizedSource(res.headers.get("www-authenticate"))
+        )
+        throw new Error("Unauthorized")
+      }
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({
+          code: "network_error",
+          message: `HTTP ${res.status}`,
+        }))
+        throw error
+      }
+      // Read the body as text and parse it here rather than calling
+      // `res.json()`. Identical on the happy path, but a truncated or malformed
+      // body otherwise throws a bare engine message — `Unterminated string in
+      // JSON at position 80865` — that names neither the endpoint nor anything
+      // else a user could report. Exactly that error was reported against the
+      // Agents settings page (#736) and could not be traced to a source.
+      const body = await res.text()
+      return parseJsonOrThrow<T>(body, `API ${command}`)
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         throw new Error("Request timed out")
@@ -196,32 +240,6 @@ export class WebTransport implements Transport {
     } finally {
       window.clearTimeout(timeout)
     }
-    if (res.status === 401) {
-      // Definitive auth failure. Surface the unified unauthorized dialog
-      // rather than an abrupt redirect — a hard `location.href` here would
-      // fight a reconnect dialog that may already be on screen. The user
-      // re-authenticates from the dialog's "Go to login" action, or reloads
-      // when the 401 came from a proxy in front of Codeg.
-      this.markUnauthorized(
-        unauthorizedSource(res.headers.get("www-authenticate"))
-      )
-      throw new Error("Unauthorized")
-    }
-    if (!res.ok) {
-      const error = await res.json().catch(() => ({
-        code: "network_error",
-        message: `HTTP ${res.status}`,
-      }))
-      throw error
-    }
-    // Read the body as text and parse it here rather than calling
-    // `res.json()`. Identical on the happy path, but a truncated or malformed
-    // body otherwise throws a bare engine message — `Unterminated string in
-    // JSON at position 80865` — that names neither the endpoint nor anything
-    // else a user could report. Exactly that error was reported against the
-    // Agents settings page (#736) and could not be traced to a source.
-    const body = await res.text()
-    return parseJsonOrThrow<T>(body, `API ${command}`)
   }
 
   async subscribe<T>(
@@ -296,7 +314,8 @@ export class WebTransport implements Transport {
    * fire an immediate health probe. Safe to call from any state.
    */
   reconnectNow(): void {
-    if (this.destroyed) return
+    if (this.destroyed || this.connState === "recoveringWorkbench" ||
+        this.connState === "workbenchAuthUnavailable") return
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -316,6 +335,7 @@ export class WebTransport implements Transport {
    */
   markUnauthorized(source: UnauthorizedSource = "codeg"): void {
     if (this.destroyed) return
+    if (this.connState === "recoveringWorkbench" || this.connState === "workbenchAuthUnavailable") return
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -324,6 +344,17 @@ export class WebTransport implements Transport {
     // the socket or re-arm the backoff behind the session-expired dialog.
     this.invalidateProbe()
     this.teardownWs()
+    if (isManagedWorkbench()) {
+      this.setConnState("recoveringWorkbench")
+      this.workbenchRecoveryTimer = setTimeout(() => {
+        this.workbenchRecoveryTimer = null
+        this.setConnState("workbenchAuthUnavailable")
+      }, WORKBENCH_RECOVERY_TIMEOUT_MS)
+      // The host binds this fixed signal to the active guest and owns the
+      // bootstrap navigation. Successful navigation starts a fresh transport.
+      window.location.hash = "tether_action=refresh_codeg_auth"
+      return
+    }
     this.setConnState(source === "proxy" ? "proxyUnauthorized" : "unauthorized")
   }
 
@@ -429,6 +460,7 @@ export class WebTransport implements Transport {
   // surface that — probeHealth treats it as unauthorized rather than a silent
   // dead-end). Returns true once a socket has been created.
   private connectWs(): boolean {
+    if (this.connState === "recoveringWorkbench" || this.connState === "workbenchAuthUnavailable") return false
     if (!hasCodegCredentials()) return false
     // Empty when a proxy signed this browser in: the socket then carries only
     // the event protocol, and the proxy's assertion rides on the upgrade.
@@ -567,8 +599,9 @@ export class WebTransport implements Transport {
   // three outcomes (see HEALTH_PROBE_TIMEOUT_MS). De-duped via
   // `healthProbeInFlight`; self-bounded by an AbortController so a dead-but-
   // listening server can't hang it.
-  private async probeHealth(): Promise<void> {
-    if (this.destroyed || this.healthProbeInFlight) return
+  private async probeHealth(validateOnly = false): Promise<void> {
+    if (this.destroyed || this.healthProbeInFlight ||
+        this.connState === "recoveringWorkbench" || this.connState === "workbenchAuthUnavailable") return
     const token = getToken()
     if (!hasCodegCredentials()) {
       // No credentials to validate — treat as unauthorized rather than spin.
@@ -605,6 +638,7 @@ export class WebTransport implements Transport {
         return
       }
       if (res.ok) {
+        if (validateOnly && this.connState === "connected") return
         // Server up + token valid → rebuild the WS. onopen and the `__ready__`
         // frame will flip the dialog back to "connected". If the credentials vanished
         // between probe start and now (e.g. logout in another tab), connectWs
@@ -614,12 +648,12 @@ export class WebTransport implements Transport {
       }
       // Reachable but unhealthy (5xx, proxy error). Server's coming up or
       // degraded; keep retrying without logging the user out.
-      this.scheduleReconnect()
+      if (!validateOnly || this.connState === "reconnecting") this.scheduleReconnect()
     } catch {
       if (this.destroyed || epoch !== this.probeEpoch) return
       // Network error / probe timeout → unreachable. Stay "reconnecting" and
       // keep backing off. Never give up, never discard the token.
-      this.scheduleReconnect()
+      if (!validateOnly || this.connState === "reconnecting") this.scheduleReconnect()
     } finally {
       clearTimeout(timeout)
       if (this.probeController === controller) this.probeController = null
@@ -650,6 +684,7 @@ export class WebTransport implements Transport {
 
   destroy() {
     this.destroyed = true
+    if (this.workbenchRecoveryTimer) clearTimeout(this.workbenchRecoveryTimer)
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null

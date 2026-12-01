@@ -1,6 +1,6 @@
 {
   "name": "tether-dsh-native-ui",
-  "version": "0.4.2",
+  "version": "1.0.0",
   "description": "Reproducible presentation bridge to the installed DSH UI components",
   "type": "module",
   "main": "lib/index.js",
@@ -23,11 +23,5 @@
       "inject": []
     }
   },
-  "dependencies": {
-    "@deepseek-ai/dsh-client-ui-chat": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-client-ui-conversation": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-client-ui-workspace": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-client-ui-sidebar-files": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-client-ui-tool": "0.2.1-rc.2"
-  }
+  "dependencies": {}
 }

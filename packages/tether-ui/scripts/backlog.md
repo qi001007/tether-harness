@@ -1,4 +1,6 @@
 # 构建脚本变更记录
+
+- 2026-12-01：DSH 拼接仅带入 Motion 标签栏依赖，React 与 JSX 运行时由 DSH 模块加载器提供。
 - 2026-10-29：`tether_native=1`/iframe 模式只把含“全局面板”的 DSH 侧栏祖先右边框变透明，保留侧栏底色色差与独立 DSH 页面原样。
 - 2026-10-29：新增 Monaco 构建助手，内嵌 editor worker 与 CSS，Web/DSH bundle 共用 `TetherMonacoRuntime`；DSH native surface 注册“目标设备文件” commandUi action。
 - 2026-10-28：插件 Host 向 UI 暴露 `remote.pluginManager`，只用于用户确认后的单次本机 surface 重载。
@@ -19,4 +21,6 @@
 - 2026-10-30：附件 slot 注册不再从未注入的 ctx.fileDrag 读取服务；remote.workspaceFiles 与会话绑定足以提供目标附件，原生附件组件继续保留自身拖拽处理。
 
 - 2026-11-08：0.4.11候选UI构建移除已隔离的旧apps-page入口，使用其余已审界面源。
+
+- 2026-11-30 拼接 UI 源码时先引入 CodeG 与资源管理器共用的 Tab 动效参数。
 

@@ -1,4 +1,7 @@
 import { useMemo } from "react"
+import { toast } from "sonner"
+import { herdrCall, herdrError, isHerdrConnectionError, type HerdrPoll } from "@/lib/terminal/herdr"
+import { extractAppCommandError, isNotFoundError } from "@/lib/app-error"
 import {
   folderScope,
   useFolderTabsStore,
@@ -13,6 +16,7 @@ import {
   listOpenedTabs,
   saveOpenedTabs,
   terminalKill,
+  terminalSnapshot,
 } from "@/lib/api"
 import { randomUUID } from "@/lib/utils"
 import { resolveDefaultAgent } from "@/lib/resolve-default-agent"
@@ -92,6 +96,7 @@ export interface TabItemInternal {
   /** Terminal tab PTY session identity and launch metadata (when `kind === "terminal"`). */
   terminalId?: string
   terminalShell?: string
+  terminalHerdr?: boolean
   terminalInitialCommand?: string
   status?: ConversationStatus
   /**
@@ -190,16 +195,12 @@ export interface TabStoreState {
    */
   groupViews: Record<string, GroupView>
   /**
-   * Transient cross-group tab drag (never persisted): the dragged tab, the
-   * live pointer position, and the FOREIGN group currently under the pointer
-   * (null while over the tab's own strip / no valid target). Drives the
-   * drop-target highlight and the floating ghost chip; cleared on drag end.
+   * Dragged tab and foreign group under the pointer. Null outside a valid
+   * drop target and after drag end. Never persisted.
    */
   tabDrag: {
     tabId: string
     title: string
-    x: number
-    y: number
     overGroupId: string | null
   } | null
   childSummaries: Map<number, DbConversationSummary>
@@ -306,6 +307,12 @@ export interface TabStoreState {
     /** See `openNewConversationTab`'s `retargetTabId`. */
     retargetTabId?: string
   }) => OpenedDraftTarget
+  openHerdrTab: (
+    folderId: number,
+    workingDir: string,
+    agentType?: AgentType,
+    targetGroup?: string
+  ) => Promise<boolean>
   openTerminalTab: (
     folderId: number,
     workingDir: string,
@@ -314,6 +321,7 @@ export interface TabStoreState {
       title?: string
       initialCommand?: string
       shell?: string
+      herdrSession?: string
       targetGroup?: string
     }
   ) => { tabId: string; terminalId: string }
@@ -630,6 +638,7 @@ function sameDerivedTab(a: TabItemInternal, b: TabItemInternal): boolean {
     a.isChat === b.isChat &&
     a.terminalId === b.terminalId &&
     a.terminalShell === b.terminalShell &&
+    a.terminalHerdr === b.terminalHerdr &&
     a.terminalInitialCommand === b.terminalInitialCommand
   )
 }
@@ -834,6 +843,7 @@ interface PersistedTerminalTab {
   title: string
   previousTerminalId?: string
   terminalShell?: string
+  terminalHerdr?: boolean
   terminalInitialCommand?: string
 }
 
@@ -895,6 +905,7 @@ function sanitizeTerminalTabs(value: unknown): PersistedTerminalTab[] {
       e.previousTerminalId.length > 0
         ? { previousTerminalId: e.previousTerminalId }
         : {}),
+      ...(e.terminalHerdr === true ? { terminalHerdr: true } : {}),
       ...(typeof e.terminalShell === "string"
         ? { terminalShell: e.terminalShell }
         : {}),
@@ -1014,6 +1025,7 @@ function persistGroupState() {
         title: tab.title,
         ...(tab.terminalId ? { previousTerminalId: tab.terminalId } : {}),
         terminalShell: tab.terminalShell,
+        terminalHerdr: tab.terminalHerdr,
         terminalInitialCommand: tab.terminalInitialCommand,
       })
       return
@@ -1086,10 +1098,56 @@ function persistGroupState() {
 }
 
 /**
- * Splice the blob's drafts and terminals among the freshly-hydrated conversation
- * tabs, returning the merged list plus the group assignments to seed. Consumed
- * once (the pending list is cleared), so a later refetch/reconnect never
- * resurrects a local tab the user closed.
+ * Probe persisted local terminal / Herdr entries against the backend before
+ * restoring them so dead PTYs or stale Herdr sessions from a previous run
+ * never come back as broken zombie tabs after a cold start.
+ */
+async function isHerdrSessionAlive(sessionId?: string): Promise<boolean> {
+  if (!sessionId) return false
+  try {
+    const frame = await herdrCall<HerdrPoll>("poll", {
+      session_id: sessionId,
+      since: 0,
+    })
+    return frame?.closed !== true
+  } catch (error) {
+    if (isHerdrConnectionError(error)) return true
+    const code = extractAppCommandError(error)?.code
+    return code !== "session_not_found" && code !== "session_gone"
+      && !/^(?:Herdr|terminal) session (?:not found|is closed)$/i.test(herdrError(error))
+  }
+}
+
+async function isTerminalPtyAlive(terminalId?: string): Promise<boolean> {
+  if (!terminalId) return false
+  try {
+    const snapshot = await terminalSnapshot(terminalId)
+    return snapshot?.alive === true
+  } catch {
+    return false
+  }
+}
+
+async function resolveLiveRestoredTerminals(
+  terminals: readonly PersistedTerminalTab[]
+): Promise<PersistedTerminalTab[]> {
+  if (terminals.length === 0) return []
+  const checks = await Promise.all(
+    terminals.map(async (entry) => {
+      const alive = entry.terminalHerdr
+        ? await isHerdrSessionAlive(entry.previousTerminalId)
+        : await isTerminalPtyAlive(entry.previousTerminalId)
+      return alive ? entry : null
+    })
+  )
+  return checks.filter((entry): entry is PersistedTerminalTab => entry !== null)
+}
+
+/**
+ * Splice non-blank drafts and verified-live terminals among the freshly-hydrated
+ * conversation tabs, returning the merged list plus the group assignments to
+ * seed. Consumed once (the pending list is cleared), so a later
+ * refetch/reconnect never resurrects a local tab the user closed.
  *
  * The agent is re-resolved exactly like any new draft unless the blob carried an
  * explicit (non-provisional) choice; the title comes from the current locale's
@@ -1097,13 +1155,20 @@ function persistGroupState() {
  */
 function mergeRestoredLocalTabs(
   restored: TabItemInternal[],
-  conversationActive: string | null = null
+  conversationActive: string | null = null,
+  liveTerminals: readonly PersistedTerminalTab[] = []
 ): {
   tabs: TabItemInternal[]
   groupOf: Record<string, string>
   activeTabId: string | null
 } {
-  const pending = [...pendingRestoreDrafts, ...pendingRestoreTerminals]
+  const draftsToRestore = pendingRestoreDrafts.filter((draft) =>
+    hasDraftContent(draft.id)
+  )
+  const pending: Array<PersistedDraft | PersistedTerminalTab> = [
+    ...draftsToRestore,
+    ...liveTerminals,
+  ]
   const localActive = pendingRestoreActiveLocalTab
   pendingRestoreDrafts = []
   pendingRestoreTerminals = []
@@ -1115,23 +1180,24 @@ function mergeRestoredLocalTabs(
   pending.sort((a, b) => a.index - b.index)
   for (const { group, index, ...entry } of pending) {
     if (seen.has(entry.id)) continue
-    seen.add(entry.id)
-    groupOf[entry.id] = group
-    const position = Math.min(index, tabs.length)
     if ("title" in entry) {
       const { previousTerminalId, ...terminalMeta } = entry
-      if (previousTerminalId) {
-        void terminalKill(previousTerminalId).catch(() => {})
-      }
+      if (!previousTerminalId) continue
+      seen.add(entry.id)
+      groupOf[entry.id] = group
+      const position = Math.min(index, tabs.length)
       tabs.splice(position, 0, {
         ...terminalMeta,
         kind: "terminal",
         conversationId: null,
         isPinned: true,
-        terminalId: `tether-tab-${randomUUID()}`,
+        terminalId: previousTerminalId,
       })
       continue
     }
+    seen.add(entry.id)
+    groupOf[entry.id] = group
+    const position = Math.min(index, tabs.length)
     const draft = entry
     const resolved = draft.agentType
       ? { agentType: draft.agentType, provisional: false }
@@ -1464,12 +1530,16 @@ function focusTab(tabId: string) {
   applyGroupInvariants()
 }
 
+function hasDraftContent(tabId: string): boolean {
+  const key = buildNewConversationDraftStorageKey(tabId)
+  return loadMessageInputDraftV2(key) != null || hasLiveComposerContent(key)
+}
+
 /** A draft holding nothing to lose: no saved text, and its composer reports
  *  no unsaved typing or image attachment either. */
 function isBlankDraft(tab: TabItemInternal): boolean {
   if (tab.kind !== "conversation" || tab.conversationId != null) return false
-  const key = buildNewConversationDraftStorageKey(tab.id)
-  return loadMessageInputDraftV2(key) == null && !hasLiveComposerContent(key)
+  return !hasDraftContent(tab.id)
 }
 
 /**
@@ -1623,6 +1693,21 @@ function initialTabState() {
   }
 }
 
+async function stopTabTerminal(tab: TabItemInternal) {
+  if (!tab.terminalId) return
+  if (tab.terminalHerdr) {
+    try {
+      await herdrCall("stop", { session_id: tab.terminalId })
+    } catch (error) {
+      if (!isNotFoundError(error)) toast.error(herdrError(error))
+    }
+  } else {
+    await terminalKill(tab.terminalId)
+  }
+}
+
+const herdrStarts = new Set<number>()
+
 export const useTabStore = create<TabStoreState>()((set, get) => ({
   ...initialTabState(),
 
@@ -1742,7 +1827,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         pushClosedTab(snapshotConversationTab(closingTab, index))
       }
       if (closingTab.kind === "terminal" && closingTab.terminalId) {
-        void terminalKill(closingTab.terminalId).catch(() => {})
+        void stopTabTerminal(closingTab).catch(() => {})
       }
       const next = prevState.rawTabs.filter((t) => t.id !== tabId)
       // A closing draft's composer text is scoped to that tab's key. Drop it —
@@ -1865,7 +1950,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     )
     for (const [tab, slot] of closing) {
       if (tab.kind === "terminal") {
-        if (tab.terminalId) void terminalKill(tab.terminalId).catch(() => {})
+        void stopTabTerminal(tab).catch(() => {})
       } else {
         pushClosedTab(snapshotConversationTab(tab, slot))
       }
@@ -1879,7 +1964,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       const st = get()
       for (const [tab, slot] of batchCloseSlots(st.rawTabs, isTabInScope)) {
         if (tab.kind === "terminal") {
-          if (tab.terminalId) void terminalKill(tab.terminalId).catch(() => {})
+          void stopTabTerminal(tab).catch(() => {})
         } else {
           pushClosedTab(snapshotConversationTab(tab, slot))
         }
@@ -1898,7 +1983,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       }
       for (const [tab, slot] of batchCloseSlots(prevState.rawTabs)) {
         if (tab.kind === "terminal") {
-          if (tab.terminalId) void terminalKill(tab.terminalId).catch(() => {})
+          void stopTabTerminal(tab).catch(() => {})
         } else {
           pushClosedTab(snapshotConversationTab(tab, slot))
         }
@@ -1914,7 +1999,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
     for (const [tab, slot] of batchCloseSlots(prevState.rawTabs)) {
       if (tab.kind === "terminal") {
-        if (tab.terminalId) void terminalKill(tab.terminalId).catch(() => {})
+        void stopTabTerminal(tab).catch(() => {})
       } else {
         pushClosedTab(snapshotConversationTab(tab, slot))
       }
@@ -1929,7 +2014,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     if (remaining.length === prevState.rawTabs.length) return
     for (const tab of prevState.rawTabs) {
       if (tab.folderId === folderId && tab.kind === "terminal" && tab.terminalId) {
-        void terminalKill(tab.terminalId).catch(() => {})
+        void stopTabTerminal(tab).catch(() => {})
       }
     }
     // Deliberately not recorded for reopen: this runs when the folder itself
@@ -2137,16 +2222,11 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
 
   updateTabDrag: (drag) => {
     const prev = get().tabDrag
-    // Per-frame writes: skip the set when nothing observable changed.
-    if (
-      prev != null &&
-      prev.tabId === drag.tabId &&
-      prev.x === drag.x &&
-      prev.y === drag.y &&
-      prev.overGroupId === drag.overGroupId
-    ) {
+    if (drag.overGroupId == null) {
+      get().endTabDrag()
       return
     }
+    if (prev?.tabId === drag.tabId && prev.overGroupId === drag.overGroupId) return
     set({ tabDrag: drag })
   },
 
@@ -2566,12 +2646,57 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
   },
 
+  openHerdrTab: async (folderId, workingDir, agentType, targetGroup) => {
+    if (herdrStarts.has(folderId)) return false
+    herdrStarts.add(folderId)
+    try {
+      const existing = get().rawTabs.find(
+        (tab) => tab.terminalHerdr && tab.folderId === folderId
+      )
+      if (existing) {
+        if (await isHerdrSessionAlive(existing.terminalId)) {
+          get().switchTab(existing.id)
+          return true
+        }
+        // Remove stale/dead Herdr tab without calling stop on a dead session,
+        // then create a fresh Herdr session below.
+        const prev = get()
+        const remaining = prev.rawTabs.filter((tab) => tab.id !== existing.id)
+        if (remaining.length !== prev.rawTabs.length) {
+          set({
+            rawTabs: remaining,
+            activeTabId:
+              prev.activeTabId === existing.id
+                ? (remaining.find(isTabInScope)?.id ?? remaining[0]?.id ?? null)
+                : prev.activeTabId,
+          })
+          recomputeTabs()
+        }
+      }
+      const { session_id } = await herdrCall<{ session_id: string }>("start", {
+        cwd: workingDir, cols: 100, rows: 30,
+      })
+      if (typeof session_id !== "string" || !session_id) {
+        throw new Error("Herdr did not return a session ID.")
+      }
+      get().openTerminalTab(folderId, workingDir, {
+        agentType, title: "Herdr", herdrSession: session_id, targetGroup,
+      })
+      return true
+    } catch (error) {
+      toast.error(herdrError(error))
+      return false
+    } finally {
+      herdrStarts.delete(folderId)
+    }
+  },
+
   openTerminalTab: (folderId, workingDir, options) => {
     useFolderTabsStore.getState().activateScope(folderScope(folderId))
     const prevState = get()
     const targetGroup = resolveTargetGroup(prevState, options?.targetGroup)
     const tabId = makeTerminalTabId()
-    const terminalId = `tether-tab-${randomUUID()}`
+    const terminalId = options?.herdrSession ?? `tether-tab-${randomUUID()}`
     const newTab: TabItemInternal = {
       id: tabId,
       kind: "terminal",
@@ -2582,6 +2707,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       isPinned: true,
       workingDir,
       terminalId,
+      ...(options?.herdrSession ? { terminalHerdr: true } : {}),
       ...(options?.shell ? { terminalShell: options.shell } : {}),
       ...(options?.initialCommand
         ? { terminalInitialCommand: options.initialCommand }
@@ -2758,6 +2884,10 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       try {
         const snap = await listOpenedTabs()
         if (cancelled) return
+        const liveTerminals = await resolveLiveRestoredTerminals(
+          pendingRestoreTerminals
+        )
+        if (cancelled) return
         snapshotLoaded = true
         tabsSnapshotLoaded = true
         version = snap.version
@@ -2795,7 +2925,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         // invariant pass sees every member of the persisted groups.
         const { tabs, groupOf, activeTabId } = mergeRestoredLocalTabs(
           restored,
-          conversationActive
+          conversationActive,
+          liveTerminals
         )
         set({
           rawTabs: tabs,
@@ -2815,14 +2946,22 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       } catch (err) {
         console.error("[TabStore] listOpenedTabs failed:", err)
         if (!cancelled) {
-          // The snapshot is the conversation half only; drafts and terminals are
-          // device-local and still valid, so restore them rather than starting
-          // blank. Everything that could destroy on-disk state — the invariant
-          // prune, the blob write, the composer-key sweep — stays parked behind
-          // `tabsSnapshotLoaded` until a snapshot actually lands (the refetch
-          // that follows the subscription usually rescues it seconds later).
-          const { tabs, groupOf, activeTabId } =
-            mergeRestoredLocalTabs(get().rawTabs)
+          const liveTerminals = await resolveLiveRestoredTerminals(
+            pendingRestoreTerminals
+          )
+          if (cancelled) return
+          // The snapshot is the conversation half only; non-blank drafts and
+          // still-live terminals are device-local and still valid, so restore
+          // them rather than starting blank. Everything that could destroy
+          // on-disk state — the invariant prune, the blob write, the
+          // composer-key sweep — stays parked behind `tabsSnapshotLoaded` until
+          // a snapshot actually lands (the refetch that follows the
+          // subscription usually rescues it seconds later).
+          const { tabs, groupOf, activeTabId } = mergeRestoredLocalTabs(
+            get().rawTabs,
+            null,
+            liveTerminals
+          )
           if (tabs.length > 0) {
             set({
               rawTabs: tabs,
@@ -3429,6 +3568,7 @@ export function useTabActions() {
       openNewConversationTab: s.openNewConversationTab,
       openChatModeTab: s.openChatModeTab,
       openTerminalTab: s.openTerminalTab,
+      openHerdrTab: s.openHerdrTab,
       openSplitTerminals: s.openSplitTerminals,
       setChatDraftWorkingDir: s.setChatDraftWorkingDir,
       confirmDraftAgent: s.confirmDraftAgent,

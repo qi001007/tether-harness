@@ -10,9 +10,7 @@ from tether.node import dsh_plugin
 
 def _write_profile(root: Path, *, plugins=("tether-dsh-plugin", "tether-dsh-client",
                                            "tether-dsh-surface", "tether-dsh-native-ui"),
-                   ui=("dsh-client-ui-chat", "dsh-client-ui-conversation",
-                       "dsh-client-ui-sidebar-files", "dsh-client-ui-tool",
-                       "dsh-client-ui-workspace")):
+                   shadowed_ui=()):
     profile = root / "profiles" / "desktop"
     profile.mkdir(parents=True)
     package = {
@@ -28,7 +26,7 @@ def _write_profile(root: Path, *, plugins=("tether-dsh-plugin", "tether-dsh-clie
         folder.mkdir(parents=True)
         (folder / "package.json").write_text(json.dumps({"name": name, "version": "0.2.83"}),
                                              encoding="utf-8")
-    for name in ui:
+    for name in shadowed_ui:
         folder = profile / "node_modules" / "@deepseek-ai" / name / "lib"
         folder.mkdir(parents=True)
         (folder / "client.js").write_text("export {}", encoding="utf-8")
@@ -63,17 +61,27 @@ def test_hoisted_layout_is_added_without_overwriting_existing_settings(tmp_path)
         encoding="utf-8").count("nodeLinker: hoisted")
 
 
-def test_verify_profile_requires_plugin_packages_registration_and_ui_tree(tmp_path):
+def test_verify_profile_requires_plugin_packages_registration_and_no_shadowed_host_ui(tmp_path):
     profile = _write_profile(tmp_path)
     result = dsh_plugin._verify_profile(profile)
     assert result["versions"]["tether-dsh-plugin"] == "0.2.83"
     assert result["missing_ui"] == []
+    assert result["shadowed_ui"] == []
 
-    (profile / "node_modules" / "@deepseek-ai" / "dsh-client-ui-workspace" / "lib" / "client.js").unlink()
+    shadowed = profile / "node_modules" / "@deepseek-ai" / "dsh-client-ui-conversation" / "lib"
+    shadowed.mkdir(parents=True)
+    (shadowed / "client.js").write_text("export {}", encoding="utf-8")
+    assert dsh_plugin.profile_needs_sync(profile) is True
     with pytest.raises(dsh_plugin.DshPluginError) as error:
         dsh_plugin._verify_profile(profile)
     assert error.value.code == "plugin_verify_failed"
-    assert "dsh-client-ui-workspace" in error.value.details["missing_ui"]
+    assert "dsh-client-ui-conversation" in error.value.details["shadowed_ui"]
+
+
+def test_native_ui_package_does_not_pin_shadowing_dsh_client_ui_packages():
+    pkg_json = dsh_plugin.LOCAL_PACKAGES / "tether-dsh-native-ui" / "package.json"
+    deps = json.loads(pkg_json.read_text(encoding="utf-8")).get("dependencies") or {}
+    assert not any(key.startswith("@deepseek-ai/dsh-client-ui-") for key in deps)
 
 
 def test_verify_profile_rejects_a_profile_without_the_bundle_registration(tmp_path):
@@ -117,3 +125,65 @@ def test_plugin_archive_extracts_a_versioned_package_tree(tmp_path):
         archive.writestr("tether-plugin-0.2.83/README-INSTALL.md", "install")
     root = dsh_plugin._extract_plugin_archive(buffer.getvalue(), tmp_path / "source")
     assert (root / "packages" / "dsh-plugin-tether" / "package.json").is_file()
+
+
+def _write_source_packages(root: Path, *, version: str = "0.4.2", surface_body: str = "export const inject = []\n") -> Path:
+    for pkg_name, dir_name in dsh_plugin.PACKAGE_DIR_MAP:
+        pkg_dir = root / dir_name
+        (pkg_dir / "lib").mkdir(parents=True, exist_ok=True)
+        (pkg_dir / "package.json").write_text(json.dumps({"name": pkg_name, "version": version}), encoding="utf-8")
+        body = surface_body if pkg_name == "tether-dsh-surface" else f"export const pkg = {pkg_name!r}\n"
+        (pkg_dir / "lib" / "index.js").write_text(body, encoding="utf-8")
+    return root
+
+
+def test_stage_local_packages_refreshes_same_version_when_source_changes(tmp_path):
+    source = _write_source_packages(tmp_path / "src", version="0.4.2", surface_body="export const v = 1\n")
+    stage_root = tmp_path / "stage"
+
+    first = dsh_plugin._stage_local_packages(source, "0.4.2", stage_root)
+    assert "v = 1" in (first / "packages" / "tether-dsh-surface" / "lib" / "index.js").read_text(encoding="utf-8")
+
+    (source / "tether-dsh-surface" / "lib" / "index.js").write_text("export const v = 2\n", encoding="utf-8")
+    second = dsh_plugin._stage_local_packages(source, "0.4.2", stage_root)
+    assert second == first
+    assert "v = 2" in (second / "packages" / "tether-dsh-surface" / "lib" / "index.js").read_text(encoding="utf-8")
+
+
+def test_sync_and_verify_profile_detect_and_overwrite_stale_same_version_plugin(tmp_path):
+    source = _write_source_packages(tmp_path / "src", version="0.4.2", surface_body="export const inject = ['webServer', 'connection']\n")
+    profile = _write_profile(tmp_path)
+    for pkg_name, _dir_name in dsh_plugin.PACKAGE_DIR_MAP:
+        pkg_dir = profile / "node_modules" / pkg_name
+        (pkg_dir / "lib").mkdir(parents=True, exist_ok=True)
+        (pkg_dir / "package.json").write_text(json.dumps({"name": pkg_name, "version": "0.4.2"}), encoding="utf-8")
+        (pkg_dir / "lib" / "index.js").write_text("export const inject = ['accountController']\n", encoding="utf-8")
+    nested = profile / "node_modules" / "tether-dsh-surface" / "node_modules" / "keep"
+    nested.mkdir(parents=True)
+    (nested / "marker.txt").write_text("keep", encoding="utf-8")
+
+    assert dsh_plugin.profile_needs_sync(profile, source) is True
+    with pytest.raises(dsh_plugin.DshPluginError) as error:
+        dsh_plugin._verify_profile(profile, expected_packages=source)
+    assert "tether-dsh-surface" in error.value.details["stale"]
+
+    dsh_plugin._sync_installed_packages(profile, source)
+    assert dsh_plugin.profile_needs_sync(profile, source) is False
+    verified = dsh_plugin._verify_profile(profile, expected_packages=source)
+    assert verified["versions"]["tether-dsh-surface"] == "0.4.2"
+    assert (nested / "marker.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_sync_installed_packages_prunes_shadowed_host_ui_packages(tmp_path):
+    source = _write_source_packages(tmp_path / "src", version="0.4.2")
+    profile = _write_profile(
+        tmp_path,
+        shadowed_ui=("dsh-client-ui-conversation", "dsh-client-ui-chat"),
+    )
+    assert dsh_plugin.profile_needs_sync(profile, source) is True
+    dsh_plugin._sync_installed_packages(profile, source)
+    assert not (profile / "node_modules" / "@deepseek-ai" / "dsh-client-ui-conversation").exists()
+    assert not (profile / "node_modules" / "@deepseek-ai" / "dsh-client-ui-chat").exists()
+    assert dsh_plugin.profile_needs_sync(profile, source) is False
+    verified = dsh_plugin._verify_profile(profile, expected_packages=source)
+    assert verified["shadowed_ui"] == []

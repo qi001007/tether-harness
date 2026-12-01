@@ -7,6 +7,7 @@ import os
 import socket
 import tarfile
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,38 @@ class _Response:
 
     def read(self, _size: int = -1) -> bytes:
         return self.body
+
+
+def test_herdr_empty_workspace_enrolls_root_pane(tmp_path: Path) -> None:
+    from tether.node.fs_service import FsService
+    from tether.node.terminal import TerminalService, herdr_capabilities
+
+    if herdr_capabilities()["herdr_empty_workspace"] != 1:
+        pytest.skip("requires a real Herdr binary with pane events")
+    if os.name == "nt":
+        pytest.importorskip("winpty")
+
+    cwd = tmp_path / "project"
+    cwd.mkdir()
+    service = object.__new__(FsService)
+    service.data_dir = tmp_path
+    shell = "powershell.exe" if os.name == "nt" else "/bin/sh"
+    service.terminal = TerminalService(cwd, shells={"test": ("Shell", [shell], shell)})
+    receipt = service._op_terminal_start({"herdr_codeg": 1, "cwd": str(cwd)})
+    session_id, root_pane = receipt["session_id"], receipt["pane_id"]
+    try:
+        assert receipt["pty"] is True
+        deadline = time.monotonic() + 8
+        while True:
+            frame = service.terminal.poll({"session_id": session_id})
+            assert not frame["closed"]
+            if frame["pending_panes"]:
+                break
+            assert time.monotonic() < deadline, "Herdr did not report its root pane"
+            time.sleep(0.1)
+        assert [pane["pane_id"] for pane in frame["pending_panes"]] == [root_pane]
+    finally:
+        service.terminal.stop({"session_id": session_id})
 
 
 def test_authenticated_ready_sends_bearer_to_codeg_health(monkeypatch) -> None:
@@ -118,6 +151,58 @@ def test_authenticated_health_bypasses_bad_proxy_but_catalog_remains_authenticat
             thread.join(timeout=2)
 
 
+def test_refresh_codeg_proxy_drops_unreachable_loopback_when_system_proxy_disabled(monkeypatch) -> None:
+    import types
+
+    import urllib.request
+
+    from tether.node import agents_runtime
+
+    monkeypatch.setattr(agents_runtime, "os", types.SimpleNamespace(name="nt"))
+    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {})
+
+    def unreachable(*_args, **_kwargs):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(agents_runtime, "socket", types.SimpleNamespace(create_connection=unreachable))
+
+    env = {"TETHER_USE_SYSTEM_PROXY": "1", "HTTPS_PROXY": "http://127.0.0.1:7890"}
+
+    agents_runtime._refresh_codeg_https_proxy(env)
+
+    assert "HTTPS_PROXY" not in env
+
+
+def test_refresh_codeg_proxy_keeps_reachable_and_renews_replaced_loopback(monkeypatch) -> None:
+    import contextlib
+    import types
+
+    import urllib.request
+
+    from tether.node import agents_runtime
+
+    monkeypatch.setattr(agents_runtime, "os", types.SimpleNamespace(name="nt"))
+    monkeypatch.setattr(
+        agents_runtime, "socket",
+        types.SimpleNamespace(create_connection=lambda *_args, **_kwargs: contextlib.nullcontext()),
+    )
+    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {})
+
+    reachable = {"TETHER_USE_SYSTEM_PROXY": "1", "HTTPS_PROXY": "http://127.0.0.1:7890"}
+    agents_runtime._refresh_codeg_https_proxy(reachable)
+    assert reachable["HTTPS_PROXY"] == "http://127.0.0.1:7890"
+
+    def unreachable(*_args, **_kwargs):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(agents_runtime, "socket", types.SimpleNamespace(create_connection=unreachable))
+    monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: {"https": "http://127.0.0.1:8888"})
+
+    stale = {"TETHER_USE_SYSTEM_PROXY": "1", "HTTPS_PROXY": "http://127.0.0.1:7890"}
+    agents_runtime._refresh_codeg_https_proxy(stale)
+    assert stale["HTTPS_PROXY"] == "http://127.0.0.1:8888"
+
+
 def test_authenticated_ready_rejects_non_ok_body(monkeypatch) -> None:
     from tether.node import agents_runtime
 
@@ -169,6 +254,161 @@ def test_herdr_agent_rejects_disabled_or_malformed_runtime_record() -> None:
 
     with pytest.raises(ValueError, match="disabled or unavailable"):
         runtime.herdr_agent("codex")
+
+
+@pytest.fixture
+def herdr_runtime(tmp_path, monkeypatch):
+    runtime = AgentsRuntime(tmp_path, tmp_path)
+    runtime.port, runtime.token = 4201, "fixture-auth-token"
+    monkeypatch.setattr(runtime, "_adopt", lambda: None)
+    monkeypatch.setattr(runtime, "_is_running", lambda: True)
+    monkeypatch.setenv("TETHER_AGENT_HOME", str(tmp_path / "agent-home"))
+    return runtime
+
+
+@pytest.mark.parametrize(("agent_type", "alias"), [
+    ("codex", "codex"), ("claude_code", "claude"), ("gemini", "gemini"),
+    ("kimi_code", "kimi"), ("open_code", "opencode"), ("cursor", "cursor-agent"),
+    ("qoder", "qodercli"),
+])
+def test_herdr_native_launch_requires_and_resolves_an_interactive_cli(
+        herdr_runtime, tmp_path, monkeypatch, agent_type, alias):
+    record = {"agent_type": agent_type, "env": {"CODEG_TOKEN": "omit-me"},
+              "enabled": True, "available": True}
+    if agent_type == "open_code":
+        record["model_provider_id"] = 5  # OpenCode uses its own configuration.
+    calls = []
+
+    def api_post(command, args, port, token, timeout):
+        assert (args, port, token) == ({}, 4201, "fixture-auth-token")
+        calls.append(command)
+        if command == "acp_list_agents":
+            return [record]
+        assert command == "get_system_proxy_settings"
+        raise OSError("offline")
+
+    monkeypatch.setattr(herdr_runtime, "_api_post", api_post)
+    with pytest.raises(ValueError, match="CLI is not installed"):
+        herdr_runtime.prepare_herdr_launch(agent_type, tmp_path, {"PATH": str(tmp_path)})
+
+    home = tmp_path / "agent-home"
+    bin_dir = home / "node_modules" / ".bin"
+    bin_dir.mkdir(parents=True)
+    cli = bin_dir / (alias + (".CMD" if os.name == "nt" else ""))
+    cli.touch(mode=0o700)
+    launch = herdr_runtime.prepare_herdr_launch(agent_type, tmp_path, {"PATH": str(tmp_path)})
+    assert launch["command"] == str(cli)
+    assert launch["cwd"] == str(tmp_path)
+    assert "CODEG_TOKEN" not in launch["env"]
+    assert all(str(path) in launch["env"]["PATH"].split(os.pathsep) for path in
+               (tmp_path, home, home / "bin", bin_dir))
+    assert calls == ["acp_list_agents", "acp_list_agents", "get_system_proxy_settings"]
+
+
+@pytest.mark.parametrize("agent_type", ["deepseek", "qwen_code", "open_claw", "Codex", ""])
+def test_herdr_native_launch_rejects_other_agent_types(herdr_runtime, tmp_path, agent_type):
+    with pytest.raises(ValueError, match="does not support an interactive Herdr launch"):
+        herdr_runtime.prepare_herdr_launch(agent_type, tmp_path, {})
+
+
+def test_herdr_native_launch_requires_running_codeg(herdr_runtime, tmp_path, monkeypatch):
+    monkeypatch.setattr(herdr_runtime, "_is_running", lambda: False)
+    with pytest.raises(ValueError, match="Open CodeG on the target node before starting Herdr."):
+        herdr_runtime.prepare_herdr_launch("codex", tmp_path, {})
+
+
+@pytest.mark.parametrize("field", ["enabled", "available", "duplicate"])
+def test_herdr_native_launch_requires_a_unique_enabled_available_record(
+        herdr_runtime, tmp_path, monkeypatch, field):
+    record = {"agent_type": "codex", "enabled": True, "available": True, "env": {}}
+    if field != "duplicate":
+        record[field] = 1
+    monkeypatch.setattr(herdr_runtime, "_api_post",
+                        lambda *_: [record, record] if field == "duplicate" else [record])
+    with pytest.raises(ValueError, match="uniquely registered|disabled or unavailable"):
+        herdr_runtime.prepare_herdr_launch("codex", tmp_path, {})
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_herdr_native_launch_reads_provider_picker_and_proxy_settings(
+        herdr_runtime, tmp_path, monkeypatch, bound):
+    cli = tmp_path / ("claude.CMD" if os.name == "nt" else "claude")
+    cli.touch(mode=0o700)
+    calls = []
+    replies = {
+        "acp_list_agents": [{
+            "agent_type": "claude_code", "enabled": True, "available": True,
+            "model_provider_id": 17 if bound else None, "claude_model_picker": ["fallback", " fallback "],
+            "env": {"ANTHROPIC_BASE_URL": "https://saved.example", "ANTHROPIC_AUTH_TOKEN": "saved",
+                    "ANTHROPIC_MODEL": "previous", "ANTHROPIC_DEFAULT_OPUS_MODEL": "outdated",
+                    "HTTP_PROXY": "http://explicit.example", "CODEG_LAUNCH_CLAUDE_MODEL_PICKER": "ignored"},
+        }],
+        "list_model_providers": [
+            {"id": 6, "api_url": "https://other.example", "api_key": "other", "model": None},
+            {"id": 17, "api_url": "https://provider.example", "api_key": "provider-key",
+             "model": '{"main":"chosen","sonnet":"other-model","pickerModels":[" extra ", "extra"]}'},
+        ],
+        "get_system_proxy_settings": {"enabled": True, "proxy_url": "http://system.example",
+                                      "no_proxy": "127.0.0.1,internal.example"},
+    }
+
+    def api_post(command, *_):
+        calls.append(command)
+        return replies[command]
+
+    monkeypatch.setattr(herdr_runtime, "_api_post", api_post)
+    env = herdr_runtime.prepare_herdr_launch("claude_code", tmp_path, {"PATH": str(tmp_path)})["env"]
+    assert calls == (["acp_list_agents", "list_model_providers", "get_system_proxy_settings"] if bound
+                     else ["acp_list_agents", "get_system_proxy_settings"])
+    assert env["ANTHROPIC_BASE_URL"] == ("https://provider.example" if bound else "https://saved.example")
+    assert env["ANTHROPIC_AUTH_TOKEN"] == ("provider-key" if bound else "saved")
+    assert env["ANTHROPIC_MODEL"] == ("chosen" if bound else "previous")
+    if bound:
+        assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "other-model"
+        assert "ANTHROPIC_DEFAULT_OPUS_MODEL" not in env
+    assert json.loads(env["CODEG_LAUNCH_CLAUDE_MODEL_PICKER"]) == (["extra"] if bound else ["fallback"])
+    assert env["HTTP_PROXY"] == "http://explicit.example"
+    assert env["HTTPS_PROXY"] == env["ALL_PROXY"] == "http://system.example"
+    assert env["NO_PROXY"] == "localhost,127.0.0.1,::1,[::1],internal.example"
+
+
+@pytest.mark.parametrize("providers", [
+    {"providers": "private-response"},
+    [{"id": 17, "api_url": "private-response", "api_key_masked": "hidden", "model": None}],
+    [{"id": 9, "api_url": "private-response", "api_key": "hidden", "model": None}],
+])
+def test_herdr_native_launch_fails_closed_on_unresolved_provider(
+        herdr_runtime, tmp_path, monkeypatch, providers):
+    cli = tmp_path / ("codex.CMD" if os.name == "nt" else "codex")
+    cli.touch(mode=0o700)
+    replies = {
+        "acp_list_agents": [{"agent_type": "codex", "enabled": True, "available": True,
+                             "model_provider_id": 17, "env": {}}],
+        "list_model_providers": providers,
+    }
+    monkeypatch.setattr(herdr_runtime, "_api_post", lambda command, *_: replies[command])
+    with pytest.raises(ValueError, match="bound model provider") as exc:
+        herdr_runtime.prepare_herdr_launch("codex", tmp_path, {"PATH": str(tmp_path)})
+    assert "private-response" not in str(exc.value)
+
+
+def test_herdr_native_launch_uses_codex_provider_default_and_ignores_unreadable_proxy(
+        herdr_runtime, tmp_path, monkeypatch):
+    cli = tmp_path / ("codex.CMD" if os.name == "nt" else "codex")
+    cli.touch(mode=0o700)
+    replies = {
+        "acp_list_agents": [{"agent_type": "codex", "enabled": True, "available": True,
+                             "model_provider_id": 17, "env": {"OPENAI_MODEL": "old-default"}}],
+        "list_model_providers": [{"id": 17, "api_url": "https://codex.example/v1", "api_key": "test-key",
+                                  "model": '{"default":"chosen","customs":[{"slug":"first"}]}'}],
+        "get_system_proxy_settings": ["unexpected"],
+    }
+    monkeypatch.setattr(herdr_runtime, "_api_post", lambda command, *_: replies[command])
+    env = herdr_runtime.prepare_herdr_launch("codex", tmp_path, {"PATH": str(tmp_path)})["env"]
+    assert env["OPENAI_BASE_URL"] == "https://codex.example/v1"
+    assert env["OPENAI_API_KEY"] == "test-key"
+    assert env["OPENAI_MODEL"] == "chosen"
+    assert "ALL_PROXY" not in env
 
 
 def test_agent_record_uses_authenticated_catalog_instead_of_short_health_probe(tmp_path: Path) -> None:

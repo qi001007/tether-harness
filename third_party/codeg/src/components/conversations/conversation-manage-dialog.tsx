@@ -437,7 +437,7 @@ function BranchFilterSelect({
             {/* Pinned above the (scrolling) branches, like the folder picker's
                 "all folders" row: clearing the facet must never require
                 scrolling back up, and it survives any search. */}
-            <div className="sticky top-0 z-10 bg-popover">
+            <div className="sticky top-0 z-10 bg-popover/85 backdrop-blur-md">
               <CommandGroup>
                 <CommandItem
                   value="__all_branches__"
@@ -767,31 +767,25 @@ export function ConversationManageDialog({
     [selected]
   )
   const selectedCount = selected.size
+  const removeLabel = "deleteSelected"
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedConversations.length === 0) return
     setPending(true)
     try {
-      await Promise.all(
-        selectedConversations.map((conv) => deleteConversation(conv.id))
-      )
+      await Promise.all(selectedConversations.map((conv) => deleteConversation(conv.id)))
       for (const conv of selectedConversations) {
         closeConversationTab(conv.folder_id, conv.id, conv.agent_type)
       }
       toast.success(t("toastDeleted", { count: selectedConversations.length }))
       afterBulkOp()
     } catch (e) {
-      toast.error(
-        t("toastOpFailed", {
-          message: toErrorMessage(e),
-        })
-      )
+      toast.error(t("toastOpFailed", { message: toErrorMessage(e) }))
     } finally {
       setPending(false)
       setConfirmDelete(false)
     }
   }, [selectedConversations, closeConversationTab, t, afterBulkOp])
-
   const handleBulkStatus = useCallback(
     async (status: ConversationStatus) => {
       if (selectedConversations.length === 0) return
@@ -1096,6 +1090,7 @@ export function ConversationManageDialog({
                   <Button
                     size="sm"
                     variant="outline"
+                    className="rounded-md"
                     disabled={selectedCount === 0 || pending}
                   >
                     <ListChecks className="h-3.5 w-3.5 mr-1" />
@@ -1120,6 +1115,7 @@ export function ConversationManageDialog({
               <Button
                 size="sm"
                 variant="destructive"
+                className="rounded-md"
                 disabled={selectedCount === 0 || pending}
                 onClick={() => setConfirmDelete(true)}
               >
@@ -1128,12 +1124,13 @@ export function ConversationManageDialog({
                 ) : (
                   <Trash2 className="h-3.5 w-3.5 mr-1" />
                 )}
-                {t("deleteSelected")}
+                {t(removeLabel)}
               </Button>
 
               <Button
                 size="sm"
                 variant="outline"
+                className="rounded-md"
                 onClick={() => onOpenChange(false)}
               >
                 {tCommon("close")}
@@ -1143,7 +1140,7 @@ export function ConversationManageDialog({
         </DialogContent>
       </Dialog>
 
-      {/* Delete confirmation */}
+      {/* Delete / archive confirmation */}
       <AlertDialog
         open={confirmDelete}
         onOpenChange={(o) => !o && setConfirmDelete(false)}
@@ -1159,7 +1156,10 @@ export function ConversationManageDialog({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleBulkDelete}>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={handleBulkDelete}
+            >
               {tCommon("confirm")}
             </AlertDialogAction>
           </AlertDialogFooter>

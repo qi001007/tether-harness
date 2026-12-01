@@ -1,5 +1,7 @@
-import { act, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useEffect } from "react"
+import { ConfirmModalHost } from "@/components/ui/confirm-modal-provider"
+import * as modalBridge from "@/lib/modal-bridge"
 import type { Monaco } from "@monaco-editor/react"
 import { useTrackMonacoModel } from "@/contexts/monaco-model-context"
 import { buildMonacoModelPath } from "@/lib/monaco-model-path"
@@ -4234,7 +4236,8 @@ describe("browser tabs", () => {
   })
 
   it("closes a browser tab without a dirty prompt and moves activation to a neighbour", () => {
-    const confirmSpy = vi.spyOn(window, "confirm")
+    const windowConfirmSpy = vi.spyOn(window, "confirm")
+    const bridgeConfirmSpy = vi.spyOn(modalBridge, "requestConfirm")
     render(
       <WorkspaceProvider>
         <BrowserProbe />
@@ -4243,12 +4246,14 @@ describe("browser tabs", () => {
     act(() => screen.getByText("open").click())
     act(() => screen.getByText("open-bg").click())
     act(() => screen.getByText("close-active").click())
-    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(windowConfirmSpy).not.toHaveBeenCalled()
+    expect(bridgeConfirmSpy).not.toHaveBeenCalled()
     const tabs = readTabs()
     expect(tabs).toHaveLength(1)
     expect(tabs[0].url).toBe("http://localhost:3000/")
     expect(screen.getByTestId("active").textContent).toBe(tabs[0].id)
-    confirmSpy.mockRestore()
+    windowConfirmSpy.mockRestore()
+    bridgeConfirmSpy.mockRestore()
   })
 
   // Restored records carry their stored title and folder, are appended in
@@ -5774,14 +5779,18 @@ describe("Folder-tabs file closes, restores and selection", () => {
     useFolderTabsStore.getState().setEnabled(true)
     useFolderTabsStore.getState().activateScope(1)
     render(
-      <WorkspaceProvider>
-        <FolderTabsProbe />
-        <ScopeRefsProbe />
-        <ActiveFileTrail />
-      </WorkspaceProvider>
+      <>
+        <ConfirmModalHost />
+        <WorkspaceProvider>
+          <FolderTabsProbe />
+          <ScopeRefsProbe />
+          <ActiveFileTrail />
+        </WorkspaceProvider>
+      </>
     )
   })
   afterEach(() => {
+    modalBridge.resetModalBridgeForTests()
     consoleError.mockRestore()
   })
 
@@ -5799,24 +5808,35 @@ describe("Folder-tabs file closes, restores and selection", () => {
     return scopedWorkspace.activeFileTabId!
   }
 
-  it("close all asks once for the scope's unsaved buffers; cancelling closes nothing", async () => {
+  it("close all asks once via unified AlertDialog for the scope's unsaved buffers; cancelling closes nothing", async () => {
     const a = await openDirty("/repo/a.ts")
     const b = await openDirty("/repo/b.ts")
     const c = await openDirty("/repo/c.ts", false)
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
-    act(() => scopedWorkspace.closeAllFileTabs())
-    expect(confirm).toHaveBeenCalledTimes(1)
-    expect(scopedWorkspace.fileTabs.map((tab) => tab.id)).toEqual([a, b, c])
-    expect(useFolderTabsStore.getState().fileRefs[1]).toEqual([a, b, c])
+    const windowConfirmSpy = vi.spyOn(window, "confirm")
+    const requestSpy = vi.spyOn(modalBridge, "requestConfirm")
+    try {
+      act(() => scopedWorkspace.closeAllFileTabs())
+      expect(windowConfirmSpy).not.toHaveBeenCalled()
+      expect(requestSpy).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "cancel" }))
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      )
+      expect(scopedWorkspace.fileTabs.map((tab) => tab.id)).toEqual([a, b, c])
+      expect(useFolderTabsStore.getState().fileRefs[1]).toEqual([a, b, c])
 
-    confirm.mockReturnValue(true)
-    act(() => scopedWorkspace.closeAllFileTabs())
-    expect(confirm).toHaveBeenCalledTimes(2)
-    expect(scopedWorkspace.allFileTabs).toEqual([])
-    expect(useFolderTabsStore.getState().fileRefs[1]).toEqual([])
-    expect(scopedWorkspace.activePane).toBe("conversation")
-    expect(renderPhaseWrites()).toBe(0)
-    confirm.mockRestore()
+      act(() => scopedWorkspace.closeAllFileTabs())
+      expect(requestSpy).toHaveBeenCalledTimes(2)
+      fireEvent.click(screen.getByRole("button", { name: "close" }))
+      await waitFor(() => expect(scopedWorkspace.allFileTabs).toEqual([]))
+      expect(useFolderTabsStore.getState().fileRefs[1]).toEqual([])
+      expect(scopedWorkspace.activePane).toBe("conversation")
+      expect(renderPhaseWrites()).toBe(0)
+    } finally {
+      windowConfirmSpy.mockRestore()
+      requestSpy.mockRestore()
+    }
   })
 
   it("close others only releases this worktree's hold on a shared buffer, without asking for it", async () => {
@@ -5825,26 +5845,58 @@ describe("Folder-tabs file closes, restores and selection", () => {
     act(() => scopedWorkspace.switchFileTab(shared))
     const b = await openDirty("/repo2/b.ts")
     const c = await openDirty("/repo2/c.ts", false)
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
-    act(() => scopedWorkspace.closeOtherFileTabs(c))
-    // b is dirty and closes for good: one question. The shared buffer stays
-    // open in the other worktree, so losing it here costs nothing.
-    expect(confirm).toHaveBeenCalledTimes(1)
-    expect(scopedWorkspace.fileTabs.map((tab) => tab.id)).toEqual([c])
-    expect(scopedWorkspace.activeFileTabId).toBe(c)
-    expect(scopedWorkspace.allFileTabs?.map((tab) => tab.id)).toEqual([
-      shared,
-      c,
-    ])
-    expect(useFolderTabsStore.getState().fileRefs[1]).toEqual([shared])
-    expect(b).not.toBe(c)
-    act(() => useFolderTabsStore.getState().activateScope(1))
-    expect(scopedWorkspace.activeFileTab).toMatchObject({
-      id: shared,
-      isDirty: true,
-    })
-    expect(renderPhaseWrites()).toBe(0)
-    confirm.mockRestore()
+    const windowConfirmSpy = vi.spyOn(window, "confirm")
+    const requestSpy = vi.spyOn(modalBridge, "requestConfirm")
+    try {
+      act(() => scopedWorkspace.closeOtherFileTabs(c))
+      // b is dirty and closes for good: one question. The shared buffer stays
+      // open in the other worktree, so losing it here costs nothing.
+      expect(windowConfirmSpy).not.toHaveBeenCalled()
+      expect(requestSpy).toHaveBeenCalledTimes(1)
+      fireEvent.click(screen.getByRole("button", { name: "close" }))
+      await waitFor(() =>
+        expect(scopedWorkspace.fileTabs.map((tab) => tab.id)).toEqual([c])
+      )
+      expect(scopedWorkspace.activeFileTabId).toBe(c)
+      expect(scopedWorkspace.allFileTabs?.map((tab) => tab.id)).toEqual([
+        shared,
+        c,
+      ])
+      expect(useFolderTabsStore.getState().fileRefs[1]).toEqual([shared])
+      expect(b).not.toBe(c)
+      act(() => useFolderTabsStore.getState().activateScope(1))
+      expect(scopedWorkspace.activeFileTab).toMatchObject({
+        id: shared,
+        isDirty: true,
+      })
+      expect(renderPhaseWrites()).toBe(0)
+    } finally {
+      windowConfirmSpy.mockRestore()
+      requestSpy.mockRestore()
+    }
+  })
+
+  it("close single dirty file tab prompts via unified AlertDialog instead of window.confirm", async () => {
+    const a = await openDirty("/repo/single-dirty.ts")
+    const windowConfirmSpy = vi.spyOn(window, "confirm")
+    try {
+      act(() => scopedWorkspace.closeFileTab(a))
+      expect(windowConfirmSpy).not.toHaveBeenCalled()
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "cancel" }))
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      )
+      expect(scopedWorkspace.fileTabs.map((tab) => tab.id)).toEqual([a])
+
+      act(() => scopedWorkspace.closeFileTab(a))
+      fireEvent.click(screen.getByRole("button", { name: "close" }))
+      await waitFor(() =>
+        expect(scopedWorkspace.fileTabs.map((tab) => tab.id)).toEqual([])
+      )
+    } finally {
+      windowConfirmSpy.mockRestore()
+    }
   })
 
   it("closing the selected buffer moves straight to its neighbour in the scope's order", async () => {

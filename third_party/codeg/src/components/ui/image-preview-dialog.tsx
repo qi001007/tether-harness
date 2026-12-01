@@ -53,7 +53,7 @@ function ImagePreviewDialog({
         <DialogPrimitive.Overlay
           className={cn(
             "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0",
-            "fixed inset-0 z-50 bg-black/80 duration-100 supports-backdrop-filter:backdrop-blur-xs"
+            "fixed inset-0 z-50 bg-black/45 dark:bg-black/55 data-open:duration-[180ms] data-closed:duration-[140ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none supports-backdrop-filter:backdrop-blur-sm"
           )}
         />
         <DialogPrimitive.Content

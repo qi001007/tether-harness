@@ -84,10 +84,11 @@ export function GeneralSettings() {
   // are only meaningful when the active transport is the local Tauri shell —
   // remote workspace windows route every API call to a remote web server,
   // which deliberately does not expose this endpoint.
+  const tetherEmbedded = tetherPickMode() !== ""
   const renderingSettingsLoadable =
     isDesktop() &&
     getActiveRemoteConnectionId() === null &&
-    tetherPickMode() === ""
+    !tetherEmbedded
   // Windows (WebView2) and Linux (WebKitGTK) each expose an env knob the
   // backend can flip at startup. macOS (WKWebView) exposes none, so showing a
   // switch that cannot do anything there would be a lie.
@@ -334,24 +335,33 @@ export function GeneralSettings() {
     }
   }, [t])
 
+  const heading = (
+    <section className="space-y-1">
+      <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
+      <p className="text-xs text-muted-foreground">
+        {t("sectionDescription")}
+      </p>
+    </section>
+  )
+
   if (loading) {
     return (
-      <div className="h-full flex items-center justify-center text-sm text-muted-foreground gap-2">
-        <Loader2 className="h-4 w-4 animate-spin" />
-        {t("loading")}
-      </div>
+      <ScrollArea className="h-full">
+        <div className="w-full space-y-4 p-3 md:p-4">
+          {heading}
+          <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            {t("loading")}
+          </div>
+        </div>
+      </ScrollArea>
     )
   }
 
   return (
     <ScrollArea className="h-full">
       <div className="w-full space-y-4 p-3 md:p-4">
-        <section className="space-y-1">
-          <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
-          <p className="text-xs text-muted-foreground">
-            {t("sectionDescription")}
-          </p>
-        </section>
+        {heading}
 
         {loadError && (
           <SettingsError>
@@ -520,14 +530,14 @@ export function GeneralSettings() {
 
         <MentionPanelSettingsSection />
 
-        <CloseBehaviorSettingsSection />
+        {!tetherEmbedded && <CloseBehaviorSettingsSection />}
 
         {/* "How Codeg gets my attention", adjacent on purpose: a banner in
             the OS notification centre, the window's own taskbar entry or Dock
             icon, and a sound from inside the window. */}
         <DesktopNotificationSettingsSection />
 
-        <WindowAttentionSettingsSection />
+        {!tetherEmbedded && <WindowAttentionSettingsSection />}
 
         <NotificationSoundSettingsSection />
       </div>

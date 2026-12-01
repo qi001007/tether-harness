@@ -10,6 +10,8 @@ const store = vi.hoisted(() => {
     | "reconnecting"
     | "unauthorized"
     | "proxyUnauthorized"
+    | "recoveringWorkbench"
+    | "workbenchAuthUnavailable"
   let state: State = "connected"
   const listeners = new Set<() => void>()
   return {
@@ -108,6 +110,32 @@ describe("WebConnectionGuard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Go to login" }))
     expect(store.redirectToCodegLogin).toHaveBeenCalledTimes(1)
+  })
+
+  it("reopens the bound workbench from the terminal dialog and can request it again", () => {
+    const originalUrl = window.location.href
+    const workspace = "/workspace?tether_home=1&tether_auth_recovery=1"
+    const action = "#tether_action=reopen_codeg_workbench"
+    const replaceState = vi.spyOn(window.history, "replaceState")
+    window.history.replaceState(null, "", workspace + "#tether_action=refresh_codeg_auth")
+    renderGuard()
+    try {
+      act(() => store.setState("workbenchAuthUnavailable"))
+      expect(screen.getByText("Workbench authorization unavailable")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Go to login" })).not.toBeInTheDocument()
+      const button = screen.getByRole("button", { name: "Reopen workbench" })
+      fireEvent.click(button)
+      expect(window.location.pathname + window.location.search + window.location.hash).toBe(workspace + action)
+      const historyState = window.history.state
+      fireEvent.click(button)
+      expect(replaceState).toHaveBeenLastCalledWith(historyState, "", workspace)
+      expect(window.location.hash).toBe(action)
+      expect(store.redirectToCodegLogin).not.toHaveBeenCalled()
+      expect(store.reconnectWebNow).not.toHaveBeenCalled()
+    } finally {
+      replaceState.mockRestore()
+      window.history.replaceState(null, "", originalUrl)
+    }
   })
 
   it("offers a reload, not the token login, when the proxy's sign-in expired", () => {

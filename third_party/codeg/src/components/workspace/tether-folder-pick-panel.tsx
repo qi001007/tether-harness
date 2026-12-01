@@ -58,8 +58,8 @@ export function TetherFolderPickPanel({
   }, [pick])
 
   return (
-    <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-md border border-dashed bg-muted/20 px-6 py-8 text-center">
-      <span className="grid size-10 place-items-center rounded-full bg-background shadow-[0_1px_3px_rgba(9,30,66,.08)] ring-1 ring-black/[.05]">
+    <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed bg-muted/20 px-6 py-8 text-center">
+      <span className="grid size-10 place-items-center rounded-full bg-background shadow-[0_1px_3px_rgba(9,30,66,.08)] ring-1 ring-border">
         <FolderOpen className="size-5 text-muted-foreground" aria-hidden />
       </span>
       <div className="text-sm font-medium">{title}</div>
@@ -70,6 +70,7 @@ export function TetherFolderPickPanel({
         type="button"
         variant="outline"
         size="sm"
+        className="rounded-md"
         onClick={() => void pick()}
         disabled={disabled || picking}
       >

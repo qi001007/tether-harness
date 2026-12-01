@@ -736,6 +736,8 @@
     },
     "market": {
       "selectMarketplace": "选择市场",
+      "search": "搜索",
+      "retry": "重试",
       "searchPlaceholder": "搜索 MCP...",
       "searchFailed": "搜索失败：{message}",
       "loadingList": "加载 MCP 列表...",
@@ -791,8 +793,8 @@
       "enable": "启用委托",
       "enableHint": "关闭后，delegate_to_agent 工具会从智能体的 MCP 工具清单中隐藏。",
       "withheldByHostTools": "{agents} 不会拿到委派工具：它们单独开启了「由 Agent 自行处理文件与命令」。",
-      "depthLimit": "最大委托深度",
-      "depthHint": "允许范围：{min}–{max}。限制委托链（根 → 子 → 孙 …）的最大递归深度。",
+      "depthLimit": "最大委派层数",
+      "depthHint": "可填 {min}–{max}。填 1 时，只有主 Agent 能委派任务。填 2 时，子 Agent 也能再委派一层。",
       "completedCacheLabel": "已完成结果缓存（MB）",
       "completedCacheHint": "运行中委托会话已完成子智能体结果的内存缓存，仅在该会话运行期间保留，会话结束后自动清除。超出此预算时优先从内存中丢弃最旧的结果（仍可在子智能体自己的会话中查看）；0 表示不限（会话结束后仍会清除）。",
       "save": "保存",
@@ -2275,6 +2277,10 @@
         "noConversationsWorkspace": "工作区暂无会话。",
         "noMatchingConversations": "没有匹配过滤条件的会话。",
         "confirmDeleteTitle": "删除 {count} 个会话？",
+        "archiveSelected": "归档所选",
+        "archiveAndDeleteSelected": "归档并删除所选",
+        "confirmArchiveDescription": "归档的会话可在 DSH 恢复。",
+        "confirmArchiveAndDeleteDescription": "归档的 DSH 会话可在 DSH 恢复。其他会话将被删除，此操作不可撤销。",
         "confirmDeleteDescription": "此操作不可撤销。",
         "toastDeleted": "已删除 {count} 个会话",
         "toastStatusUpdated": "已更新 {count} 个会话的状态",
@@ -2410,6 +2416,8 @@
       "importing": "导入中...",
       "renameConversation": "重命名会话",
       "deleteConversationTitle": "删除会话？",
+      "archiveDshConversationTitle": "归档会话",
+      "archiveDshConversationDescription": "归档“{title}”？之后可在 DSH 恢复。",
       "deleteConversationDescription": "会删除“{title}”，此操作不可撤销。",
       "cancel": "取消",
       "save": "保存",
@@ -7769,10 +7777,13 @@
     "extensions": {
       "mcp": "MCP 服务",
       "skills": "Skills",
-      "overviewTitle": "跨代理只读总览",
-      "readonly": "只读",
-      "mcpCount": "{count} MCP",
-      "skillsCount": "{count} Skills"
+      "overviewTitle": "配置文件总览",
+      "overviewScope": "当前设备的配置文件，不包含会话动态注入的工具",
+      "overviewNotDetected": "未检测到",
+      "overviewMcpIncomplete": "MCP · 未完整读取",
+      "overviewSkillsIncomplete": "Skills · 未完整读取",
+      "mcpCount": "{count} 条 MCP 配置",
+      "skillsCount": "{count} 条 Skills 配置"
     }
   }
 }

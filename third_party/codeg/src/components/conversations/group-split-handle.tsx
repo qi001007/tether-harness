@@ -69,11 +69,10 @@ export function GroupSplitHandle({
     [resizeToPointer]
   )
 
-  const endDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+  const endDrag = useCallback(() => {
     if (!draggingRef.current) return
     draggingRef.current = false
     setDragging(false)
-    event.currentTarget.releasePointerCapture(event.pointerId)
   }, [])
 
   return (
@@ -84,6 +83,7 @@ export function GroupSplitHandle({
       onPointerMove={handlePointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
       className={cn(
         "group/split-handle absolute z-20 flex touch-none select-none items-center justify-center",
         verticalLine ? "cursor-col-resize" : "cursor-row-resize"

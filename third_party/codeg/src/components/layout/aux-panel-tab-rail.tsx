@@ -6,11 +6,12 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentType,
   type KeyboardEvent,
 } from "react"
 import { Reorder } from "motion/react"
-import type { LucideIcon } from "lucide-react"
 import { Tabs as TabsPrimitive } from "radix-ui"
+import { TETHER_NAV_ICON_CLASS } from "@/components/icons/tether-icons"
 import { useTabReselect } from "@/hooks/use-tab-reselect"
 import {
   acquireDragSelectionGuard,
@@ -33,7 +34,7 @@ import { cn } from "@/lib/utils"
 // what matters — the Tabs context, roving focus, and the trigger ids each
 // panel's `aria-labelledby` points at.
 const TRIGGER_CLASS = cn(
-  "flex size-8 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors",
+  "tether-toolbar-tone flex size-6 items-center justify-center rounded-4xl outline-none transition-colors",
   "hover:bg-foreground/[0.06] hover:text-foreground",
   "focus-visible:ring-2 focus-visible:ring-ring/50",
   // `data-*` rules come after `hover:` in the generated CSS, so the selected
@@ -48,6 +49,8 @@ const MOVE_KEYS = "Alt+ArrowUp Alt+ArrowDown"
 
 const WHILE_DRAG = { scale: 1.08 }
 
+type RailIcon = ComponentType<{ className?: string }>
+
 interface AuxPanelTabRailProps {
   /** The tabs to list, top to bottom. */
   tabs: AuxTabOrder
@@ -58,7 +61,7 @@ interface AuxPanelTabRailProps {
    * `aria-labelledby` still resolves to a name.
    */
   visible: boolean
-  icons: Record<AuxPanelTab, LucideIcon>
+  icons: Record<AuxPanelTab, RailIcon>
   labelOf: (tab: AuxPanelTab) => string
   /** The tab the panel shows: the one whose click closes it. */
   activeTab: AuxPanelTab
@@ -155,7 +158,7 @@ export function AuxPanelTabRail({
         // the settings button of the corner overlay above (`pr-3` + half an
         // `h-6 w-6` button, both rem, so they stay lined up at any zoom), and
         // within a pixel of the Windows/Linux close button's centre.
-        "flex w-12 shrink-0 flex-col items-center bg-sidebar/55 py-1.5",
+        "flex w-12 shrink-0 flex-col items-center bg-sidebar/55 py-2",
         !visible && "hidden"
       )}
     >
@@ -197,7 +200,7 @@ export function AuxPanelTabRail({
               aria-label={label}
               className={TRIGGER_CLASS}
             >
-              <Icon className="size-4" />
+              <Icon className={TETHER_NAV_ICON_CLASS} />
             </TabsPrimitive.Trigger>
           )
         })
@@ -209,7 +212,7 @@ export function AuxPanelTabRail({
 interface AuxTabRailItemProps {
   tab: AuxPanelTab
   label: string
-  Icon: LucideIcon
+  Icon: RailIcon
   isFirst: boolean
   isLast: boolean
   selected: boolean
@@ -287,7 +290,7 @@ function AuxTabRailItem({
       }}
       data-aux-tab={tab}
       className={cn(
-        "rounded-lg",
+        "rounded-4xl",
         // Lifted while dragged: opaque, so the tabs it passes over don't show
         // through the selected tab's translucent tint.
         dragging && "cursor-grabbing bg-background shadow-md"
@@ -305,7 +308,7 @@ function AuxTabRailItem({
         {...reselect.triggerProps}
         className={TRIGGER_CLASS}
       >
-        <Icon className="size-4" />
+        <Icon className={TETHER_NAV_ICON_CLASS} />
       </TabsPrimitive.Trigger>
     </Reorder.Item>
   )

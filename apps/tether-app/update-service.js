@@ -4,6 +4,8 @@ const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const http = require('node:http')
+const { Transform } = require('node:stream')
+const { pipeline } = require('node:stream/promises')
 const { promisify } = require('node:util')
 
 const execFileAsync = promisify(execFile)
@@ -127,6 +129,96 @@ function validDeltaSize(value) {
 
 function validSha512(value) {
   return typeof value === 'string' && /^[A-Za-z0-9+/]{86}==$/.test(value)
+}
+
+const RETRYABLE_WINDOWS_TRANSPORT = new Set([
+  'ERR_PROXY_CONNECTION_FAILED', 'ERR_CONNECTION_CLOSED', 'ERR_CONNECTION_RESET',
+  'ERR_CONNECTION_REFUSED', 'ERR_CONNECTION_TIMED_OUT', 'ERR_TIMED_OUT'
+])
+
+function windowsUpdateErrorCode(error) {
+  const { CancellationError } = require('builder-util-runtime')
+  if (error instanceof CancellationError) return 'update_cancelled'
+  if (Number.isInteger(error.statusCode) && error.statusCode >= 400 && error.statusCode <= 599) {
+    return `http_${error.statusCode}`
+  }
+  if (/^(?:ERR_[A-Z0-9_]+|[A-Z][A-Z0-9]+|[a-z0-9_]+)$/.test(error.code || '')
+      && error.code.length <= 64) return error.code
+  if (error.message === 'Request timed out') return 'ERR_TIMED_OUT'
+  return /^net::(ERR_[A-Z0-9_]{1,59})$/.exec(error.message)?.[1] || 'app_update_failed'
+}
+
+// electron-updater 6.8.12 can reject its download before the file stream closes.
+// Keep its Electron requests, redirect handling and digests, and own the file pipeline.
+async function downloadWindowsPayload(executor, url, destination, options, observeBytes) {
+  const { CancellationError, configureRequestOptions, configureRequestUrl, DigestTransform, safeGetHeader } = require('builder-util-runtime')
+  const { cancellationToken, sha512, sha2 } = options
+  const controller = new AbortController()
+  const closed = []
+  let request, writing, failure, cancel
+  try {
+    await new Promise((resolve, reject) => {
+      const fail = (error) => {
+        if (failure) return
+        failure = error
+        request?.abort()
+        controller.abort()
+        reject(error)
+      }
+      const send = (requestOptions, redirectCount = 0) => {
+        if (failure) return
+        const current = executor.createRequest(requestOptions, (response) => {
+          // Electron may still deliver a response while an abort is closing the request.
+          if (failure) return
+          if (response.statusCode >= 400) {
+            fail(Object.assign(new Error(`Update HTTP ${response.statusCode}`), { statusCode: response.statusCode }))
+            return
+          }
+          const checksum = safeGetHeader(response, 'x-checksum-sha2')
+          if (sha2 != null && checksum != null && sha2 !== checksum) {
+            fail(Object.assign(new Error('Update checksum header mismatch'), { code: 'ERR_CHECKSUM_MISMATCH' }))
+            return
+          }
+          response.on('error', fail)
+          const meter = new Transform({ transform(chunk, _encoding, next) {
+            observeBytes(chunk.length)
+            next(null, chunk)
+          } })
+          const digest = sha512 != null
+            ? new DigestTransform(sha512, 'sha512', /^[a-fA-F0-9]{128}$/.test(sha512) ? 'hex' : 'base64')
+            : new DigestTransform(sha2, 'sha256', 'hex')
+          writing = pipeline(response, meter, digest, fs.createWriteStream(destination), { signal: controller.signal })
+          writing.then(resolve, fail)
+        })
+        request = current
+        closed.push(new Promise((resolveClose) => current.once('close', resolveClose)))
+        current.on('login', () => fail(Object.assign(new Error('Update authentication failed'), {
+          code: 'update_authentication_failed'
+        })))
+        executor.addErrorAndTimeoutHandlers(current, (error) => {
+          if (request === current) fail(error)
+        }, requestOptions.timeout)
+        executor.addRedirectHandlers(current, requestOptions, fail, redirectCount,
+          (redirect) => send(redirect, redirectCount + 1))
+        current.end()
+      }
+      cancel = () => fail(new CancellationError())
+      cancellationToken.onCancel(cancel)
+      const requestOptions = { headers: options.headers, redirect: 'manual' }
+      configureRequestUrl(url, requestOptions)
+      send(configureRequestOptions(requestOptions))
+    })
+    await Promise.all(closed)
+    if (failure) throw failure
+    return destination
+  } catch (error) {
+    request?.abort()
+    await Promise.allSettled([writing, ...closed])
+    await fs.promises.rm(destination, { force: true })
+    throw error
+  } finally {
+    cancellationToken.removeListener('cancel', cancel)
+  }
 }
 
 function trustedDeltaUrl(asset, installer, provider) {
@@ -371,7 +463,7 @@ function stageUpdaterRuntime(repoRoot, stagingPackage) {
 }
 
 class UpdateService {
-  constructor({ repoRoot, dataDir, python, env, app, deviceId = '', stopManagedNode = async () => {}, exec = execFileAsync, spawnChild = spawn }) {
+  constructor({ repoRoot, dataDir, python, env, app, updaterSession, deviceId = '', stopManagedNode = async () => {}, exec = execFileAsync, spawnChild = spawn }) {
     this.repoRoot = repoRoot
     this.dataDir = dataDir
     this.python = python
@@ -398,24 +490,20 @@ class UpdateService {
     this.appUpdateDeviceObservation = null
     if (this.packaged) {
       const { autoUpdater } = require('electron-updater')
+      const windows = process.platform === 'win32'
       this.electronUpdater = autoUpdater
-      autoUpdater.autoDownload = true
-      autoUpdater.autoInstallOnAppQuit = true
-      if (process.platform === 'win32' && process.arch === 'x64') {
+      autoUpdater.autoDownload = !windows
+      autoUpdater.autoInstallOnAppQuit = !windows
+      if (windows && process.arch === 'x64') {
         configureWindowsDelta(autoUpdater, app.getVersion(), () => this.legacyWindowsCacheDir,
           (method, bytes) => this.observeWindowsDownload(method, bytes))
       }
-      if (process.platform === 'win32') {
-        autoUpdater.on('download-progress', ({ transferred, total }) => {
+      if (windows) {
+        this.updaterSession = updaterSession || require('electron-updater/out/electronHttpExecutor').getNetSession
+        this.windowsNetworkMode = String(env.TETHER_UPDATER_PROXY || '').trim().toLowerCase() === 'direct' ? 'direct' : 'system'
+        autoUpdater.on('download-progress', ({ transferred }) => {
           if (!validDeltaSize(transferred)) return
-          const method = this.windowsReceipt?.download_method || 'network'
-          if (method === 'delta') return // Only count a hash-verified patch.
-          this.observeWindowsDownload(method, transferred === total ? transferred : undefined)
-        })
-        autoUpdater.on('error', (error) => {
-          if (this.windowsReceipt?.status === 'installing') {
-            this.recordElectronApplyFailure(error, this.windowsReceipt.target_version)
-          }
+          this.observeWindowsDownload(this.windowsAttempt?.download_method || 'unknown', transferred)
         })
       }
       let channel = String(env.TETHER_UPDATE_CHANNEL || '').trim().toLowerCase()
@@ -429,42 +517,44 @@ class UpdateService {
       autoUpdater.channel = autoUpdater.allowPrerelease ? channel : 'latest'
       autoUpdater.allowDowngrade = false // Setting channel enables downgrades in electron-updater.
       autoUpdater.on('update-available', (info) => {
+        if (windows) return
         if (this.electronUpdateInfo?.version !== info.version) {
           this.preparedIds.clear()
           this.electronDownloaded = false
           autoUpdater.autoInstallOnAppQuit = false
         }
         this.electronUpdateInfo = info
-        // checkForUpdates starts downloading immediately after this synchronous event.
-        if (process.platform === 'win32' && !this.electronDownloaded) {
-          ensureWindowsUpdateCacheSpace(info, 2, this.windowsLocation)
-          this.startWindowsReceipt()
-        }
       })
       autoUpdater.on('update-not-available', () => {
+        if (windows) return
         this.electronUpdateInfo = null
         this.preparedIds.clear()
         this.electronDownloaded = false
         autoUpdater.autoInstallOnAppQuit = false
       })
       autoUpdater.on('update-downloaded', (info) => {
+        if (windows) return
         if (info.version !== this.electronUpdateInfo?.version) return
         this.electronDownloaded = true
         autoUpdater.autoInstallOnAppQuit = true
         if (!this.preparedIds.size) this.preparedIds.add(crypto.randomBytes(16).toString('hex'))
-        if (this.windowsReceipt?.status === 'downloading') {
-          this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'prepared')
-        }
       })
-      if (process.platform === 'win32') {
+      if (windows) {
+        autoUpdater.on('error', (error) => {
+          if (this.windowsInstalling && this.windowsReceipt?.status === 'installing') {
+            this.recordElectronApplyFailure(error, this.windowsReceipt.target_version)
+          }
+        })
         app.on?.('quit', (_event, exitCode) => {
           if (exitCode !== 0 || !autoUpdater.autoInstallOnAppQuit || !this.electronDownloaded
-              || this.windowsReceipt?.status === 'installing') return
+              || this.windowsInstalling) return
           try {
+            this.assertElectronPrepared(this.preparedIds.values().next().value)
             ensureWindowsUpdateCacheSpace(this.electronUpdateInfo, 1, this.windowsLocation)
             const temp = prepareWindowsInstallerTemp(this.windowsLocation)
             process.env.TEMP = process.env.TMP = process.env.TETHER_UPDATER_TEMP = temp
             this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'installing')
+            this.windowsInstalling = true
           } catch (error) {
             autoUpdater.autoInstallOnAppQuit = false
             this.recordElectronApplyFailure(error, this.electronUpdateInfo.version)
@@ -560,8 +650,9 @@ class UpdateService {
   async check() {
     if (!this.electronUpdater) return this.run('check', undefined, true)
     const current = this.app.getVersion()
-    if (!this.electronDownloadPromise) {
-      if (process.platform === 'win32') await this.windowsUpdateLocation()
+    if (this.windowsNetworkMode) {
+      if (!this.windowsInstalling) await this.windowsUpdateTaskFor(true).checked
+    } else if (!this.electronDownloadPromise) {
       const checked = await this.electronUpdater.checkForUpdates()
       const download = checked?.downloadPromise
       if (download) {
@@ -579,6 +670,155 @@ class UpdateService {
       update_available: latest !== current, source: 'electron-updater',
       checked_at: new Date().toISOString(), prepared: [...this.preparedIds].map(prepared_id => ({ prepared_id })) }
   }
+
+  windowsUpdateTaskFor(refresh) {
+    if (this.windowsUpdateTask) return this.windowsUpdateTask
+    const task = { checked: this.selectWindowsUpdate(refresh) }
+    task.downloaded = task.checked.then((selection) => {
+      if (selection) return this.downloadWindowsUpdate(selection)
+    }).finally(() => { this.windowsUpdateTask = null })
+    task.downloaded.catch(() => {}) // check() starts the same task in the background.
+    this.windowsUpdateTask = task
+    return task
+  }
+
+  async selectWindowsUpdate(refresh) {
+    const updater = this.electronUpdater
+    const session = this.updaterSession()
+    const mode = this.windowsNetworkMode
+    const location = await this.windowsUpdateLocation()
+    const started = performance.now()
+    let cancellationToken
+    try {
+      await session.setProxy({ mode })
+      await session.closeAllConnections()
+      if (refresh || !this.electronUpdateInfo) {
+        const checked = await updater.checkForUpdates()
+        if (this.windowsInstalling) return
+        const info = checked?.isUpdateAvailable ? checked.updateInfo : null
+        const provider = info && updater.updateInfoAndProvider.provider
+        const { findFile } = require('electron-updater/out/providers/Provider')
+        const asset = info && findFile(provider.resolveFiles(info), 'exe')
+        const target = asset && { provider, url: asset.url.href, sha512: asset.info.sha512, webInstaller: !!asset.packageInfo }
+        if (info?.version !== this.electronUpdateInfo?.version || target?.provider !== this.windowsTarget?.provider
+            || target?.url !== this.windowsTarget?.url || target?.sha512 !== this.windowsTarget?.sha512) {
+          this.electronDownloaded = false
+        }
+        this.electronUpdateInfo = info
+        this.windowsTarget = target
+        cancellationToken = checked?.cancellationToken
+      }
+    } catch (error) {
+      const code = windowsUpdateErrorCode(error)
+      this.saveWindowsReceipt({ started_at: new Date().toISOString(), from_version: this.app.getVersion(), target_version: null,
+        attempts: [{ stage: 'check', network_mode: mode, download_method: 'unknown', payload_bytes: null,
+          duration_ms: Math.round(performance.now() - started), error_code: code }] }, 'failed', code)
+      throw Object.assign(new Error(`APP 更新检查失败（${code}）`), { code })
+    }
+    if (this.windowsInstalling || (this.electronDownloaded && this.windowsPreparedFile === this.stagedWindowsInstaller())) return
+    this.preparedIds.clear()
+    this.electronDownloaded = false
+    updater.autoInstallOnAppQuit = false
+    if (!this.electronUpdateInfo) return
+    this.clearElectronApplyFailure()
+    this.windowsReceipt = { started_at: new Date().toISOString(), from_version: this.app.getVersion(),
+      target_version: this.electronUpdateInfo.version, status: 'downloading', attempts: [] }
+    try {
+      ensureWindowsUpdateCacheSpace(this.electronUpdateInfo, 2, location)
+    } catch (error) {
+      this.recordElectronApplyFailure(error, this.electronUpdateInfo.version)
+      throw error
+    }
+    const { CancellationToken } = require('builder-util-runtime')
+    return { session, target: this.windowsTarget, cancellationToken: cancellationToken || new CancellationToken() }
+  }
+
+  async downloadWindowsUpdate({ session, target, cancellationToken }) {
+    const updater = this.electronUpdater
+    const mode = this.windowsNetworkMode
+    const info = this.electronUpdateInfo
+    const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider')
+    const { CancellationError } = require('builder-util-runtime')
+    // Only the public HTTPS GitHub installer may switch routes.
+    const publicInstaller = target?.provider instanceof GitHubProvider && !target.webInstaller
+      && (validSha512(target.sha512) || /^[a-f0-9]{128}$/i.test(target.sha512 || ''))
+      && /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/releases\/download\/[^?#]+\.exe$/i.test(target.url)
+    const executor = updater.httpExecutor
+    const originalDownload = executor?.download
+    this.startWindowsAttempt(mode)
+    if (publicInstaller) {
+      executor.download = async (url, destination, options) => {
+        const installer = url.href === target.url && options.sha512 === target.sha512
+        if (installer && this.windowsAttempt.download_method === 'unknown') this.observeWindowsDownload('full')
+        const transfer = () => downloadWindowsPayload(executor, url, destination, options, (bytes) => {
+          this.windowsAttempt.payload_bytes = (this.windowsAttempt.payload_bytes ?? 0) + bytes
+        })
+        try {
+          return await transfer()
+        } catch (error) {
+          if (!installer || mode !== 'system' || cancellationToken.cancelled
+              || !RETRYABLE_WINDOWS_TRANSPORT.has(windowsUpdateErrorCode(error))) throw error
+          this.finishWindowsAttempt(error)
+          this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'downloading')
+        }
+        // The failed transfer has drained its requests, closed the writer and removed the partial file.
+        await session.closeAllConnections()
+        if (cancellationToken.cancelled) throw new CancellationError()
+        try {
+          await session.setProxy({ mode: 'direct' })
+          if (cancellationToken.cancelled) throw new CancellationError()
+          this.startWindowsAttempt('direct', 'full')
+          return await transfer()
+        } catch (error) {
+          this.finishWindowsAttempt(error)
+          throw error
+        } finally {
+          try { await session.setProxy({ mode }) }
+          finally { await session.closeAllConnections() }
+        }
+      }
+    }
+    try {
+      await updater.downloadUpdate(cancellationToken)
+      if (cancellationToken.cancelled) throw new CancellationError()
+      const stagedFile = this.stagedWindowsInstaller()
+      if (!stagedFile) {
+        throw Object.assign(new Error('Update installer was not staged'), { code: 'update_installer_missing' })
+      }
+      this.windowsPreparedFile = stagedFile
+      this.preparedIds.add(crypto.randomBytes(16).toString('hex'))
+      this.electronDownloaded = true
+      updater.autoInstallOnAppQuit = true
+      updater.addQuitHandler()
+      this.finishWindowsAttempt()
+      this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'prepared')
+    } catch (error) {
+      this.finishWindowsAttempt(error)
+      const code = windowsUpdateErrorCode(error)
+      const safeError = Object.assign(new Error(`APP 更新下载失败（${code}）`), { code })
+      this.recordElectronApplyFailure(safeError, info.version)
+      throw safeError
+    } finally {
+      if (publicInstaller) executor.download = originalDownload
+    }
+  }
+
+  startWindowsAttempt(mode, method = 'unknown') {
+    const attempt = { stage: 'download', network_mode: mode, download_method: method, payload_bytes: null, error_code: 'ok' }
+    this.windowsAttempt = attempt
+    this.windowsAttemptStarted = performance.now()
+    this.windowsReceipt.attempts.push(attempt)
+  }
+
+  finishWindowsAttempt(error) {
+    const attempt = this.windowsAttempt
+    if (!attempt) return
+    if (error) attempt.error_code = windowsUpdateErrorCode(error)
+    attempt.duration_ms = Math.round(performance.now() - this.windowsAttemptStarted)
+    if (attempt.payload_bytes != null && attempt.download_method !== 'cache') attempt.payload_bytes_observed = true
+    this.windowsAttempt = null
+  }
+
   async activity() {
     const result = await this.run('activity')
     if (result.busy) {
@@ -616,31 +856,23 @@ class UpdateService {
     }
     return this.windowsCachePromise
   }
-  startWindowsReceipt() {
-    const targetVersion = this.electronUpdateInfo.version
-    if (this.windowsReceipt?.target_version === targetVersion
-        && ['downloading', 'prepared'].includes(this.windowsReceipt.status)) return
-    this.windowsReceipt = {
-      started_at: new Date().toISOString(), from_version: this.app.getVersion(), target_version: targetVersion,
-      status: 'downloading'
-    }
-  }
-
   observeWindowsDownload(method, bytes) {
-    if (this.windowsReceipt?.status !== 'downloading') return
-    this.windowsReceipt.download_method = method
-    if (bytes == null) delete this.windowsReceipt.payload_bytes
-    else this.windowsReceipt.payload_bytes = bytes
+    if (!this.windowsAttempt) return
+    this.windowsAttempt.download_method = method
+    if (bytes != null) this.windowsAttempt.payload_bytes = bytes
   }
 
   saveWindowsReceipt(receipt, status, errorCode) {
     const directory = path.join(this.dataDir, 'updates')
     const file = path.join(directory, 'windows-app-receipt.json')
     const temporary = file + '.tmp'
+    const attempt = receipt.attempts?.at(-1)
     const next = {
       started_at: receipt.started_at, updated_at: new Date().toISOString(),
       from_version: receipt.from_version, target_version: receipt.target_version, status,
-      download_method: receipt.download_method, payload_bytes: receipt.payload_bytes, error_code: errorCode
+      download_method: attempt?.download_method ?? receipt.download_method,
+      payload_bytes: attempt ? attempt.payload_bytes : receipt.payload_bytes,
+      error_code: errorCode, attempts: receipt.attempts
     }
     try {
       if (!fs.existsSync(directory)) fs.mkdirSync(directory, { recursive: true })
@@ -671,36 +903,32 @@ class UpdateService {
 
   async prepare() {
     if (this.electronUpdater) {
-      this.clearElectronApplyFailure()
-      if (!this.electronUpdateInfo) await this.check()
+      if (this.windowsNetworkMode) {
+        if (this.windowsInstalling) throw Object.assign(new Error('APP 更新正在安装'), { code: 'update_installing' })
+        if (this.windowsUpdateTask || !this.electronDownloaded || this.windowsPreparedFile !== this.stagedWindowsInstaller()) {
+          await this.windowsUpdateTaskFor(false).downloaded
+        }
+      } else {
+        this.clearElectronApplyFailure()
+        if (!this.electronUpdateInfo) await this.check()
+      }
       if (!this.electronUpdateInfo || this.electronUpdateInfo.version === this.app.getVersion()) {
         throw Object.assign(new Error('没有可用的 APP 更新'), { code: 'update_not_available' })
       }
-      const targetVersion = this.electronUpdateInfo.version
-      const windows = process.platform === 'win32'
-      if (windows) this.startWindowsReceipt()
-      try {
-        if (windows) {
-          const location = await this.windowsUpdateLocation()
-          if (!this.electronDownloaded) ensureWindowsUpdateCacheSpace(this.electronUpdateInfo, 2, location)
-        }
+      if (!this.windowsNetworkMode) {
+        const targetVersion = this.electronUpdateInfo.version
         const download = this.electronDownloadPromise || this.electronUpdater.downloadUpdate()
         this.electronDownloadPromise = download
         try { await download }
         finally { if (this.electronDownloadPromise === download) this.electronDownloadPromise = null }
-      } catch (error) {
-        if (windows) this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'failed', this.electronErrorCode(error))
-        throw error
+        if (this.electronUpdateInfo?.version !== targetVersion) {
+          throw Object.assign(new Error('可用的 APP 更新已变化，请重新检查'), { code: 'update_not_available' })
+        }
+        if (!this.preparedIds.size) this.preparedIds.add(crypto.randomBytes(16).toString('hex'))
+        this.electronDownloaded = true
       }
-      if (this.electronUpdateInfo?.version !== targetVersion) {
-        throw Object.assign(new Error('可用的 APP 更新已变化，请重新检查'), { code: 'update_not_available' })
-      }
-      if (windows && this.windowsReceipt.status === 'downloading') {
-        this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'prepared')
-      }
-      const preparedId = this.preparedIds.values().next().value || crypto.randomBytes(16).toString('hex')
-      this.preparedIds.add(preparedId)
-      this.electronDownloaded = true
+      const preparedId = this.preparedIds.values().next().value
+      this.assertElectronPrepared(preparedId)
       return { ok: true, component: 'app', prepared_id: preparedId, prepared: [{ prepared_id: preparedId }],
         current_version: this.app.getVersion(), latest_version: this.electronUpdateInfo.version,
         update_available: true, downloaded: true, source: 'electron-updater' }
@@ -729,33 +957,40 @@ class UpdateService {
         || this.electronUpdateInfo.version === this.app.getVersion()) {
       throw Object.assign(new Error('更新包尚未下载完成'), { code: 'update_not_prepared' })
     }
+    if (this.windowsNetworkMode && this.windowsPreparedFile !== this.stagedWindowsInstaller()) {
+      throw Object.assign(new Error('更新安装包尚未准备完成，请重新检查更新后再试。'), { code: 'update_installer_missing' })
+    }
+  }
+
+  stagedWindowsInstaller() {
+    const helper = this.electronUpdater.downloadedUpdateHelper
+    return helper?.file && helper.downloadedFileInfo?.sha512 === this.windowsTarget?.sha512 && fs.existsSync(helper.file)
+      ? helper.file : null
   }
 
   async apply(preparedId, { beforeInstall } = {}) {
     if (this.electronUpdater) {
+      const windows = !!this.windowsNetworkMode
+      if (windows) {
+        if (this.windowsInstalling) throw Object.assign(new Error('APP 更新正在安装'), { code: 'update_installing' })
+        this.assertElectronPrepared(preparedId)
+        this.windowsInstalling = true
+        this.electronUpdater.autoInstallOnAppQuit = false
+      }
       let installing = null
       try {
         await this.activity()
         this.assertElectronPrepared(preparedId)
-        const windowsLocation = process.platform === 'win32' ? await this.windowsUpdateLocation() : null
+        const windowsLocation = windows ? await this.windowsUpdateLocation() : null
         installing = { ok: true, component: 'app', status: 'installing', restart_required: true,
           current_version: this.app.getVersion(), latest_version: this.electronUpdateInfo.version,
           source: 'electron-updater' }
         this.clearElectronApplyFailure()
         if (windowsLocation) ensureWindowsUpdateCacheSpace(this.electronUpdateInfo, 1, windowsLocation)
         const nsisTempDir = windowsLocation ? prepareWindowsInstallerTemp(windowsLocation) : null
-        const helper = this.electronUpdater.downloadedUpdateHelper
-        const installerPath = helper && helper.file
-        if (process.platform === 'win32'
-            && (typeof installerPath !== 'string' || !helper.downloadedFileInfo || !fs.existsSync(installerPath))) {
-          throw Object.assign(new Error('更新安装包尚未准备完成，请重新检查更新后再试。'),
-            { code: 'update_installer_missing' })
-        }
         if (beforeInstall) await beforeInstall(installing)
         await this.stopManagedNode()
-        // Keep the prepared id until the installer is actually launched so a
-        // failed start can be retried from the downloaded package.
-        this.preparedIds.delete(preparedId)
+        if (!windows) this.preparedIds.delete(preparedId)
         let installError = null
         const captureInstallError = (error) => { installError = error }
         this.electronUpdater.once('error', captureInstallError)
@@ -781,8 +1016,19 @@ class UpdateService {
           this.electronUpdater.removeListener('error', captureInstallError)
         }
         if (installError) throw installError
+        if (windows) {
+          // BaseUpdater resets this flag when quitAndInstall fails synchronously.
+          if (!this.electronUpdater.quitAndInstallCalled) {
+            throw Object.assign(new Error('APP 安装器未启动'), { code: 'update_installer_start_failed' })
+          }
+          this.preparedIds.delete(preparedId)
+        }
         return installing
       } catch (error) {
+        if (windows && !this.electronUpdater.quitAndInstallCalled) {
+          this.windowsInstalling = false
+          this.electronUpdater.autoInstallOnAppQuit = this.windowsPreparedFile === this.stagedWindowsInstaller()
+        }
         this.recordElectronApplyFailure(error, (installing && installing.latest_version)
           || (this.electronUpdateInfo && this.electronUpdateInfo.version))
         throw error
@@ -847,6 +1093,7 @@ class UpdateService {
   }
 
   electronErrorCode(error) {
+    if (this.windowsNetworkMode) return windowsUpdateErrorCode(error)
     return /^[a-z0-9_]{1,64}$/.test(String(error && error.code || ''))
       ? String(error.code) : 'app_update_failed'
   }
@@ -858,7 +1105,8 @@ class UpdateService {
     }
     const result = { ok: false, component: 'app', status: 'failed', source: 'electron-updater',
       target_version: targetVersion, error_code: code,
-      error: String(error && error.message || 'APP update failed').slice(0, 240), retryable: true,
+      error: this.windowsNetworkMode ? `APP 更新失败（${code}）`
+        : String(error && error.message || 'APP update failed').slice(0, 240), retryable: true,
       failed_at: new Date().toISOString() }
     this.electronLastResult = result
     try {

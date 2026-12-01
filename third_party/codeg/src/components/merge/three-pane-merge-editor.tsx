@@ -9,10 +9,9 @@ import { ArrowLeft, ArrowRight, CheckCheck } from "lucide-react"
 import { useTranslations } from "next-intl"
 import {
   defineMonacoThemes,
-  MONACO_UNICODE_HIGHLIGHT_OPTIONS,
   useMonacoWorkspaceTheme,
 } from "@/lib/monaco-themes"
-import { useZoomLevel, useEditorFont } from "@/hooks/use-appearance"
+import { useMonacoEditorOptions } from "@/hooks/use-monaco-editor-options"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
@@ -64,9 +63,7 @@ export function ThreePaneMergeEditor({
   // already lazy — Monaco is loading for these editors anyway.
   const monaco = useMonaco()
   const editorTheme = useMonacoWorkspaceTheme(monaco)
-  const { zoomLevel } = useZoomLevel()
-  const { editorFontStack, editorFontSize, editorLigatures, editorWordWrap } =
-    useEditorFont()
+  const { baseOptions } = useMonacoEditorOptions()
   const { registerEditor } = useSyncScroll()
 
   const leftEditorRef = useRef<MonacoEditorNs.IStandaloneCodeEditor | null>(
@@ -512,26 +509,13 @@ export function ThreePaneMergeEditor({
   const editorOptions =
     useMemo<MonacoEditorNs.IStandaloneEditorConstructionOptions>(
       () => ({
-        fontSize: (editorFontSize * zoomLevel) / 100,
-        fontFamily: editorFontStack,
-        fontLigatures: editorLigatures,
-        minimap: { enabled: false },
-        scrollBeyondLastLine: false,
-        automaticLayout: true,
+        ...baseOptions,
         lineNumbers: "on",
         glyphMargin: true,
         folding: false,
-        wordWrap: editorWordWrap ? "on" : "off",
         overviewRulerLanes: 0,
-        unicodeHighlight: MONACO_UNICODE_HIGHLIGHT_OPTIONS,
       }),
-      [
-        zoomLevel,
-        editorFontStack,
-        editorFontSize,
-        editorLigatures,
-        editorWordWrap,
-      ]
+      [baseOptions]
     )
 
   const readonlyOptions = useMemo(

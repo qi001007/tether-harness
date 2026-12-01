@@ -29,6 +29,7 @@ import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
+import { resetTabStore, useTabStore } from "@/stores/tab-store"
 import enMessages from "@/i18n/messages/en.json"
 import {
   resetFolderTabsStore,
@@ -37,7 +38,7 @@ import {
 
 // ── Probes ────────────────────────────────────────────────────────────────
 // AgentIcon renders once per card body → counts card re-renders. The Folder /
-// FolderOpen lucide icon renders once per FolderHeader body → counts folder
+// Tether folder icon renders once per FolderHeader body → counts folder
 // re-renders. Both increment only when the owning memoized component does NOT
 // bail out, so they measure exactly the production memo path.
 const probes = vi.hoisted(() => ({ card: 0, folder: 0, root: 0 }))
@@ -81,6 +82,7 @@ const stableTabFns = vi.hoisted(() => ({
 const routeCtl = vi.hoisted(() => ({
   routeId: "conversations",
   requestedProjectId: null as number | null,
+  requestedTargetGroup: null as string | null,
   openAgentsHome: vi.fn(),
 }))
 
@@ -153,26 +155,33 @@ vi.mock("virtua", () => ({
   },
 }))
 
-// FolderHeader renders exactly one glyph in its body per variant: FolderClosed/
-// FolderOpen (a repo / plain folder / repo container header) → `probes.folder`,
+// FolderHeader renders exactly one glyph in its body per variant: the Tether
+// folder glyph (a repo / plain folder / repo container header) → `probes.folder`,
 // or FolderRoot (a container's "root" sub-group header) → `probes.root`. Every
 // other icon stays real. FolderRoot is used ONLY by the root sub-group, so it is
 // an exact re-render probe. Worktree headers use FolderGit2, which the Folders
 // section header's Clone action ALSO renders — so it is deliberately left real
 // (not a probe); worktree headers are asserted via `data-folder-id` + the branch
 // label instead.
+vi.mock("@/components/icons/tether-icons", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/icons/tether-icons")>()
+  return {
+    ...actual,
+    TetherFolderCloseIcon: () => {
+      probes.folder++
+      return null
+    },
+    TetherFolderOpenIcon: () => {
+      probes.folder++
+      return null
+    },
+  }
+})
 vi.mock("lucide-react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("lucide-react")>()
   return {
     ...actual,
-    FolderClosed: () => {
-      probes.folder++
-      return null
-    },
-    FolderOpen: () => {
-      probes.folder++
-      return null
-    },
     FolderRoot: () => {
       probes.root++
       return null
@@ -251,6 +260,8 @@ vi.mock("@/contexts/workbench-route-context", () => {
   const value = {
     get routeId() { return routeCtl.routeId },
     get requestedProjectId() { return routeCtl.requestedProjectId },
+    selectProject: (folderId: number) => { routeCtl.requestedProjectId = folderId },
+    get requestedTargetGroup() { return routeCtl.requestedTargetGroup },
     isConversations: true,
     setRoute: () => {},
     openConversations: () => {},
@@ -361,6 +372,11 @@ function tree() {
   )
 }
 
+function openFolderFromMenu(header: HTMLElement) {
+  fireEvent.contextMenu(header)
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open Folder" }))
+}
+
 // Reset the virtua geometry and the workspace store before every test (runs
 // before each describe's own beforeEach) so a scrolled overlay test never
 // bleeds into the memo-scope or drag suites, which all assume scrollOffset 0 →
@@ -379,6 +395,7 @@ beforeEach(() => {
   virtuaCtl.scrollToIndex.mockClear()
   routeCtl.routeId = "conversations"
   routeCtl.requestedProjectId = null
+  routeCtl.requestedTargetGroup = null
   routeCtl.openAgentsHome.mockReset()
   stableTabFns.openNewConversationTab.mockReset()
 })
@@ -1156,25 +1173,19 @@ describe("SidebarConversationList — worktree grouping (Show worktrees)", () =>
       expect(marked(containerHeader())).toBe(false)
       expect(containerHeader()).not.toHaveAttribute("aria-current")
 
-      act(() => {
-        fireEvent.click(worktreeHeader()!)
-      })
+      openFolderFromMenu(worktreeHeader()!)
       expect(useFolderTabsStore.getState().scope).toBe(2)
       expect(marked(worktreeHeader())).toBe(true)
       expect(marked(rootHeader())).toBe(false)
       // Selecting the container still selects its main worktree — the root
       // row — and the container stays unmarked.
-      act(() => {
-        fireEvent.click(containerHeader())
-      })
+      openFolderFromMenu(containerHeader())
       expect(useFolderTabsStore.getState().scope).toBe(1)
       expect(marked(rootHeader())).toBe(true)
       expect(marked(containerHeader())).toBe(false)
       expect(marked(worktreeHeader())).toBe(false)
 
-      act(() => {
-        fireEvent.click(rootHeader()!)
-      })
+      openFolderFromMenu(rootHeader()!)
       expect(useFolderTabsStore.getState().scope).toBe(1)
       expect(marked(rootHeader())).toBe(true)
       expect(marked(containerHeader())).toBe(false)
@@ -2298,6 +2309,7 @@ describe("SidebarConversationList — tag filter", () => {
 
 describe("SidebarConversationList — folder header and folder-tabs mode", () => {
   beforeEach(() => {
+    localStorage.removeItem("workspace:sidebar-folder-expanded")
     const folders = [folder(1, "Folder 1"), folder(2, "Folder 2")]
     useAppWorkspaceStore.setState({
       folders,
@@ -2308,36 +2320,37 @@ describe("SidebarConversationList — folder header and folder-tabs mode", () =>
     store.tabSpec = []
     resetFolderTabsStore()
   })
-  afterEach(() => resetFolderTabsStore())
+  afterEach(() => act(() => resetFolderTabsStore()))
 
   const header = (folderId: number) =>
     document.querySelector(`[data-folder-id="${folderId}"]`) as HTMLElement
-  const disclosureButtons = () =>
-    document.querySelectorAll('[aria-label="Expand or collapse folder"]')
-
-  it("normal mode keeps the row button as the disclosure, with no extra button", () => {
-    render(tree())
-    const before = header(1).getAttribute("aria-expanded")
-    expect(before === "true" || before === "false").toBe(true)
-    expect(header(1)).not.toHaveAttribute("aria-current")
-    expect(header(1).parentElement).not.toHaveAttribute("data-scope-selected")
-    expect(disclosureButtons()).toHaveLength(0)
-    act(() => {
-      fireEvent.click(header(1))
+  const disclosure = (folderId: number) =>
+    within(header(folderId).parentElement!).getByRole("button", {
+      name: "Expand or collapse folder",
     })
-    expect(header(1)).toHaveAttribute(
-      "aria-expanded",
-      before === "true" ? "false" : "true"
-    )
+
+  it("toggles once from the row and once from its separate arrow", () => {
+    render(tree())
+    expect(header(1)).toHaveAttribute("aria-expanded", "true")
+
+    fireEvent.click(within(header(1)).getByText("Folder 1"))
+    expect(header(1)).toHaveAttribute("aria-expanded", "false")
+    expect(disclosure(1)).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByText("conv-11")).not.toBeInTheDocument()
+
+    fireEvent.click(disclosure(1))
+    expect(header(1)).toHaveAttribute("aria-expanded", "true")
+    expect(disclosure(1)).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText("conv-11")).toBeInTheDocument()
     expect(useFolderTabsStore.getState().scope).toBe("global")
   })
 
-  it("folder-tabs mode: the row selects the folder, a separate chevron button toggles it", () => {
+  it("selects the folder scope even when the row click collapses it", () => {
     act(() => {
       useFolderTabsStore.setState({ enabled: true, scope: 2 })
     })
     render(tree())
-    expect(header(1)).not.toHaveAttribute("aria-expanded")
+    expect(header(1)).toHaveAttribute("aria-expanded", "true")
     expect(header(2)).toHaveAttribute("aria-current", "true")
     // The folder on screen wears the selected-row tint, not only the ARIA.
     const row = (folderId: number) => header(folderId).parentElement!
@@ -2345,55 +2358,112 @@ describe("SidebarConversationList — folder header and folder-tabs mode", () =>
     expect(row(2).className).toContain("bg-sidebar-primary/8")
     expect(row(1)).not.toHaveAttribute("data-scope-selected")
     expect(row(1).className).not.toContain("bg-sidebar-primary/8")
-    act(() => {
-      fireEvent.click(header(1))
-    })
+    fireEvent.click(header(1))
+    expect(header(1)).toHaveAttribute("aria-expanded", "false")
     expect(useFolderTabsStore.getState().scope).toBe(1)
-    expect(header(1)).toHaveAttribute("aria-current", "true")
     expect(row(1)).toHaveAttribute("data-scope-selected", "true")
     expect(row(2)).not.toHaveAttribute("data-scope-selected")
-    // The row's own disclosure button sits right after the row button.
-    const toggle = () => header(1).nextElementSibling as HTMLElement
-    expect(toggle()).toHaveAttribute("aria-label", "Expand or collapse folder")
-    expect(disclosureButtons()).toHaveLength(2)
-    const before = toggle().getAttribute("aria-expanded")
-    expect(before === "true" || before === "false").toBe(true)
-    act(() => {
-      fireEvent.click(toggle())
-    })
-    expect(toggle()).toHaveAttribute(
-      "aria-expanded",
-      before === "true" ? "false" : "true"
-    )
+
+    fireEvent.click(disclosure(2))
+    expect(header(2)).toHaveAttribute("aria-expanded", "false")
     expect(useFolderTabsStore.getState().scope).toBe(1)
+
+    openFolderFromMenu(header(2))
+    act(() => harness.rerender())
+    expect(useFolderTabsStore.getState().scope).toBe(2)
+    expect(header(2)).toHaveAttribute("aria-current", "true")
+    expect(header(2)).toHaveAttribute("aria-expanded", "false")
   })
 
-  it("Agent Home uses native folder rows for project selection without leaving the route", () => {
+  it("pins two sidebar conversations and reuses the first tab on a third click", () => {
+    resetTabStore()
+    useAppWorkspaceStore.setState({ conversations: [conv(11, 1), conv(12, 1)] })
+    const openTab = useTabStore.getState().openTab
+    stableTabFns.openTab
+      .mockImplementationOnce(openTab)
+      .mockImplementationOnce(openTab)
+      .mockImplementationOnce(openTab)
+
+    try {
+      render(tree())
+      fireEvent.click(screen.getByText("conv-11"))
+      const first = useTabStore.getState().activeTabId
+      expect(first).not.toBeNull()
+
+      fireEvent.click(screen.getByText("conv-12"))
+      expect(useTabStore.getState().activeTabId).not.toBe(first)
+
+      fireEvent.click(screen.getByText("conv-11"))
+      const { activeTabId, rawTabs } = useTabStore.getState()
+      expect(activeTabId).toBe(first)
+      expect(rawTabs.map(({ conversationId, isPinned }) => [conversationId, isPinned]))
+        .toEqual([[11, true], [12, true]])
+    } finally {
+      resetTabStore()
+    }
+  })
+
+  it.each([false, true])("selects project B from conversations with folder following %s", (enabled) => {
+    resetTabStore()
+    useFolderTabsStore.setState({ enabled, scope: enabled ? 1 : "global" })
+    useTabStore.getState().openTab(1, 11, "claude_code", true)
+    const activeTabId = useTabStore.getState().activeTabId
+    store.activeTabId = activeTabId
+    routeCtl.requestedProjectId = 1
+    try {
+      render(tree())
+      fireEvent.click(header(2))
+      act(() => harness.rerender())
+      expect(header(2)).toHaveAttribute("aria-expanded", "false")
+      expect(header(2)).toHaveAttribute("aria-current", "true")
+      expect(header(1)).not.toHaveAttribute("aria-current")
+      expect(routeCtl.requestedProjectId).toBe(2)
+      expect(routeCtl.openAgentsHome).not.toHaveBeenCalled()
+      expect(useTabStore.getState().activeTabId).toBe(enabled ? null : activeTabId)
+      expect(useTabStore.getState().rawTabs.find((tab) => tab.id === activeTabId)?.isPinned)
+        .toBe(true)
+      expect(useFolderTabsStore.getState().scope).toBe(enabled ? 2 : "global")
+
+      fireEvent.click(disclosure(1))
+      expect(header(1)).toHaveAttribute("aria-expanded", "false")
+      expect(header(2)).toHaveAttribute("aria-current", "true")
+      expect(routeCtl.requestedProjectId).toBe(2)
+      expect(useFolderTabsStore.getState().scope).toBe(enabled ? 2 : "global")
+
+      if (enabled) {
+        fireEvent.click(header(1))
+        expect(useTabStore.getState().activeTabId).toBe(activeTabId)
+      }
+    } finally {
+      act(() => resetTabStore())
+    }
+  })
+
+  it("selects project B in Agent Home while collapsing it", () => {
     routeCtl.routeId = "agents"
     routeCtl.requestedProjectId = 1
+    routeCtl.requestedTargetGroup = "split-b"
     render(tree())
 
     expect(header(1)).toHaveAttribute("aria-current", "true")
-    expect(header(1)).not.toHaveAttribute("aria-expanded")
+    expect(header(1)).toHaveAttribute("aria-expanded", "true")
     expect(header(2)).not.toHaveAttribute("aria-current")
 
-    act(() => fireEvent.click(header(2)))
-    expect(routeCtl.openAgentsHome).toHaveBeenCalledWith({ projectId: 2 })
-    expect(routeCtl.routeId).toBe("agents")
+    fireEvent.click(header(2))
+    expect(header(2)).toHaveAttribute("aria-expanded", "false")
+    expect(routeCtl.openAgentsHome).toHaveBeenCalledWith({
+      projectId: 2,
+      targetGroup: "split-b",
+    })
 
     routeCtl.requestedProjectId = 2
     act(() => harness.rerender())
     expect(header(1)).not.toHaveAttribute("aria-current")
     expect(header(2)).toHaveAttribute("aria-current", "true")
-
-    const toggle = header(2).nextElementSibling as HTMLElement
-    expect(toggle).toHaveAttribute("aria-label", "Expand or collapse folder")
-    const before = toggle.getAttribute("aria-expanded")
-    act(() => fireEvent.click(toggle))
-    expect(toggle).toHaveAttribute(
-      "aria-expanded",
-      before === "true" ? "false" : "true"
-    )
+    expect(header(2)).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(disclosure(2))
+    expect(header(2)).toHaveAttribute("aria-expanded", "true")
+    expect(header(2)).toHaveAttribute("aria-current", "true")
     expect(routeCtl.openAgentsHome).toHaveBeenCalledTimes(1)
   })
 })

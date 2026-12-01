@@ -23,12 +23,14 @@ export interface UseAcpAgentsResult {
   fresh: boolean
   /** Manual refresh — useful for explicit user-driven retries. */
   refresh: () => Promise<void>
+  /** Refresh and return the shared roster, surfacing errors to an explicit UI action. */
+  refreshRoster: () => Promise<AcpAgentInfo[]>
 }
 
 interface AcpAgentsStore {
   agents: AcpAgentInfo[]
   fresh: boolean
-  reload: () => Promise<void>
+  reload: () => Promise<AcpAgentInfo[]>
 }
 
 // Reload race guards, at module scope so they're shared by the single store.
@@ -43,41 +45,36 @@ interface AcpAgentsStore {
 let latestRequestId = 0
 let latestSuccessId = 0
 
-const useAcpAgentsStore = create<AcpAgentsStore>((set) => ({
+const useAcpAgentsStore = create<AcpAgentsStore>((set, get) => ({
   agents: [],
   fresh: false,
   reload: async () => {
     const requestId = latestRequestId + 1
     latestRequestId = requestId
-    try {
-      const list = await acpListAgents()
-      // Only bail if a strictly later success has already committed state —
-      // older successes are still useful when newer requests are pending or
-      // failed.
-      if (requestId <= latestSuccessId) return
-      latestSuccessId = requestId
-      const sorted = [...list].sort(
-        (a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name)
-      )
-      // Publish custom agents' display names and icons for `getAgentLabel` /
-      // `getAgentIconUrl`. This hook is the app's single, always-mounted source
-      // of the agent registry, so hydrating here covers every label call site
-      // (sidebar, composer, status bar) without threading a context through all
-      // of them.
-      setCustomAgentDisplay(
-        sorted.map((agent) => ({
-          agentType: agent.agent_type,
-          name: agent.name,
-          iconUrl: agent.icon_url,
-        }))
-      )
-      set({ agents: sorted, fresh: true })
-    } catch {
-      // Keep the previous list — clearing on transient failure would silently
-      // regress downstream defaults to AGENT_DISPLAY_ORDER[0].
-    }
+    const list = await acpListAgents()
+    // Older successes are still useful while a newer request is pending or failed.
+    if (requestId <= latestSuccessId) return get().agents
+    latestSuccessId = requestId
+    const sorted = [...list].sort(
+      (a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name)
+    )
+    // The shared roster supplies display names and icons to every consumer.
+    setCustomAgentDisplay(
+      sorted.map((agent) => ({
+        agentType: agent.agent_type,
+        name: agent.name,
+        iconUrl: agent.icon_url,
+      }))
+    )
+    set({ agents: sorted, fresh: true })
+    return sorted
   },
 }))
+
+async function refreshSilently(): Promise<void> {
+  // Keep the last good list on transient failures.
+  await useAcpAgentsStore.getState().reload().catch(() => {})
+}
 
 // ── Shared subscription, ref-counted across all hook instances ─────────────
 // Previously EACH useAcpAgents() instance ran its own initial fetch, `window`
@@ -108,7 +105,7 @@ function startSharedSubscription(): void {
   // store's reload directly, which is correct — its refCount is ≥ 1.)
   const reload = () => {
     if (refCount === 0) return
-    void useAcpAgentsStore.getState().reload()
+    void refreshSilently()
   }
 
   // Defer the initial reload to the next microtask so a caller mounting this
@@ -201,8 +198,8 @@ export function useAcpAgents(): UseAcpAgentsResult {
   useEffect(() => acquireSharedSubscription(), [])
   const agents = useAcpAgentsStore((s) => s.agents)
   const fresh = useAcpAgentsStore((s) => s.fresh)
-  const refresh = useAcpAgentsStore((s) => s.reload)
-  return { agents, fresh, refresh }
+  const refreshRoster = useAcpAgentsStore((s) => s.reload)
+  return { agents, fresh, refresh: refreshSilently, refreshRoster }
 }
 
 /** Test-only: reset the shared store + module race/refcount state to a clean

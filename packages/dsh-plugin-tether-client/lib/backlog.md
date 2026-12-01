@@ -63,4 +63,7 @@
 - 2026-10-30：重建 client.js，按 DSH InputBar 的 session-maybe 附件 slot 注入 sessionId；无 session 时通过官方 uiWorkspace.startSession 准备空会话后自动打开远端文件 picker。
 - 2026-11-12：从共享 UI 源码重建 `client.js`，同步统一 Agent 导航与共享 host 变更；5,241,049 B，SHA-256 `679DE6CDB79F475EE1AAC6233B2C46C171D09B58CFEE7D570EA4087453524C02`。尚未部署。
 - 2026-11-12：按现有 `build.mjs` 重建 `client.js`；5,243,821 B，SHA-256 `23BF05A7D71445EC00A04DE25C3D8A6A6846918E031F1BAE97A588CFF1F382CA`。本次 Codeg guest 路由修复仅进入 Tether Web bundle。
+- 2026-11-30：从共享 UI 源码重建 `client.js`（5,620,202 B），同步页面进退场、文件转移玻璃右键菜单与终端类型共享浮层；未单独部署 DSH 插件。
 - 2026-10-30：按 `build.mjs` 从 client package.json 生成 `0.2.29` bundle；离线插件 ZIP 中嵌入版本已核对。
+
+- 2026-11-30 · 重建 client.js 同步网络详情关闭及菜单玻璃，拼接一致性检查通过。

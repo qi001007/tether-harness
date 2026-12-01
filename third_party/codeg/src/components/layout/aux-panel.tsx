@@ -1,8 +1,12 @@
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
-import { Folder, ReceiptText, type LucideIcon } from "lucide-react"
+import { ReceiptText } from "lucide-react"
 import { useTranslations } from "next-intl"
+import {
+  TETHER_NAV_ICON_CLASS,
+  TetherFolderOpenIcon,
+} from "@/components/icons/tether-icons"
 import {
   useAuxPanelContext,
   type AuxPanelTab,
@@ -25,9 +29,9 @@ import { FileTreeTab } from "./aux-panel-file-tree-tab"
 
 const LAZY_TABS: AuxPanelTab[] = ["file_tree"]
 
-const TAB_ICONS: Record<AuxPanelTab, LucideIcon> = {
+const TAB_ICONS = {
   session_details: ReceiptText,
-  file_tree: Folder,
+  file_tree: TetherFolderOpenIcon,
 }
 
 const FOLDER_TAB_LABEL_KEY: Record<"file_tree", "files"> = {
@@ -251,7 +255,7 @@ function MobileAuxTabTrigger({
   const Icon = TAB_ICONS[tab]
   return (
     <TabsTrigger value={tab} title={label} aria-label={label} {...triggerProps}>
-      <Icon className="h-3.5 w-3.5" />
+      <Icon className={TETHER_NAV_ICON_CLASS} />
     </TabsTrigger>
   )
 }

@@ -87,7 +87,8 @@ export interface AppWorkspaceStoreState {
   activeFolderId: number | null
 
   fetchFolders: () => Promise<void>
-  refreshConversations: () => Promise<void>
+  refreshConversations: (options?: { silent?: boolean; afterCurrent?: boolean }) => Promise<void>
+  conversationListRevision: number
   /**
    * Non-reactive by-id lookup for callbacks/effects. Render-time reads must
    * use a selector (`useAppWorkspaceStore((s) => s.allFolders.find(...))`)
@@ -285,6 +286,12 @@ function forgetDeletedGroup(groupId: number): void {
 // completion would leave the sidebar showing the second-to-last order.
 let folderFetchSeq = 0
 let lastAppliedFolderFetch = 0
+let backendEpoch = 0
+let conversationRefresh: {
+  promise: Promise<void>
+  followUp: boolean
+  reportErrors: boolean
+} | undefined
 
 /**
  * Folders whose on-demand HEAD read is in flight (see `ensureGitHead`), each
@@ -335,6 +342,7 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
     conversations: [],
     conversationsLoading: true,
     conversationsError: null,
+    conversationListRevision: 0,
 
     branches: new Map(),
     gitHeads: new Map(),
@@ -347,6 +355,7 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       // newer than the snapshot they return.
       const seqAtRequest = folderMutationSeq
       const fetchId = ++folderFetchSeq
+      const epoch = backendEpoch
       try {
         const [openRaw, allRaw, groups] = await Promise.all([
           listOpenFolderDetails(),
@@ -366,7 +375,7 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
         // rather than merged: it is not "extra information", it is a strictly
         // earlier view of the same three lists, and applying it would undo the
         // newer one.
-        if (fetchId < lastAppliedFolderFetch) return
+        if (epoch !== backendEpoch || fetchId < lastAppliedFolderFetch) return
         lastAppliedFolderFetch = fetchId
         const live = (list: FolderDetail[]) =>
           removedFolderSeq.size === 0
@@ -395,20 +404,56 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       } catch (err) {
         console.error("[AppWorkspace] fetchFolders failed:", err)
       } finally {
-        set({ foldersLoading: false })
+        if (epoch === backendEpoch) set({ foldersLoading: false })
       }
     },
 
-    refreshConversations: async () => {
-      set({ conversationsLoading: true })
-      try {
-        const list = await listAllConversations()
-        set({ ...withConversations(list), conversationsError: null })
-      } catch (err) {
-        set({ conversationsError: toErrorMessage(err) })
-      } finally {
-        set({ conversationsLoading: false })
+    refreshConversations: ({ silent = false, afterCurrent = false } = {}) => {
+      const current = conversationRefresh
+      if (current) {
+        current.followUp ||= afterCurrent
+        if (!silent && !current.reportErrors) {
+          current.reportErrors = true
+          set({ conversationsLoading: true })
+        }
+        return current.promise
       }
+      if (!silent) set({ conversationsLoading: true })
+      const request = {
+        followUp: false,
+        reportErrors: !silent,
+        promise: Promise.resolve().then(async () => {
+          try {
+            do {
+              if (conversationRefresh !== request) return
+              request.followUp = false
+              try {
+                const list = await listAllConversations()
+                if (conversationRefresh !== request) return
+                // A refresh requested after a write can invalidate this snapshot.
+                if (!request.followUp) {
+                  set({
+                    ...withConversations(list.filter((row) => !deletedIds.has(row.id))),
+                    conversationsError: null,
+                    conversationListRevision: get().conversationListRevision + 1,
+                  })
+                }
+              } catch (err) {
+                if (conversationRefresh === request && request.reportErrors && !request.followUp) {
+                  set({ conversationsError: toErrorMessage(err) })
+                }
+              }
+            } while (conversationRefresh === request && request.followUp)
+          } finally {
+            if (conversationRefresh === request) {
+              conversationRefresh = undefined
+              if (request.reportErrors) set({ conversationsLoading: false })
+            }
+          }
+        }),
+      }
+      conversationRefresh = request
+      return request.promise
     },
 
     getFolder: (id) => get().allFolders.find((f) => f.id === id),
@@ -907,10 +952,8 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
  * lifetime and is never reset.
  */
 export function resetAppWorkspaceStore() {
-  // NOTE: this clears state only; `fetchFolders` / `refreshConversations` have no
-  // backend epoch, so a pre-reset in-flight fetch could re-commit stale data. Moot
-  // today (the backend-identity guard never fires); a real in-place backend switch
-  // would need per-store fetch epochs. See `RemoteConnectionGate`.
+  backendEpoch++
+  conversationRefresh = undefined
   deletedIds.clear()
   removedFolderSeq.clear()
   deletedGroupSeq.clear()

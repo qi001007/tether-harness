@@ -80,8 +80,11 @@ test('the node console serves session transcripts so local devices do not 404', 
 
 test('errors render as a dismissible overlay instead of pushing the page down', () => {
   assert.match(source, /const renderToasts = \(\) => \{/)
-  assert.match(source, /position: 'absolute', bottom: 14, right: 12, zIndex: 85/)
+  // Fixed to the bottom-right corner and out of flow, so the real error card
+  // floats over the layout instead of pushing the page down.
+  assert.match(source, /position: 'fixed', bottom: 16, right: 16, zIndex: 85/)
   assert.match(source, /'aria-label': '关闭提示'/)
+  assert.doesNotMatch(source, /position: 'absolute', bottom: 14, right: 12, zIndex: 85/)
   assert.match(source, /setProjectsError\(''\)/)
   assert.doesNotMatch(source, /notice \? h\('div', \{ style: \{ padding: '6px 14px'/)
   assert.doesNotMatch(source, /projectsError \? h\('div', \{ role: 'alert', style: \{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 14px'/)

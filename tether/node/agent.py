@@ -15,6 +15,7 @@ import os
 import platform
 import random
 import re
+import secrets
 import sqlite3
 import ssl
 import sys
@@ -26,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import websockets
 from dotenv import load_dotenv
@@ -40,7 +41,7 @@ from .terminal import TerminalService
 from .apps import AppCatalog
 from .acp import AcpService
 from .dsh_sessions import DshSessionStore
-from .dsh_rpc import DshRpcClient
+from .dsh_rpc import DshRpcClient, DshRpcError
 from .debian_package_update import (DebianPackageUpdateError, DebianPackageUpdater,
                                     OWNER as DEBIAN_PACKAGE_UPDATE_OWNER)
 from .native_surface import NativeSurface, NativeSurfaceError
@@ -83,6 +84,7 @@ TERMINAL = ("completed", "cancelled", "failed", "unknown")
 # long without a restart the gate is cleared so one stuck update cannot block
 # every later check and update until the Node is restarted by hand.
 UPDATE_APPLY_STALE_SECONDS = 600.0
+NATIVE_DSH_START_TIMEOUT = 25.0
 
 
 class _RejectUpdateBridgeRedirects(urllib.request.HTTPRedirectHandler):
@@ -329,7 +331,7 @@ class Node:
                             data_dir=self.data_dir,
                             workspaces_root=self.workspaces_root,
                             dsh_home=self.native_dsh_home)
-        start_project_sync(self.fs.agents_runtime)
+        start_project_sync(self.fs.agents_runtime, fs_service=self.fs)
         self.direct = DirectApi(self.fs.dispatch, stream=self.fs)
         self._direct_started = False
         self.fs.direct = self.direct
@@ -348,10 +350,11 @@ class Node:
             self.native_dsh_home, device_fs=self.fs,
             fallback_homes=(web_home,) if web_home is not None else ())
         self.fs.service_access.native_surface = self.native_surface
-        self.dsh_rpc = DshRpcClient(
-            self.native_dsh_home,
-            fallback_homes=(web_home,) if web_home is not None else ())
-        self.fs.dsh_rpc = self.dsh_rpc
+        self.native_dsh_rpc = DshRpcClient(surface_url=self.native_surface.local_url,
+                                           start_host=self._start_native_dsh)
+        self.fs.dsh_rpc = self.native_dsh_rpc
+        self.fs.dsh_account_surface = self.native_surface
+        self.fs.dsh_upgrade_busy = lambda: self._update_busy_reason("plugin")
         self.remote_desktop = None
         self.remote_desktop_error = "meshcentral_runtime_missing"
         node_executable = os.environ.get("TETHER_NODEJS_EXE", "")
@@ -466,6 +469,31 @@ class Node:
 
     def _active_plugin_home(self) -> Path:
         return self.native_surface.active_home() or Path(self.native_dsh_home)
+
+    def _start_native_dsh(self, rpc_ready: Callable[[str, float], bool]) -> str:
+        """Use the same node launch operations as the APP's DSH entry."""
+        deadline = time.monotonic() + NATIVE_DSH_START_TIMEOUT
+        try:
+            desktop = self.fs.dispatch("dsh_status", {})
+            mode = "dsh" if desktop["running"] or desktop["installed"] else "dsh_web"
+            status = self.fs.dispatch(f"{mode}_start", {})
+            home, profile = ((self.fs.dsh_desktop.dsh_home, "desktop") if mode == "dsh"
+                             else (self.fs.dsh_web.dsh_home, "web"))
+            while True:
+                if status.get("error") and not status.get("running") and not status.get("installing"):
+                    raise DshRpcError(status["error"], status.get("error_code") or "dsh_start_failed")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise DshRpcError("DSH native RPC did not become ready after startup", "dsh_start_timeout")
+                auth_url = self.native_surface.local_url(home=home, profile=profile, deadline=deadline)
+                if auth_url and rpc_ready(auth_url, deadline):
+                    return auth_url
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(0.5, remaining))
+                    status = self.fs.dispatch(f"{mode}_status", {})
+        except FsError as exc:
+            raise DshRpcError(str(exc), exc.code) from exc
 
     async def _warm_updates(self) -> None:
         await asyncio.sleep(2)
@@ -1783,13 +1811,25 @@ def main() -> None:
                 workspaces_root=workspaces_root, data_dir=Path(args.db).resolve().parent,
                 user_token=args.user_token)
     console_server = None
+    native_token = secrets.token_urlsafe(32)
     try:
         console_server = local_console.start(store, args.device, args.console_port,
-                                             api=node, token=args.local_api_token)
+                                             api=node, token=args.local_api_token, native_token=native_token)
         mode = "local API" if args.local_api_token else "read-only"
         log(f"[console] http://127.0.0.1:{args.console_port} ({mode}, local)")
     except OSError as exc:
         log(f"[console] not started: {exc}")
+    if console_server is not None:
+        runtime = node.fs.agents_runtime
+        port = console_server.server_address[1]
+        device = urllib.parse.quote(args.device, safe="")
+        try:
+            runtime._atomic_write_text(runtime.data_dir / ".native-dsh-node.json", json.dumps({
+                "url": f"http://127.0.0.1:{port}/api/devices/{device}/dsh/native",
+                "token": native_token,
+            }))
+        except OSError as exc:
+            log(f"[console] native DSH descriptor not published: {exc}")
     identity_published = False
     try:
         node.fs.start_mesh_supervisor()

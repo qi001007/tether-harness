@@ -47,10 +47,11 @@ export interface TetherAccountsListResult {
   live?: string[]
   loginMode?: "device" | "command" | "snapshot"
   loginCommand?: string
+  liveAccount?: { state: "verified" | "unknown"; profileId: string; email?: string }
 }
 
 export interface TetherAccountLoginStartResult {
-  mode: "device" | "command" | "snapshot"
+  mode: "device" | "loopback" | "command" | "snapshot"
   loginId?: string
   status?: string
   url?: string
@@ -90,6 +91,8 @@ export interface TetherAgentAccountsParams {
   name?: string
   loginId?: string
   fresh?: boolean
+  startRequestId?: string
+  mode?: "loopback"
 }
 
 const RESULT_TYPE = "tether:agent-accounts-result"
@@ -105,6 +108,9 @@ const pending = new Map<string, PendingEntry>()
 let listening = false
 
 function onMessage(event: MessageEvent) {
+  const mode = tetherPickMode()
+  if (mode === "iframe" ? event.source !== window.parent
+    : event.source !== window || event.origin !== window.location.origin) return
   const data = event?.data
   if (!data || typeof data !== "object") return
   const msg = data as Record<string, unknown>
@@ -158,13 +164,13 @@ export function requestTetherAgentAccounts<T = unknown>(
     return Promise.reject(new Error("Tether host bridge is unavailable"))
   }
   listen()
-  const id = randomUUID()
+  const id = op === "login_start" && params.startRequestId ? params.startRequestId : randomUUID()
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       if (pending.delete(id)) {
         reject(new Error("Tether account request timed out"))
       }
-    }, REQUEST_TIMEOUT_MS)
+    }, op === "login_start" ? 35_000 : REQUEST_TIMEOUT_MS)
     pending.set(id, {
       resolve: resolve as (value: unknown) => void,
       reject,
@@ -173,15 +179,18 @@ export function requestTetherAgentAccounts<T = unknown>(
 
     if (mode === "iframe") {
       try {
+        const { agent, loginId, ...rest } = params
+        const args = { ...rest, ...(loginId ? { login_id: loginId } : {}) }
         window.parent.postMessage(
           {
             type: "tether:agent-accounts",
             id,
             op,
-            ...(params.agent ? { agent: params.agent } : {}),
+            args,
+            ...(agent ? { agent } : {}),
             ...(params.profile ? { profile: params.profile } : {}),
             ...(params.name ? { name: params.name } : {}),
-            ...(params.loginId ? { loginId: params.loginId } : {}),
+            ...(loginId ? { login_id: loginId } : {}),
             ...(params.fresh === true ? { fresh: true } : {}),
           },
           "*"
@@ -203,6 +212,8 @@ export function requestTetherAgentAccounts<T = unknown>(
     if (params.profile) hashParams.set("profile", params.profile)
     if (params.name) hashParams.set("name", params.name)
     if (params.loginId) hashParams.set("login_id", params.loginId)
+    if (op === "login_cancel" && params.startRequestId) hashParams.set("startRequestId", params.startRequestId)
+    if (params.mode) hashParams.set("mode", params.mode)
     if (params.fresh === true) hashParams.set("fresh", "1")
     window.location.hash = hashParams.toString()
   })

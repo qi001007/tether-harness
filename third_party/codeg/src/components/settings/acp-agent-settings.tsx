@@ -1,6 +1,9 @@
 "use client"
 
 import { isOpenCodeV1Release, SEMVER_PATTERN } from "@/lib/agent-version"
+import { tetherPickMode } from "@/lib/tether-folder-pick"
+import { hasTetherAccountsBridge } from "@/lib/tether-agent-accounts"
+import { TetherAgentAccountsPanel } from "@/components/workspace/tether-agent-accounts-panel"
 import {
   useCallback,
   useEffect,
@@ -4870,6 +4873,21 @@ export function AcpAgentSettings({
   const rawTranslator = t as unknown as AcpTranslator
   acpTranslator = (key, values) => rawTranslator(key, values)
   const searchParams = useSearchParams()
+  const tetherEmbedded = tetherPickMode() !== ""
+  const [tetherAccountsReady, setTetherAccountsReady] = useState(hasTetherAccountsBridge)
+  useEffect(() => {
+    if (!tetherEmbedded) return
+    const update = (event: MessageEvent) => {
+      const mode = tetherPickMode()
+      if (mode === "iframe" ? event.source !== window.parent
+        : event.source !== window || event.origin !== window.location.origin) return
+      if (event.data?.type === "tether:sync-settings" && typeof event.data.agentAccountsBridge === "boolean") {
+        setTetherAccountsReady(event.data.agentAccountsBridge)
+      }
+    }
+    window.addEventListener("message", update)
+    return () => window.removeEventListener("message", update)
+  }, [tetherEmbedded])
   const [agents, setAgents] = useState<AcpAgentInfo[]>([])
   const [loadingAgents, setLoadingAgents] = useState(true)
   const [addCustomOpen, setAddCustomOpen] = useState(false)
@@ -8498,34 +8516,42 @@ export function AcpAgentSettings({
     }
   }, [selectedAgent, codexLoginStatus, cancelCodexDeviceLogin])
 
+  const heading = (
+    <div className="flex items-center justify-between gap-3 pb-4">
+      <div>
+        <h2 className="text-base font-semibold">{t("title")}</h2>
+        <p className="text-xs text-muted-foreground mt-1">
+          {t("description")}
+        </p>
+      </div>
+      <Button
+        variant="outline"
+        size="sm"
+        className="h-8 text-xs shrink-0"
+        disabled={loadingAgents}
+        onClick={() => setAddCustomOpen(true)}
+      >
+        <Plus className="h-3.5 w-3.5 mr-1" />
+        {t("addCustomAgent")}
+      </Button>
+    </div>
+  )
+
   if (loadingAgents) {
     return (
-      <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
-        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-        {t("loadingAgents")}
+      <div className="h-full flex flex-col p-3 md:p-4">
+        {heading}
+        <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          {t("loadingAgents")}
+        </div>
       </div>
     )
   }
 
   return (
     <div className="h-full flex flex-col p-3 md:p-4">
-      <div className="flex items-center justify-between gap-3 pb-4">
-        <div>
-          <h2 className="text-base font-semibold">{t("title")}</h2>
-          <p className="text-xs text-muted-foreground mt-1">
-            {t("description")}
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8 text-xs shrink-0"
-          onClick={() => setAddCustomOpen(true)}
-        >
-          <Plus className="h-3.5 w-3.5 mr-1" />
-          {t("addCustomAgent")}
-        </Button>
-      </div>
+      {heading}
 
       <AddCustomAgentDialog
         open={addCustomOpen}
@@ -9158,7 +9184,12 @@ export function AcpAgentSettings({
                       </p>
                     </div>
 
-                    {selectedDraft.codexAuthMode === "chatgpt_subscription" && (
+                    {selectedDraft.codexAuthMode === "chatgpt_subscription" && tetherEmbedded && (
+                      tetherAccountsReady
+                        ? <TetherAgentAccountsPanel agentType="codex" hostBridgeReady />
+                        : <p className="text-xs text-muted-foreground">{t("codex.chatgptSubscriptionHint")}</p>
+                    )}
+                    {selectedDraft.codexAuthMode === "chatgpt_subscription" && !tetherEmbedded && (
                       <div className="space-y-2">
                         {hasCodexChatgptTokens(
                           selectedDraft.codexAuthJsonText
@@ -13378,7 +13409,7 @@ base_url = "https://api.openai.com/v1"`}
               </div>
             </div>
           ) : (
-            <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
+            <div className="p-4 text-xs text-muted-foreground">
               {t("emptyNoAgent")}
             </div>
           )}

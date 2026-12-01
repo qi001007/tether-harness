@@ -401,7 +401,7 @@ export function ComposerInvocationsPopup({
         pointerEvents: "auto",
       }}
       data-placement={pos?.placement}
-      className="flex max-h-[min(16rem,40dvh)] flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-lg"
+      className="flex max-h-[min(16rem,40dvh)] flex-col overflow-hidden tether-menu-surface"
     >
       <div ref={listRef} className="flex-1 overflow-y-auto p-1">
         {inv.commands.map((cmd, i) => (

@@ -2299,10 +2299,10 @@ describe("TabProvider tab groups", () => {
     expect(groupOfId("conv-1-codex-1")).not.toBe(movedGroup)
   })
 
-  // Drafts are device-local (no DB row before the first send), so without the
-  // blob carrying them a "conversation | new conversation" split lost the whole
-  // right-hand group on restart: no members → normalizeTree collapses it.
-  it("restores draft tabs into their own groups, keeping a draft-only group alive", async () => {
+  // Drafts are device-local (no DB row before the first send), so a draft with
+  // unsent composer content keeps its "conversation | new conversation" group
+  // alive across restart, whereas a blank draft is dropped on cold start.
+  it("restores non-blank draft tabs into their own groups, keeping a draft-only group alive", async () => {
     const first = await renderWithTabs([tabItem(1, 1, true)])
     const home = leaves()[0]
     act(() => {
@@ -2311,6 +2311,12 @@ describe("TabProvider tab groups", () => {
     const g1 = newLeafBeside(home)
     const draft = store().rawTabs.find((t) => t.conversationId == null)!
     expect(groupOfId(draft.id)).toBe(g1)
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(draft.id), {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "unsent" }] },
+      ],
+    })
 
     const blob = JSON.parse(localStorage.getItem("workspace:tab-groups:v1")!)
     expect(blob.drafts).toHaveLength(1)
@@ -2331,6 +2337,24 @@ describe("TabProvider tab groups", () => {
     // Draft focus is device-local state; it comes back with the draft.
     expect(store().activeTabId).toBe(draft.id)
     expect(store().groupSelection[g1]).toBe(draft.id)
+  })
+
+  it("drops blank drafts without composer content across a restart and collapses their group", async () => {
+    const first = await renderWithTabs([tabItem(1, 1, true)])
+    act(() => {
+      store().splitTab("conv-1-codex-1", "right", { move: false })
+    })
+    expect(selectIsSplit(store())).toBe(true)
+
+    first.unmount()
+    act(() => {
+      resetTabStore()
+    })
+    await renderWithTabs([tabItem(1, 1, true)])
+
+    expect(store().rawTabs.map((t) => t.id)).toEqual(["conv-1-codex-1"])
+    expect(selectIsSplit(store())).toBe(false)
+    expect(store().activeTabId).toBe("conv-1-codex-1")
   })
 
   // A transient backend failure must not be mistaken for "the user closed
@@ -2398,6 +2422,12 @@ describe("TabProvider tab groups", () => {
     })
     const g1 = newLeafBeside(home)
     const draft = store().rawTabs.find((t) => t.conversationId == null)!
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(draft.id), {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "wip" }] },
+      ],
+    })
 
     first.unmount()
     act(() => {
@@ -2431,6 +2461,13 @@ describe("TabProvider tab groups", () => {
     act(() => {
       store().splitTab("conv-1-codex-1", "right", { move: false })
     })
+    const draft = store().rawTabs.find((t) => t.conversationId == null)!
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(draft.id), {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "wip" }] },
+      ],
+    })
     first.unmount()
     act(() => {
       resetTabStore()
@@ -2456,6 +2493,12 @@ describe("TabProvider tab groups", () => {
       store().openNewConversationTab(2, "/other", { targetGroup: home })
     })
     const draft = store().rawTabs.find((t) => t.conversationId == null)!
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(draft.id), {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "wip" }] },
+      ],
+    })
     act(() => {
       store().splitTab("conv-1-codex-1", "right", { move: true })
     })

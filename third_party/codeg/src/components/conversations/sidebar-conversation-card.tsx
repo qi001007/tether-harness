@@ -23,6 +23,7 @@ import {
   SquareTerminal,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
+
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { useTabStore } from "@/contexts/tab-context"
 import { emitAttachSessionToSession } from "@/lib/session-attachment-events"
@@ -312,20 +313,11 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
     setRenameOpen(false)
   }, [renameValue, conversation.id, conversation.title, onRename])
 
+  const { id, agent_type, folder_id } = conversation
   const handleDeleteConfirm = useCallback(async () => {
-    await onDelete(
-      conversation.id,
-      conversation.agent_type,
-      conversation.folder_id
-    )
+    await onDelete(id, agent_type, folder_id)
     setDeleteOpen(false)
-  }, [
-    conversation.id,
-    conversation.agent_type,
-    conversation.folder_id,
-    onDelete,
-  ])
-
+  }, [id, agent_type, folder_id, onDelete])
   const status = conversation.status as ConversationStatus
   const isRunning = status === "in_progress"
   const isCancelled = status === "cancelled"
@@ -809,18 +801,22 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("deleteConversationTitle")}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {t("deleteConversationTitle")}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {t("deleteConversationDescription", {
-                title:
-                  formatConversationTitle(conversation.title) ||
-                  t("untitledConversation"),
-              })}
+              {t(
+                "deleteConversationDescription",
+                { title: formatConversationTitle(conversation.title) || t("untitledConversation") }
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDeleteConfirm}>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={handleDeleteConfirm}
+            >
               {t("delete")}
             </AlertDialogAction>
           </AlertDialogFooter>

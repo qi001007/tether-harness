@@ -1,5 +1,7 @@
 import { TargetFileExplorer } from './target-file-explorer.js'
 import { createGlyph } from './tether-glyph.js'
+import { DIALOG_TOKENS, MOTION_TOKENS } from './design-tokens.js'
+import { overlayMotionDuration, UI_OVERLAY_MOTION_CSS } from './ui-overlays.js'
 
 function targetJoinPath(parent, name) {
   const base = String(parent || '')
@@ -75,7 +77,27 @@ export function TetherFolderPickDialog({
   // a ref.
   const io = React.useRef({ post, api, device, loadRoots, listDirectory })
   io.current = { post, api, device, loadRoots, listDirectory }
-  const cancel = React.useCallback(() => onDone(''), [onDone])
+  const [visible, setVisible] = React.useState(false)
+  const [closing, setClosing] = React.useState(false)
+  const completedRef = React.useRef(false)
+  const closeTimerRef = React.useRef(null)
+  React.useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), 0)
+    return () => {
+      clearTimeout(timer)
+      if (closeTimerRef.current !== null) clearTimeout(closeTimerRef.current)
+    }
+  }, [])
+  const finish = React.useCallback((...args) => {
+    if (completedRef.current) return
+    completedRef.current = true
+    setClosing(true)
+    closeTimerRef.current = setTimeout(
+      () => onDone(...args),
+      overlayMotionDuration(DIALOG_TOKENS.exit)
+    )
+  }, [onDone])
+  const cancel = React.useCallback(() => finish(''), [finish])
 
   React.useEffect(() => {
     const onKeyDown = (event) => { if (event && event.key === 'Escape') cancel() }
@@ -185,7 +207,7 @@ export function TetherFolderPickDialog({
         return dirs.length ? dirs : (canConfirm ? [path] : [])
       })()
       : (canConfirm ? [path] : [])
-  const canPick = chosen.length > 0 && !busy
+  const canPick = chosen.length > 0 && !busy && !closing
   const confirmLabel = fileMode
     ? (chosen.length > 1 ? '选择文件（' + chosen.length + '）' : '选择文件')
     : multiple
@@ -202,21 +224,30 @@ export function TetherFolderPickDialog({
     height: 28, padding: '0 12px', border: '1px solid ' + C.line, borderRadius: 6,
     background: C.bg, color: C.sub, fontSize: 12, cursor: 'pointer'
   }
+  const shown = visible && !closing
+  const motionDuration = closing ? DIALOG_TOKENS.exit : DIALOG_TOKENS.enter
   return h('div', {
+    className: 'tether-ui-dialog-backdrop tether-dialog-backdrop',
     style: {
       position: 'fixed', inset: 0, zIndex: 2147483000, display: 'flex',
       alignItems: 'center', justifyContent: 'center', padding: 24,
-      background: 'rgba(16, 24, 40, 0.45)'
+      background: 'rgba(16, 24, 40, 0.42)', opacity: shown ? 1 : 0,
+      transition: 'opacity ' + motionDuration + ' var(--tether-ease, ' + DIALOG_TOKENS.ease + ')'
     },
     onClick: (event) => { if (event && event.target === event.currentTarget) cancel() }
   },
+    h('style', null, UI_OVERLAY_MOTION_CSS),
     h('div', {
       role: 'dialog', 'aria-modal': 'true', 'aria-label': dialogTitle,
+      className: 'tether-ui-dialog-panel tether-dialog-surface',
       onClick: (event) => { if (event && typeof event.stopPropagation === 'function') event.stopPropagation() },
       style: {
         width: 'min(880px, 100%)', height: 'min(600px, 100%)', display: 'flex', flexDirection: 'column',
-        overflow: 'hidden', background: C.bg, color: C.ink, border: '1px solid ' + C.line, borderRadius: 12,
-        boxShadow: 'var(--dsw-elevation-panel, 0 24px 64px rgba(16, 24, 40, 0.28))', font: 'inherit'
+        overflow: 'hidden', background: C.bg, color: C.ink, border: '1px solid ' + C.line, borderRadius: 16,
+        boxShadow: 'var(--dsw-elevation-panel, 0 24px 64px rgba(16, 24, 40, 0.28))', font: 'inherit',
+        opacity: shown ? 1 : 0,
+        transform: shown ? 'translate3d(0, 0, 0) scale(1)' : 'translate3d(0, 6px, 0) scale(0.98)',
+        transition: 'opacity ' + motionDuration + ' var(--tether-ease, ' + DIALOG_TOKENS.ease + '), transform ' + motionDuration + ' var(--tether-ease, ' + DIALOG_TOKENS.ease + ')'
       }
     },
       h('div', {
@@ -243,7 +274,7 @@ export function TetherFolderPickDialog({
         loading: busy,
         error,
         onDismissError: () => setError(''),
-        disabled: busy,
+        disabled: busy || closing,
         placeholder: '从左侧选择工作区或磁盘',
         emptyText: '空文件夹',
         sort,
@@ -266,7 +297,7 @@ export function TetherFolderPickDialog({
         onOpen: (item) => {
           if (!item) return
           if (item.dir) { void enter(item.path); return }
-          if (fileMode) onDone([item.path], [item])
+          if (fileMode) finish([item.path], [item])
         },
         onRefresh: (next) => { void enter(next) },
         fileIcon,
@@ -279,7 +310,7 @@ export function TetherFolderPickDialog({
       },
         h('button', { type: 'button', onClick: cancel, style: mutedButton }, '取消'),
         h('button', {
-          type: 'button', disabled: !canPick, onClick: () => onDone(chosen, chosenEntries()),
+          type: 'button', disabled: !canPick, onClick: () => finish(chosen, chosenEntries()),
           style: {
             height: 28, padding: '0 14px', border: 0, borderRadius: 6, background: C.primary, color: C.onPrimary,
             fontSize: 12, cursor: !canPick ? 'default' : 'pointer', opacity: !canPick ? 0.55 : 1

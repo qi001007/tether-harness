@@ -1,8 +1,32 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import enMessages from "@/i18n/messages/en.json"
+import type { ReactNode } from "react"
+import type { AcpAgentInfo, PreflightResult } from "@/lib/types"
+
+type MockAgent = Pick<AcpAgentInfo, "agent_type" | "name" | "enabled" | "available" | "env"> & {
+  distribution_type: string
+}
+
+const herdrProbe = vi.fn()
+const herdrCapabilities = {
+  herdr_installed: true, herdr_pending_panes: 1, herdr_empty_workspace: 1, herdr_native_agent_start: 1,
+}
+
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/transport")>(),
+  getTransport: () => ({}),
+}))
 
 const mocks = vi.hoisted(() => ({
   project: { id: 7, kind: "project", name: "Selected", path: "D:/work/selected" },
@@ -10,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   allFolders: [] as Array<{ id: number; kind: string; name: string; path: string }>,
   activeFolder: null as { id: number; kind: string; name: string; path: string } | null,
   requestedProjectId: null as number | null,
+  requestedTargetGroup: null as string | null,
   requestedConfigTab: null as "agent" | "providers" | "mcp" | "skills" | null,
   agent: {
     agent_type: "codex",
@@ -19,20 +44,36 @@ const mocks = vi.hoisted(() => ({
     env: {},
     distribution_type: "system",
   },
+  switchAgent: {
+    agent_type: "codex",
+    name: "Codex",
+    enabled: true,
+    available: true,
+    env: {},
+    distribution_type: "system",
+  },
+  includeSwitchAgent: false,
+  extraAgents: [] as MockAgent[],
   openNewConversationTab: vi.fn(),
   openTerminalTab: vi.fn(),
   openSplitTerminals: vi.fn(),
+  openHerdrTab: vi.fn(async () => true),
   openConversations: vi.fn(),
   clearRequestedConfigTab: vi.fn(),
   listModelProviders: vi.fn(async () => []),
   createModelProvider: vi.fn(async () => ({ id: 99 })),
-  acpPreflight: vi.fn(async () => ({
-    agent_type: "codex",
-    agent_name: "Codex",
-    passed: true,
-    checks: [],
-    adapter: null,
-  })),
+  refreshAgents: vi.fn(async () => {}),
+  acpListAgents: vi.fn<() => Promise<MockAgent[]>>(),
+  acpUpdateSystemAgent: vi.fn(),
+  acpPreflight: vi.fn<(agentType: string, forceRefresh?: boolean) => Promise<PreflightResult>>(
+    async () => ({
+      agent_type: "codex",
+      agent_name: "Codex",
+      passed: true,
+      checks: [],
+      adapter: null,
+    })
+  ),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
 }))
@@ -48,6 +89,7 @@ vi.mock("@/contexts/tab-context", () => ({
     openNewConversationTab: mocks.openNewConversationTab,
     openTerminalTab: mocks.openTerminalTab,
     openSplitTerminals: mocks.openSplitTerminals,
+    openHerdrTab: mocks.openHerdrTab,
   }),
   useTabStore: (selector: (state: unknown) => unknown) =>
     selector({
@@ -60,7 +102,7 @@ vi.mock("@/contexts/workbench-route-context", () => ({
     openConversations: mocks.openConversations,
     requestedAgentType: null,
     requestedProjectId: mocks.requestedProjectId,
-    requestedTargetGroup: null,
+    requestedTargetGroup: mocks.requestedTargetGroup,
     requestedConfigTab: mocks.requestedConfigTab,
     clearRequestedConfigTab: mocks.clearRequestedConfigTab,
   }),
@@ -72,9 +114,29 @@ vi.mock("@/stores/app-workspace-store", () => ({
     }),
 }))
 vi.mock("zustand/react/shallow", () => ({ useShallow: (selector: unknown) => selector }))
-vi.mock("@/hooks/use-acp-agents", () => ({
-  useAcpAgents: () => ({ agents: [mocks.agent], refresh: vi.fn() }),
-}))
+vi.mock("@/hooks/use-acp-agents", async () => {
+  const { useMemo, useState } = await import("react")
+  return {
+    useAcpAgents: () => {
+      const { agent, switchAgent, includeSwitchAgent, extraAgents } = mocks
+      const fixture = useMemo(() => [
+        agent,
+        ...(includeSwitchAgent ? [switchAgent] : []),
+        ...extraAgents,
+      ], [agent, switchAgent, includeSwitchAgent, extraAgents])
+      const [published, setPublished] = useState<{ fixture: MockAgent[]; agents: MockAgent[] }>()
+      return {
+        agents: published?.fixture === fixture ? published.agents : fixture,
+        refresh: mocks.refreshAgents,
+        refreshRoster: async () => {
+          const agents = await mocks.acpListAgents()
+          setPublished({ fixture, agents })
+          return agents
+        },
+      }
+    },
+  }
+})
 vi.mock("@/components/agent-icon", () => ({ AgentIcon: () => null }))
 vi.mock("@/components/workbench/workbench-page-title", () => ({
   WorkbenchPageTitle: () => null,
@@ -145,42 +207,52 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 vi.mock("@/lib/api", () => ({
   acpDetectAgentLocalVersion: vi.fn(),
   acpDownloadAgentBinary: vi.fn(),
+  acpListAgents: mocks.acpListAgents,
   acpPreflight: mocks.acpPreflight,
   acpUpdateAgentConfig: vi.fn(),
   acpUpdateAgentPreferences: vi.fn(),
-  acpUpdateSystemAgent: vi.fn(),
+  acpUpdateSystemAgent: mocks.acpUpdateSystemAgent,
   codexPollDeviceCode: vi.fn(),
   codexRequestDeviceCode: vi.fn(),
   listModelProviders: mocks.listModelProviders,
   createModelProvider: mocks.createModelProvider,
 }))
 
-import { TetherAgentPage } from "./tether-agent-home"
+import { TetherAgentPage, __resetPreflightRuntime } from "./tether-agent-home"
 
 function renderHome(locale: "zh-CN" | "en" = "zh-CN") {
-  return render(
+  const wrapper = ({ children }: { children: ReactNode }) => (
     <NextIntlClientProvider
       locale={locale}
       messages={locale === "en" ? enMessages : zhMessages}
     >
-      <TetherAgentPage />
+      {children}
     </NextIntlClientProvider>
   )
+  const view = render(<TetherAgentPage />, { wrapper })
+  return { ...view, rerender: () => view.rerender(<TetherAgentPage />) }
 }
 
 afterEach(() => {
   cleanup()
+  __resetPreflightRuntime()
   vi.unstubAllGlobals()
   delete window.__tetherHostCapabilities
   window.history.replaceState({}, "", "/workspace")
   mocks.openNewConversationTab.mockReset()
   mocks.openTerminalTab.mockReset()
   mocks.openSplitTerminals.mockReset()
+  mocks.openHerdrTab.mockReset()
+  mocks.openHerdrTab.mockResolvedValue(true)
   mocks.openConversations.mockReset()
   mocks.clearRequestedConfigTab.mockReset()
   mocks.listModelProviders.mockReset()
   mocks.listModelProviders.mockResolvedValue([])
   mocks.createModelProvider.mockClear()
+  mocks.refreshAgents.mockReset()
+  mocks.acpListAgents.mockReset()
+  mocks.acpUpdateSystemAgent.mockReset()
+  mocks.extraAgents = []
   mocks.acpPreflight.mockReset()
   mocks.acpPreflight.mockResolvedValue({
     agent_type: "codex",
@@ -193,14 +265,32 @@ afterEach(() => {
   mocks.toastSuccess.mockReset()
   mocks.allFolders = [mocks.project, mocks.otherProject]
   mocks.activeFolder = mocks.project
-  mocks.requestedProjectId = null
+  mocks.requestedProjectId = mocks.project.id
+  mocks.requestedTargetGroup = null
   mocks.requestedConfigTab = null
 })
 
 beforeEach(() => {
+  herdrProbe.mockReset().mockReturnValue(herdrCapabilities)
+  const listeners = new Set<(reply: unknown) => void>()
+  vi.stubGlobal("__tetherHerdrBridge", {
+    send(request: { id: string }) {
+      const data = herdrProbe(request)
+      for (const listener of listeners) listener({ id: request.id, ok: true, data })
+    },
+    onReply(listener: (reply: unknown) => void) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  })
+  mocks.acpListAgents.mockImplementation(async () => [
+    mocks.agent,
+    ...(mocks.includeSwitchAgent ? [mocks.switchAgent] : []),
+    ...mocks.extraAgents,
+  ])
   mocks.allFolders = [mocks.project, mocks.otherProject]
   mocks.activeFolder = mocks.project
-  mocks.requestedProjectId = null
+  mocks.requestedProjectId = mocks.project.id
   mocks.requestedConfigTab = null
 })
 
@@ -236,7 +326,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       }
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "分屏终端" }))
+    fireEvent.click(screen.getByRole("menuitem", { name: /分屏终端/ }))
     expect(mocks.openSplitTerminals).toHaveBeenCalledWith(
       mocks.project.id,
       mocks.project.path,
@@ -253,11 +343,12 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       }
     )
     expect(window.location.hash).toBe("")
-    expect(screen.queryByRole("menuitem", { name: /Herdr/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Herdr/ })).not.toBeInTheDocument()
   })
 
-  it("uses the native sidebar's requested project for every launch mode including split terminals", () => {
+  it("uses the native sidebar's requested project for every launch mode including split terminals", async () => {
     mocks.requestedProjectId = mocks.otherProject.id
+    mocks.requestedTargetGroup = "split-b"
     renderHome()
 
     fireEvent.click(screen.getByRole("button", { name: "终端" }))
@@ -267,14 +358,18 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       expect.objectContaining({ initialCommand: "codex" })
     )
 
+    // Structured launch only unlocks once the real preflight reports passed.
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled()
+    })
     fireEvent.click(screen.getByRole("button", { name: "结构化" }))
     expect(mocks.openNewConversationTab).toHaveBeenCalledWith(
       mocks.otherProject.id,
       mocks.otherProject.path,
-      { forceAgent: "codex" }
+      { forceAgent: "codex", targetGroup: "split-b" }
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "分屏终端" }))
+    fireEvent.click(screen.getByRole("menuitem", { name: /分屏终端/ }))
     expect(mocks.openSplitTerminals).toHaveBeenCalledWith(
       mocks.otherProject.id,
       mocks.otherProject.path,
@@ -288,19 +383,20 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
   })
 
   it("keeps all launch modes disabled until a native project is selected", () => {
-    mocks.activeFolder = null
+    mocks.activeFolder = mocks.project
     mocks.requestedProjectId = null
     renderHome()
 
     expect(screen.getByText("从左侧选择或打开一个项目。")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "终端" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "结构化" })).toBeDisabled()
-    expect(screen.getByRole("button", { name: "分屏终端" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "更多终端选项" })).toBeDisabled()
     expect(mocks.openNewConversationTab).not.toHaveBeenCalled()
     expect(mocks.openSplitTerminals).not.toHaveBeenCalled()
   })
 
-  it("switches inline segmented tabs without mounting a nested drawer and renders read-only extensions overview", () => {
+  it("opens the configuration file overview inline and distinguishes scan results", async () => {
+    const scope = "当前设备的配置文件，不包含会话动态注入的工具"
     window.__tetherHostCapabilities = {
       extensionsOverview: {
         readonly: true,
@@ -310,9 +406,14 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
             label: "Codex CLI",
             readonly: true,
             mcp_count: 2,
-            mcp_servers: [{ name: "github", transport: "stdio" }],
+            mcp_servers: [{ name: "github" }, { name: "node_repl" }],
             skills_count: 10,
           },
+          { id: "dsh", label: "DSH", config_present: false, mcp_count: 0, skills_count: 0 },
+          { id: "qoder", label: "Qoder CLI", config_present: true, mcp_scan_error: true, mcp_count: 0, skills_count: 3 },
+          { id: "claude_code", label: "Claude CLI", config_present: true, mcp_count: 8, skills_scan_error: true, skills_count: 0,
+            mcp_servers: Array.from({ length: 8 }, (_, i) => ({ name: `server-${i + 1}` })) },
+          { id: "antigravity", label: "Antigravity", config_present: false, skills_scan_error: true, mcp_count: 0, skills_count: 0 },
         ],
       },
     }
@@ -325,16 +426,51 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     expect(screen.getByTestId("inline-providers")).toHaveTextContent("codex")
 
     fireEvent.click(screen.getByRole("tab", { name: "MCP 与 Skills" }))
-    expect(screen.getByTestId("extensions-readonly-overview")).toBeInTheDocument()
-    expect(screen.getByText("Codex CLI")).toBeInTheDocument()
-    expect(screen.getByText("github")).toBeInTheDocument()
+    const overview = within(screen.getByTestId("extensions-readonly-overview"))
+    const toggle = overview.getByRole("button", { name: "配置文件总览" })
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(overview.queryByText("Codex CLI")).not.toBeInTheDocument()
+    fireEvent.focus(overview.getByRole("button", { name: scope }))
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(scope)
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    const scrollArea = overview.getByRole("region", { name: "配置文件总览" })
+    expect(scrollArea).toHaveClass("max-h-64", "overflow-y-auto")
+    const fold = scrollArea.closest<HTMLElement>("[data-slot=collapsible-content]")!
+    expect(fold).toHaveClass("reply-fold-body", "reply-fold-enter")
+
+    const card = (label: string) => within(overview.getByText(label).parentElement!)
+    expect(card("Codex CLI").getByText("2 条 MCP 配置")).toBeInTheDocument()
+    expect(card("Codex CLI").getByText("github")).toBeInTheDocument()
+    expect(card("DSH").getByText("未检测到")).toBeInTheDocument()
+    expect(card("Qoder CLI").getByText("MCP · 未完整读取")).toBeInTheDocument()
+    expect(card("Qoder CLI").getByText("3 条 Skills 配置")).toBeInTheDocument()
+    const claude = card("Claude CLI")
+    expect(claude.getByText("Skills · 未完整读取")).toBeInTheDocument()
+    expect(claude.getByText("8 条 MCP 配置")).toBeInTheDocument()
+    expect(claude.getByText("server-6")).toBeInTheDocument()
+    expect(claude.queryByText("server-7")).not.toBeInTheDocument()
+    expect(claude.getByText("+2")).toBeInTheDocument()
+    expect(card("Antigravity").getByText("Skills · 未完整读取")).toBeInTheDocument()
+    expect(overview.queryByText(/^0 条/)).not.toBeInTheDocument()
+
+    // Give jsdom the shared stylesheet's exit animation so the real presence
+    // control retains the scroll area until animationend.
+    fold.style.animationName = "reply-fold-close"
+    fold.style.animationDuration = "160ms"
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(fold).toHaveAttribute("data-state", "closed")
+    expect(scrollArea).toBeInTheDocument()
+    fireEvent.animationEnd(fold)
+    expect(scrollArea).not.toBeInTheDocument()
     expect(screen.getByTestId("inline-mcp")).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Skills" }))
     expect(screen.getByTestId("inline-skills")).toBeInTheDocument()
   })
 
-  it("wires canonical deepseek agent to inline DeepSeekConfigPanel, flags missing API key, and updates status from real acpPreflight", async () => {
+  it("runs ACP preflight for DeepSeek and opens its inline configuration", async () => {
     const prevAgent = mocks.agent
     mocks.agent = {
       agent_type: "deepseek",
@@ -344,30 +480,27 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       env: {},
       distribution_type: "custom",
     }
-    mocks.acpPreflight.mockResolvedValueOnce({
-      agent_type: "deepseek",
-      agent_name: "DeepSeek Harness",
-      passed: false,
-      checks: [{ check_id: "node", label: "Node", status: "fail", message: "Node missing", fixes: [] }],
-      adapter: null,
-    })
     try {
       renderHome()
       await waitFor(() => {
-        expect(screen.getByText("预检未通过")).toBeInTheDocument()
+        expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled()
       })
-      expect(screen.getByRole("button", { name: "结构化" })).toBeDisabled()
-      expect(screen.getByText("Node missing")).toBeInTheDocument()
+      expect(mocks.acpPreflight).toHaveBeenCalledWith("deepseek", false)
+      expect(screen.queryByText("预检未通过")).not.toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "前往认证与模型" })).toBeInTheDocument()
 
       fireEvent.click(screen.getByRole("tab", { name: "认证与模型" }))
       expect(screen.getByTestId("inline-deepseek-config")).toBeInTheDocument()
       expect(screen.getByTestId("inline-deepseek-models")).toBeInTheDocument()
+      expect(
+        screen.getByText("填写 DEEPSEEK_API_KEY 并保存即可启用 DeepSeek Harness 对话与模型切换。")
+      ).toBeInTheDocument()
     } finally {
       mocks.agent = prevAgent
     }
   })
 
-  it("allows deepseek structured launch when acpPreflight passes even for backend-configured keys", async () => {
+  it("opens a structured DeepSeek conversation after ACP preflight passes", async () => {
     const prevAgent = mocks.agent
     mocks.agent = {
       agent_type: "deepseek",
@@ -380,9 +513,9 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     try {
       renderHome()
       await waitFor(() => {
-        expect(mocks.acpPreflight).toHaveBeenCalledWith("deepseek", false)
+        expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled()
       })
-      expect(screen.getAllByText("需配置 API Key").length).toBeGreaterThanOrEqual(1)
+      expect(mocks.acpPreflight).toHaveBeenCalledWith("deepseek", false)
       fireEvent.click(screen.getByRole("button", { name: "结构化" }))
       expect(mocks.openNewConversationTab).toHaveBeenCalledWith(
         mocks.project.id,
@@ -391,6 +524,486 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       )
     } finally {
       mocks.agent = prevAgent
+    }
+  })
+
+  it.each([
+    { available: false, key: "", status: "未装" },
+    { available: true, key: "", status: "需配置 API Key" },
+    { available: true, key: "test-key", status: "可用" },
+  ])("shows DeepSeek status $status before selection", async ({ available, key, status }) => {
+    mocks.extraAgents = [{
+      ...mocks.agent,
+      agent_type: "deepseek",
+      name: "DeepSeek Harness",
+      available,
+      env: { DEEPSEEK_API_KEY: key },
+    }]
+    renderHome()
+
+    const codex = screen.getByRole("button", { name: "Codex" })
+    const deepseek = screen.getByRole("button", { name: /^DeepSeek Harness/ })
+    await waitFor(() => expect(within(codex).getByTitle("可用")).toBeInTheDocument())
+    expect(codex).toHaveAttribute("data-active", "true")
+    if (available) {
+      expect(await within(deepseek).findByTitle(status)).toBeInTheDocument()
+      expect(mocks.acpPreflight).toHaveBeenCalledWith("deepseek", false)
+    } else {
+      expect(within(deepseek).getByText(status)).toBeInTheDocument()
+      expect(mocks.acpPreflight.mock.calls).toEqual([["codex", false]])
+    }
+
+    fireEvent.click(deepseek)
+    expect(screen.getByText(available ? status : "未安装")).toBeInTheDocument()
+  })
+
+  it("keeps structured launch closed and launches nothing while preflight is pending or fails", async () => {
+    let resolvePreflight: ((value: PreflightResult) => void) | null = null
+    mocks.acpPreflight.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePreflight = resolve
+        })
+    )
+    renderHome()
+
+    // Pending: the probe has started but has not answered yet.
+    await waitFor(() => {
+      expect(mocks.acpPreflight).toHaveBeenCalledWith("codex", false)
+    })
+    const structured = screen.getByRole("button", { name: "结构化" })
+    expect(structured).toBeDisabled()
+    expect(screen.queryByText("预检未通过")).not.toBeInTheDocument()
+    expect(screen.queryByTitle("预检未通过")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Codex" }).querySelector(
+      '[class~="bg-muted-foreground/35"]'
+    )).toBeInTheDocument()
+    fireEvent.click(structured)
+    expect(mocks.openNewConversationTab).not.toHaveBeenCalled()
+
+    // Failed: a real answer that is not a pass keeps the entry closed.
+    resolvePreflight!({
+      agent_type: "codex",
+      agent_name: "Codex",
+      passed: false,
+      checks: [],
+      adapter: null,
+    })
+    await waitFor(() => {
+      expect(screen.getByText("预检未通过")).toBeInTheDocument()
+    })
+    expect(structured).toBeDisabled()
+    fireEvent.click(structured)
+    expect(mocks.openNewConversationTab).not.toHaveBeenCalled()
+  })
+
+  it("probes all installed agents on entry and keeps another agent's probe alive during selection changes", async () => {
+    const prevSwitchAgent = mocks.switchAgent
+    const prevIncludeSwitchAgent = mocks.includeSwitchAgent
+    mocks.switchAgent = {
+      agent_type: "open_code",
+      name: "OpenCode",
+      enabled: true,
+      available: true,
+      env: {},
+      distribution_type: "system",
+    }
+    mocks.includeSwitchAgent = true
+    let resolveOpenCode: ((value: PreflightResult) => void) | null = null
+    mocks.acpPreflight.mockImplementation((agentType: string) => {
+      if (agentType !== "open_code") {
+        return Promise.resolve({
+          agent_type: agentType,
+          agent_name: agentType,
+          passed: true,
+          checks: [],
+          adapter: null,
+        })
+      }
+      return new Promise((resolve) => {
+        resolveOpenCode = resolve
+      })
+    })
+    try {
+      renderHome()
+      await waitFor(() => {
+        expect(mocks.acpPreflight.mock.calls).toEqual([
+          ["codex", false],
+          ["open_code", false],
+        ])
+      })
+      const codex = screen.getByRole("button", { name: "Codex" })
+      const openCode = screen.getByRole("button", { name: "OpenCode" })
+      expect(within(codex).getByTitle("可用")).toBeInTheDocument()
+      expect(within(openCode).queryByTitle("可用")).not.toBeInTheDocument()
+      fireEvent.click(openCode)
+      expect(screen.getByRole("button", { name: "结构化" })).toBeDisabled()
+      fireEvent.click(codex)
+
+      resolveOpenCode!({
+        agent_type: "open_code",
+        agent_name: "OpenCode",
+        passed: true,
+        checks: [],
+        adapter: null,
+      })
+      await waitFor(() => {
+        expect(within(openCode).getByTitle("可用")).toBeInTheDocument()
+      })
+      fireEvent.click(openCode)
+      expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled()
+      expect(mocks.acpPreflight).toHaveBeenCalledTimes(2)
+    } finally {
+      mocks.switchAgent = prevSwitchAgent
+      mocks.includeSwitchAgent = prevIncludeSwitchAgent
+    }
+  })
+
+  it.each([
+    { enabled: false, available: true },
+    { enabled: true, available: false },
+  ])("skips agents with eligibility $enabled/$available on entry and refresh", async (status) => {
+    const previousAgent = mocks.switchAgent
+    mocks.switchAgent = { ...previousAgent, agent_type: "open_code", name: "OpenCode", ...status }
+    mocks.includeSwitchAgent = true
+    try {
+      renderHome()
+      await waitFor(() => expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled())
+      fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+      await waitFor(() => {
+        expect(mocks.acpPreflight.mock.calls).toEqual([["codex", false], ["codex", true]])
+      })
+    } finally {
+      mocks.switchAgent = previousAgent
+      mocks.includeSwitchAgent = false
+    }
+  })
+
+  it("refreshes the roster and force-probes it without accepting superseded results", async () => {
+    const previousAgent = mocks.switchAgent
+    let resolveInitialProbe: ((value: PreflightResult) => void) | null = null
+    let resolveRegistry: ((agents: MockAgent[]) => void) | null = null
+    mocks.acpPreflight.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveInitialProbe = resolve })
+    )
+    mocks.acpListAgents.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveRegistry = resolve })
+    )
+    try {
+      const view = renderHome()
+      await waitFor(() => {
+        expect(mocks.acpPreflight).toHaveBeenCalledWith("codex", false)
+      })
+      const refreshButton = screen.getByRole("button", { name: "刷新" })
+      fireEvent.click(refreshButton)
+      expect(refreshButton).toBeDisabled()
+      expect(refreshButton).toHaveAttribute("aria-busy", "true")
+      expect(refreshButton.querySelector("svg")).toHaveClass("motion-safe:animate-spin")
+      expect(mocks.acpListAgents).toHaveBeenCalledOnce()
+      expect(mocks.refreshAgents).toHaveBeenCalledOnce()
+      expect(mocks.acpPreflight).toHaveBeenCalledTimes(1)
+      resolveRegistry!([
+        mocks.agent,
+        { ...previousAgent, agent_type: "open_code", name: "OpenCode" },
+      ])
+
+      await waitFor(() => {
+        const openCode = screen.getByRole("button", { name: "OpenCode" })
+        expect(within(openCode).getByTitle("可用")).toBeInTheDocument()
+        expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled()
+      })
+      expect(mocks.acpPreflight.mock.calls).toEqual([
+        ["codex", false],
+        ["codex", true],
+        ["open_code", true],
+      ])
+      await act(async () => {
+        resolveInitialProbe!({
+          agent_type: "codex",
+          agent_name: "Codex",
+          passed: false,
+          checks: [],
+          adapter: null,
+        })
+      })
+      expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled()
+      expect(screen.queryByTitle("预检未通过")).not.toBeInTheDocument()
+      expect(refreshButton).toBeEnabled()
+      expect(screen.queryByRole("button", { name: "Qoder" })).not.toBeInTheDocument()
+      mocks.switchAgent = { ...previousAgent, agent_type: "qoder", name: "Qoder" }
+      mocks.includeSwitchAgent = true
+      view.rerender()
+      expect(screen.getByRole("button", { name: "Qoder" })).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "OpenCode" })).not.toBeInTheDocument()
+    } finally {
+      mocks.switchAgent = previousAgent
+      mocks.includeSwitchAgent = false
+    }
+  })
+
+  it("bounds initial and refresh preflight concurrency and keeps refresh disabled until the last check", async () => {
+    mocks.extraAgents = ["Alpha", "Beta", "Gamma"].map((name) => ({
+      ...mocks.agent,
+      agent_type: name.toLowerCase(),
+      name,
+    }))
+    const finishProbes: Array<() => void> = []
+    mocks.acpPreflight.mockImplementation((agentType) => new Promise((resolve) => {
+      finishProbes.push(() => resolve({
+        agent_type: agentType,
+        agent_name: agentType,
+        passed: true,
+        checks: [],
+        adapter: null,
+      }))
+    }))
+    renderHome()
+    await waitFor(() => expect(mocks.acpPreflight).toHaveBeenCalledTimes(3))
+    await act(async () => finishProbes.shift()!())
+    expect(mocks.acpPreflight).toHaveBeenCalledTimes(4)
+    await act(async () => finishProbes.splice(0).forEach((finish) => finish()))
+
+    const refreshButton = screen.getByRole("button", { name: "刷新" })
+    fireEvent.click(refreshButton)
+    await waitFor(() => expect(mocks.acpPreflight).toHaveBeenCalledTimes(7))
+    expect(refreshButton).toBeDisabled()
+    fireEvent.click(refreshButton)
+    expect(mocks.acpListAgents).toHaveBeenCalledOnce()
+    await act(async () => finishProbes.shift()!())
+    expect(mocks.acpPreflight).toHaveBeenCalledTimes(8)
+    await act(async () => finishProbes.splice(0, 2).forEach((finish) => finish()))
+    expect(refreshButton).toBeDisabled()
+    await act(async () => finishProbes.shift()!())
+    expect(refreshButton).toBeEnabled()
+    expect(mocks.acpPreflight.mock.calls.slice(4).every(([, force]) => force)).toBe(true)
+  })
+
+  it("keeps the previous roster and verdict when refresh fails and shows one error", async () => {
+    mocks.acpListAgents.mockRejectedValueOnce(new Error("Service unavailable"))
+    renderHome()
+    await waitFor(() => expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled())
+
+    const refreshButton = screen.getByRole("button", { name: "刷新" })
+    fireEvent.click(refreshButton)
+    await waitFor(() => expect(refreshButton).toBeEnabled())
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith("加载失败：Service unavailable")
+    expect(mocks.acpPreflight.mock.calls).toEqual([["codex", false]])
+    expect(within(screen.getByRole("button", { name: "Codex" })).getByTitle("可用")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled()
+  })
+
+  it("keeps a transport failure neutral and leaves structured launch disabled", async () => {
+    let rejectProbe: ((reason: unknown) => void) | null = null
+    mocks.acpPreflight.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectProbe = reject
+        })
+    )
+    renderHome()
+    await waitFor(() => {
+      expect(mocks.acpPreflight).toHaveBeenCalledWith("codex", false)
+    })
+    expect(screen.getByRole("button", { name: "结构化" })).toBeDisabled()
+
+    await act(async () => {
+      rejectProbe!(new Error("probe could not start"))
+    })
+    expect(screen.queryByText("预检未通过")).not.toBeInTheDocument()
+    expect(screen.queryByTitle("预检未通过")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "结构化" })).toBeDisabled()
+  })
+
+  it("keeps the previous verdict when a refresh preflight fails or times out", async () => {
+    renderHome()
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled()
+    })
+    expect(mocks.acpPreflight).toHaveBeenLastCalledWith("codex", false)
+
+    mocks.acpPreflight.mockRejectedValueOnce(new Error("probe timed out"))
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled()
+    })
+
+    expect(mocks.acpPreflight).toHaveBeenLastCalledWith("codex", true)
+    // A transport failure must not erase the earlier pass.
+    expect(screen.getByRole("button", { name: "结构化" })).toBeEnabled()
+    expect(screen.queryByText("预检未通过")).not.toBeInTheDocument()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
+  it("reuses one preflight queue across mounts instead of doubling concurrency", async () => {
+    const prevExtra = mocks.extraAgents
+    mocks.extraAgents = ["Alpha", "Beta"].map((name) => ({
+      ...mocks.agent,
+      agent_type: name.toLowerCase(),
+      name,
+    }))
+    const finishProbes: Array<() => void> = []
+    mocks.acpPreflight.mockImplementation(
+      (agentType: string) =>
+        new Promise((resolve) => {
+          finishProbes.push(() =>
+            resolve({
+              agent_type: agentType,
+              agent_name: agentType,
+              passed: true,
+              checks: [],
+              adapter: null,
+            })
+          )
+        })
+    )
+    try {
+      const first = renderHome()
+      await waitFor(() => expect(mocks.acpPreflight).toHaveBeenCalledTimes(3))
+      first.unmount()
+
+      renderHome()
+      await act(async () => {})
+      // Re-entry reuses the three in-flight probes instead of starting three more.
+      expect(mocks.acpPreflight).toHaveBeenCalledTimes(3)
+
+      await act(async () =>
+        finishProbes.splice(0).forEach((finish) => finish())
+      )
+    } finally {
+      mocks.extraAgents = prevExtra
+    }
+  })
+
+  it("does not dispatch probes that were still queued when the page unmounted", async () => {
+    const prevExtra = mocks.extraAgents
+    mocks.extraAgents = ["Alpha", "Beta", "Gamma"].map((name) => ({
+      ...mocks.agent,
+      agent_type: name.toLowerCase(),
+      name,
+    }))
+    const finishProbes: Array<() => void> = []
+    mocks.acpPreflight.mockImplementation(
+      (agentType: string) =>
+        new Promise((resolve) => {
+          finishProbes.push(() =>
+            resolve({
+              agent_type: agentType,
+              agent_name: agentType,
+              passed: true,
+              checks: [],
+              adapter: null,
+            })
+          )
+        })
+    )
+    try {
+      const view = renderHome()
+      await waitFor(() => expect(mocks.acpPreflight).toHaveBeenCalledTimes(3))
+      view.unmount()
+
+      // Free one slot; the probe that was still queued must not start now.
+      await act(async () => finishProbes.shift()!())
+      expect(mocks.acpPreflight).toHaveBeenCalledTimes(3)
+
+      await act(async () =>
+        finishProbes.splice(0).forEach((finish) => finish())
+      )
+    } finally {
+      mocks.extraAgents = prevExtra
+    }
+  })
+
+  it("does not enqueue preflights when the roster arrives after unmount", async () => {
+    let resolveList: ((agents: MockAgent[]) => void) | null = null
+    mocks.acpListAgents.mockImplementationOnce(
+      () => new Promise<MockAgent[]>((resolve) => { resolveList = resolve })
+    )
+    const view = renderHome()
+    await waitFor(() =>
+      expect(mocks.acpPreflight).toHaveBeenCalledWith("codex", false)
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    expect(mocks.acpListAgents).toHaveBeenCalledOnce()
+    view.unmount()
+
+    await act(async () => resolveList!([mocks.agent]))
+    // Only the initial probe ran; the dead instance must not start a refresh probe.
+    expect(mocks.acpPreflight).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not enqueue a new preflight when an update finishes after unmount", async () => {
+    let finishInstall!: () => void
+    mocks.acpUpdateSystemAgent.mockReturnValueOnce(
+      new Promise<void>((resolve) => { finishInstall = resolve })
+    )
+    mocks.acpPreflight.mockResolvedValueOnce({
+      agent_type: "codex",
+      agent_name: "Codex",
+      passed: false,
+      checks: [],
+      adapter: null,
+    })
+    const view = renderHome()
+    fireEvent.click(await screen.findByRole("button", { name: "更新" }))
+    expect(mocks.acpUpdateSystemAgent).toHaveBeenCalledOnce()
+    view.unmount()
+
+    await act(async () => finishInstall())
+    expect(mocks.acpPreflight.mock.calls).toEqual([["codex", false]])
+  })
+
+  it("only cancels queued probes when the last subscribed instance unmounts", async () => {
+    const prevExtra = mocks.extraAgents
+    mocks.extraAgents = ["Alpha", "Beta", "Gamma"].map((name) => ({
+      ...mocks.agent,
+      agent_type: name.toLowerCase(),
+      name,
+    }))
+    const finishProbes: Array<() => void> = []
+    mocks.acpPreflight.mockImplementation(
+      (agentType: string) =>
+        new Promise((resolve) => {
+          finishProbes.push(() =>
+            resolve({
+              agent_type: agentType,
+              agent_name: agentType,
+              passed: true,
+              checks: [],
+              adapter: null,
+            })
+          )
+        })
+    )
+    try {
+      const first = renderHome()
+      const second = renderHome()
+      await waitFor(() => expect(mocks.acpPreflight).toHaveBeenCalledTimes(3))
+
+      // Queue a forced Codex probe on the first instance. The second instance
+      // subscribed to Codex before the forced probe replaced the pending one.
+      const firstPage = within(first.container)
+      await act(async () => fireEvent.click(firstPage.getByRole("button", { name: "检测" })))
+      expect(mocks.acpPreflight).toHaveBeenCalledTimes(3)
+      first.unmount()
+      // The queued fourth probe is still subscribed by the second instance, so
+      // freeing a slot must still dispatch it instead of cancelling it.
+      await act(async () => finishProbes.shift()!())
+      expect(mocks.acpPreflight).toHaveBeenCalledTimes(4)
+      expect(mocks.acpPreflight).toHaveBeenLastCalledWith("gamma", false)
+      await act(async () => finishProbes.shift()!())
+      expect(mocks.acpPreflight).toHaveBeenCalledTimes(5)
+      expect(mocks.acpPreflight).toHaveBeenLastCalledWith("codex", true)
+
+      await act(async () =>
+        finishProbes.splice(0).forEach((finish) => finish())
+      )
+      const secondPage = within(second.container)
+      expect(secondPage.getByRole("button", { name: "结构化" })).toBeEnabled()
+      fireEvent.click(secondPage.getByRole("button", { name: "Gamma" }))
+      expect(secondPage.getByRole("button", { name: "结构化" })).toBeEnabled()
+    } finally {
+      mocks.extraAgents = prevExtra
     }
   })
 
@@ -417,7 +1030,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     renderHome("en")
     expect(screen.getByRole("button", { name: "Structured" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Terminal" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Split Terminals" })).toBeInTheDocument()
+    expect(screen.getByRole("menuitem", { name: "Split Terminals" })).toBeInTheDocument()
     expect(screen.getByRole("tab", { name: "Auth & Models" })).toBeInTheDocument()
   })
 
@@ -442,15 +1055,73 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     expect(mocks.createModelProvider).not.toHaveBeenCalled()
   })
 
-  it("passes selected agentType to SkillsSettings and launches Herdr from dropdown when available", () => {
+  it("opens the Herdr workspace from Claude Code without a vendor CLI and from DeepSeek Harness", async () => {
+    const previousAgent = mocks.agent
+    mocks.agent = { ...previousAgent, agent_type: "claude_code", name: "Claude Code" }
+    mocks.extraAgents = [
+      { ...previousAgent, agent_type: "deepseek", name: "DeepSeek Harness" },
+    ]
+    mocks.acpPreflight.mockResolvedValue({
+      agent_type: "claude_code",
+      agent_name: "Claude Code",
+      passed: false,
+      checks: [],
+      adapter: {
+        adapter_package: "@agentclientprotocol/claude-agent-acp",
+        adapter_cmd: "claude-agent-acp",
+        adapter_installed: false,
+        native_cmd: "claude",
+        native_label: "Claude Code CLI",
+        native_path: null,
+        shared_config_dir: "~/.claude",
+        docs_url: "",
+      },
+    })
+    ;(window as unknown as { __tetherEmbeddedHost?: boolean }).__tetherEmbeddedHost = true
+    try {
+      renderHome()
+      await screen.findByText("预检未通过")
+      const claude = await screen.findByRole("button", { name: "Herdr" })
+      expect(claude).toBeEnabled()
+      fireEvent.click(claude)
+      await waitFor(() => expect(mocks.openConversations).toHaveBeenCalledTimes(1))
+
+      fireEvent.click(screen.getByRole("button", { name: /DeepSeek Harness/ }))
+      const deepseek = await screen.findByRole("button", { name: "Herdr" })
+      expect(deepseek).toBeEnabled()
+      fireEvent.click(deepseek)
+      await waitFor(() => expect(mocks.openConversations).toHaveBeenCalledTimes(2))
+      expect(mocks.openHerdrTab.mock.calls.map((call) => call.slice(0, 3))).toEqual([
+        [mocks.project.id, mocks.project.path, "claude_code"],
+        [mocks.project.id, mocks.project.path, "deepseek"],
+      ])
+    } finally {
+      mocks.agent = previousAgent
+      delete (window as unknown as { __tetherEmbeddedHost?: boolean }).__tetherEmbeddedHost
+    }
+  })
+
+  it("passes selected agentType to SkillsSettings and opens a native Herdr tab from the home button when available", async () => {
     window.__tetherHostCapabilities = { herdrAvailable: true }
     ;(window as unknown as { __tetherEmbeddedHost?: boolean }).__tetherEmbeddedHost = true
     try {
       renderHome()
-      const herdrItem = screen.getByRole("menuitem", { name: /Herdr 多窗格终端/ })
-      fireEvent.click(herdrItem)
-      expect(window.location.hash).toContain("tether_action=open_herdr")
-      expect(window.location.hash).toContain("agent_type=codex")
+      const herdrButton = await screen.findByRole("button", { name: "Herdr" })
+      expect(herdrButton).toBeEnabled()
+      expect(herdrProbe).toHaveBeenCalledWith({
+        id: expect.any(String),
+        action: "poll",
+        args: { capabilities: true },
+      })
+      fireEvent.click(herdrButton)
+      expect(mocks.openHerdrTab).toHaveBeenCalledWith(
+        mocks.project.id,
+        mocks.project.path,
+        "codex",
+        undefined
+      )
+      expect(window.location.hash).toBe("")
+      await waitFor(() => expect(mocks.openConversations).toHaveBeenCalledOnce())
 
       fireEvent.click(screen.getByRole("tab", { name: "MCP 与 Skills" }))
       fireEvent.click(screen.getByRole("button", { name: "Skills" }))
@@ -462,6 +1133,18 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       } catch {
         // ignore
       }
+    }
+  })
+
+  it("shows the Herdr upgrade state when the Node capability explicitly disables native start", async () => {
+    herdrProbe.mockReturnValue({ ...herdrCapabilities, herdr_native_agent_start: 0 })
+    vi.stubGlobal("__tetherEmbeddedHost", true)
+    try {
+      renderHome("en")
+      expect(await screen.findByRole("button", { name: /Herdr.*Update the target Node/ })).toBeDisabled()
+      expect(mocks.openHerdrTab).not.toHaveBeenCalled()
+    } finally {
+      window.sessionStorage.removeItem("tether_embedded_host")
     }
   })
 

@@ -12,7 +12,18 @@ export function inlineCssPlugin() {
     name: 'tether-inline-css',
     setup(context) {
       context.onLoad({ filter: /\.css$/ }, async (args) => {
-        const css = await fs.readFile(args.path, 'utf8')
+        let css = await fs.readFile(args.path, 'utf8')
+        // Monaco's bundled font faces need the same files in both host builds.
+        // Keep the CSS self-contained, as the DSH plugin has no asset directory.
+        if (args.path.split(/[\\/]/).includes('@fontsource-variable')) {
+          const urls = [...new Set([...css.matchAll(/url\((\.\/files\/[\w.-]+\.woff2)\)/g)].map((match) => match[1]))]
+          const fonts = new Map(await Promise.all(urls.map(async (url) => [
+            url, (await fs.readFile(path.resolve(path.dirname(args.path), url))).toString('base64')
+          ])))
+          for (const [url, encoded] of fonts) {
+            css = css.replaceAll(`url(${url})`, `url(data:font/woff2;base64,${encoded})`)
+          }
+        }
         const id = 'tether-monaco-' + crypto.createHash('sha256').update(path.relative(uiRoot, args.path).split(path.sep).join('/')).digest('hex').slice(0, 12)
         return {
           loader: 'js',

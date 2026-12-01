@@ -6,9 +6,9 @@ export function createConnectionPanel(React) {
   const bg = 'var(--dsw-alias-bg-base, #ffffff)'
   const panel = 'var(--dsw-specific-sidebar-fill, #f9fafb)'
   const line = 'var(--dsw-alias-border-secondary, #e4e7ec)'
-  const field = { width: '100%', height: 32, boxSizing: 'border-box', border: '1px solid ' + line, borderRadius: 7, padding: '0 9px', background: bg, color: ink, fontSize: 12.5, font: 'inherit' }
-  const primary = { height: 32, padding: '0 14px', border: 0, borderRadius: 7, color: 'var(--dsw-alias-label-primary-inverted, #ffffff)', background: 'var(--dsw-alias-button-primary-fill, #101828)', cursor: 'pointer', fontSize: 12.5 }
-  const secondary = { height: 30, padding: '0 12px', border: '1px solid ' + line, borderRadius: 7, color: sub, background: 'transparent', cursor: 'pointer', fontSize: 12 }
+  const field = { width: '100%', height: 32, boxSizing: 'border-box', border: '1px solid ' + line, borderRadius: 6, padding: '0 9px', background: bg, color: ink, fontSize: 12.5, font: 'inherit' }
+  const primary = { height: 32, padding: '0 14px', border: 0, borderRadius: 6, color: 'var(--dsw-alias-label-primary-inverted, #ffffff)', background: 'var(--dsw-alias-button-primary-fill, #101828)', cursor: 'pointer', fontSize: 12.5 }
+  const secondary = { height: 30, padding: '0 12px', border: '1px solid ' + line, borderRadius: 6, color: sub, background: 'transparent', cursor: 'pointer', fontSize: 12 }
   const safeAddress = (value) => {
     try { const url = new URL(value); return url.origin + url.pathname.replace(/\/$/, '') } catch (_) { return '未配置' }
   }

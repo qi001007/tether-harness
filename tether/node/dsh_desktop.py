@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,17 @@ import psutil
 
 EXE_NAME = "DeepSeek Harness.exe"
 DEFAULT_FEED = "https://download.deepseek.com/dsh-desk/feeds/win-x64/nightly.yml"
+
+
+def _version_key(value: str) -> tuple:
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)\.(\d+))?", value)
+    if not match:
+        raise DshError("无法确定 DSH 的当前版本或候选版本", "dsh_version_unknown")
+    major, minor, patch, phase, number = match.groups()
+    rank = {"dev": 0, "alpha": 1, "beta": 2, "rc": 3, None: 4}
+    if phase not in rank:
+        raise DshError("无法确定 DSH 更新版本顺序", "dsh_version_unknown")
+    return int(major), int(minor), int(patch), rank[phase], int(number or 0)
 FEED_HOST = "download.deepseek.com"
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -147,10 +160,47 @@ def _asar_version(exe: Path) -> str:
                 return ""
             handle.seek(8 + header_size + offset)
             parsed = json.loads(handle.read(size).decode("utf-8", "replace"))
+            if not isinstance(parsed, dict) or parsed.get("name") != "@deepseek-ai/dsh-desktop":
+                return ""
             version = parsed.get("version")
             return str(version) if isinstance(version, str) else ""
     except (OSError, ValueError, KeyError, TypeError):
         return ""
+
+
+@dataclass(frozen=True)
+class DesktopInstall:
+    exe: Path
+    version: str
+    channel: str
+
+    @classmethod
+    def read(cls, exe: Path) -> DesktopInstall:
+        version = _asar_version(exe)
+        _version_key(version)
+        try:
+            settings = (exe.parent / "resources" / "app-update.yml").read_text(encoding="utf-8")
+        except OSError as exc:
+            raise DshError("无法读取目标 Desktop 的官方更新渠道", "dsh_channel_unknown") from exc
+        values = {key: value.strip().strip("\"'") for key, value in
+                  re.findall(r"^(provider|url|channel):[ \t]*([^\r\n]+)$", settings, re.MULTILINE)}
+        channel = values.get("channel", "")
+        if (not exe.is_file() or values.get("provider") != "generic"
+                or values.get("url", "").rstrip("/") != DEFAULT_FEED.rsplit("/", 1)[0]
+                or not re.fullmatch(r"[a-zA-Z0-9_-]+", channel)):
+            raise DshError("无法确认目标 Desktop 的官方 Windows x64 更新渠道", "dsh_channel_unknown")
+        return cls(exe, version, channel)
+
+
+def _desktop_process(pid: int) -> psutil.Process:
+    try:
+        host = psutil.Process(pid)
+        for proc in [host, *host.parents()]:
+            if Path(proc.exe()).name.casefold() == EXE_NAME.casefold():
+                return _process_root(proc)
+    except (psutil.Error, OSError) as exc:
+        raise DshError("无法读取目标 DSH Desktop 进程身份", "dsh_host_unverified") from exc
+    raise DshError("无法确认所选 Host 属于哪个 Desktop 安装", "dsh_host_unverified")
 
 
 def _candidate_exes(home: Path) -> list[Path]:
@@ -215,7 +265,10 @@ class DshDesktop:
         self.installer_dir = self.data_dir / "dsh-installer"
         self.state_path = self.data_dir / "dsh-desktop-state.json"
         self._lock = threading.Lock()
-        self._scan_lock = threading.Lock()
+        self._scan_lock = threading.RLock()
+        self._upgrade_lock = threading.Lock()
+        self._prepared_upgrade = None
+        self._starting_process: subprocess.Popen | None = None
         self._status_at = 0.0
         self._status: dict[str, Any] | None = None
         self._state = self._read_state()
@@ -281,41 +334,144 @@ class DshDesktop:
                 continue
         return False, 0
 
+    def _cached_status(self, now: float) -> dict[str, Any] | None:
+        status = self._status
+        if status is None or now - self._status_at >= 4:
+            return None
+        if status["running"]:
+            pid = status["pid"]
+            if not (psutil.pid_exists(pid) if pid else self._spawn_pending()):
+                return None
+        return dict(status)
+
+    def _spawn_pending(self) -> bool:
+        return self._starting_process is not None and self._starting_process.poll() is None
+
     def status(self) -> dict[str, Any]:
-        now = time.monotonic()
-        if self._status is not None and now - self._status_at < 4:
-            return dict(self._status)
+        cached = self._cached_status(time.monotonic())
+        if cached is not None:
+            return cached
         # The UI polls status from several surfaces at once. Serialise the scan
         # and re-check the cache inside the lock so a burst of requests while
         # DSH is booting costs one process scan, not one per caller.
         with self._scan_lock:
             now = time.monotonic()
-            if self._status is not None and now - self._status_at < 4:
-                return dict(self._status)
-            exe, version = self._find_exe()
-            running, pid = self._running(exe)
-            installing = self._state.get("installing") is True
-            result = {
-                "installed": exe is not None,
-                "running": running,
-                "surface": bool(self._descriptor_pid()),
-                "version": version,
-                "exe": str(exe) if exe else "",
-                "home": str(self.dsh_home),
-                "pid": pid,
-                "installing": installing,
-                "stage": str(self._state.get("stage") or ""),
-                "progress": int(self._state.get("progress") or 0),
-                "error": str(self._state.get("error") or ""),
-            }
-            self._status = result
+            cached = self._cached_status(now)
+            if cached is not None:
+                return cached
+            self._status = self._scan_status()
             self._status_at = now
-            return dict(result)
+            return dict(self._status)
+
+    def _reconcile_state(self, exe: Path | None) -> None:
+        if self._state.get("installing") is True or exe is None:
+            return
+        stage = str(self._state.get("stage") or "")
+        if stage not in ("repair_required", "error"):
+            return
+        try:
+            disk = DesktopInstall.read(exe)
+        except (DshError, OSError, ValueError):
+            return
+        candidate = str(self._state.get("candidate_version") or "")
+        recorded = str(self._state.get("current_version") or "")
+        try:
+            disk_key = _version_key(disk.version)
+            healed = False
+            if candidate:
+                healed = disk_key >= _version_key(candidate)
+            if not healed and recorded:
+                recorded_key = _version_key(recorded)
+                healed = disk_key >= recorded_key if stage == "repair_required" else disk_key > recorded_key
+            if not healed and stage == "repair_required" and not candidate and not recorded:
+                healed = True
+        except DshError:
+            return
+        if healed:
+            self._write_state(
+                installing=False,
+                stage="",
+                progress=0,
+                error="",
+                candidate_version="",
+                current_version=disk.version,
+                channel=disk.channel,
+            )
+
+    def _call_install_plugin(self, *, restart: bool = False) -> Any:
+        from . import dsh_plugin
+        install_fn = dsh_plugin.install
+        try:
+            sig = inspect.signature(install_fn)
+            if "restart" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                return install_fn(self, restart=restart)
+        except (TypeError, ValueError):
+            pass
+        return install_fn(self)
+
+    def _ensure_plugin_ready(self) -> bool:
+        from . import dsh_plugin
+        profile = self.dsh_home / "profiles" / dsh_plugin.PROFILE
+        if not (profile / "package.json").is_file():
+            return False
+        verified = False
+        try:
+            dsh_plugin._verify_profile(profile)
+            verified = True
+        except dsh_plugin.DshPluginError:
+            verified = False
+        needs_sync = not verified or bool(getattr(dsh_plugin, "profile_needs_sync", lambda *_: False)(profile))
+        if not needs_sync:
+            return False
+        try:
+            self._call_install_plugin(restart=False)
+            return True
+        except DshError:
+            return False
+
+    def _scan_status(self) -> dict[str, Any]:
+        exe, version = self._find_exe()
+        self._reconcile_state(exe)
+        running, pid = self._running(exe)
+        return {
+            "installed": exe is not None,
+            "running": running,
+            "surface": bool(self._descriptor_pid()),
+            "version": version,
+            "exe": str(exe) if exe else "",
+            "home": str(self.dsh_home),
+            "pid": pid,
+            "installing": self._state.get("installing") is True,
+            "stage": str(self._state.get("stage") or ""),
+            "progress": int(self._state.get("progress") or 0),
+            "error": str(self._state.get("error") or ""),
+            "candidate_version": str(self._state.get("candidate_version") or ""),
+            "current_version": str(self._state.get("current_version") or ""),
+            "channel": str(self._state.get("channel") or ""),
+        }
 
     def start(self) -> dict[str, Any]:
-        current = self.status()
-        if current["running"]:
+        return self._start(verify_plugin=True)
+
+    def _start(self, *, verify_plugin: bool = True) -> dict[str, Any]:
+        with self._scan_lock:
+            current = self._scan_status()
+            if not current["running"]:
+                if self._spawn_pending():
+                    current["running"] = True
+                else:
+                    if verify_plugin and self._ensure_plugin_ready():
+                        current = self._scan_status()
+                    if not current["running"]:
+                        self._spawn(current)
+                        current.update({"started": True, "running": True, "surface": False, "pid": 0})
+            self._status = dict(current)
+            self._status_at = time.monotonic()
             return current
+
+    def _spawn(self, current: dict[str, Any]) -> None:
         if not current["installed"]:
             raise DshError("DSH 未安装", "dsh_not_installed")
         exe = Path(current["exe"])
@@ -332,18 +488,9 @@ class DshDesktop:
         if os.name == "nt":
             kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         try:
-            subprocess.Popen([str(exe)], **kwargs)
+            self._starting_process = subprocess.Popen([str(exe)], **kwargs)
         except OSError as exc:
             raise DshError(f"DSH 启动失败: {exc}", "dsh_start_failed") from exc
-        self._status = None
-        current = dict(current)
-        current.update({"started": True, "running": True, "surface": False, "pid": 0})
-        # Serve this answer for a moment: the first psutil scan while the
-        # desktop is still spawning is the expensive one, and several UI
-        # surfaces poll at once.
-        self._status = dict(current)
-        self._status_at = time.monotonic()
-        return current
 
     def stop(self) -> dict[str, Any]:
         targets = []
@@ -430,6 +577,12 @@ class DshDesktop:
             raise DshError("DSH 未安装", "dsh_not_installed")
         if not current["running"]:
             return self.start()
+        if self._ensure_plugin_ready():
+            current = self._scan_status()
+            self._status = dict(current)
+            self._status_at = time.monotonic()
+            if not current["running"]:
+                return self._start(verify_plugin=False)
         log = self.dsh_home / "storages" / "tether" / "dsh-restart.log"
         env = _app_env()
         env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2]) + (
@@ -470,12 +623,148 @@ class DshDesktop:
         thread.start()
         return self.status()
 
-    def _feed(self) -> dict[str, Any]:
-        url = os.environ.get("TETHER_DSH_FEED_URL", "").strip() or DEFAULT_FEED
+    def upgrade(self, action: str, expected: str, check_target) -> dict[str, Any]:
+        with self._upgrade_lock:
+            if self._state.get("installing"):
+                return self.status()
+            instance = check_target(require_idle=action == "apply")
+            installation = DesktopInstall.read(Path(instance["exe"]))
+            if action == "apply":
+                prepared = self._prepared_upgrade
+                if (not prepared or prepared[0]["version"] != expected or prepared[2] != installation
+                        or prepared[3] != instance):
+                    raise DshError("DSH 版本已变化，请重新检查更新", "dsh_version_changed")
+                self._prepared_upgrade = None
+                self._write_state(installing=True, stage="verify", progress=90, error="")
+                threading.Thread(target=self._apply_upgrade, args=(*prepared, check_target),
+                                 daemon=True, name="tether-dsh-upgrade").start()
+                self._status = None
+                return self.status()
+            feed = self._feed(installation.channel)
+            available = _version_key(feed["version"]) > _version_key(installation.version)
+            if action == "check":
+                return {"current_version": installation.version, "channel": installation.channel,
+                        "candidate_version": feed["version"], "available": available}
+            if not available or expected != feed["version"]:
+                raise DshError("没有匹配的 DSH 更新，请重新检查", "dsh_version_changed")
+            self._prepared_upgrade = None
+            self._write_state(installing=True, stage="download", progress=0, candidate_version=expected,
+                              current_version=installation.version, channel=installation.channel, error="")
+            self._status = None
+            threading.Thread(target=self._install_worker, args=(feed,), kwargs={"prepare": (installation, instance)},
+                             daemon=True, name="tether-dsh-upgrade-download").start()
+            return self.status()
+
+    @staticmethod
+    def upgrade_executable(pid: int) -> str:
+        try:
+            return str(Path(_desktop_process(pid).exe()).resolve(strict=True))
+        except (psutil.Error, OSError) as exc:
+            raise DshError("无法核实目标 Desktop 的程序路径", "dsh_host_unverified") from exc
+
+    def _apply_upgrade(self, feed, installer, installation, instance, check_target) -> None:
+        stopped = False
+        upgraded_install: DesktopInstall | None = None
+        try:
+            digest = hashlib.sha512()
+            with installer.open("rb") as archive:
+                for chunk in iter(lambda: archive.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if installer.stat().st_size != feed["size"] or digest.digest() != base64.b64decode(feed["sha512"]):
+                raise DshError("DSH 安装包校验失败", "dsh_install_invalid")
+            if check_target(require_idle=True) != instance or DesktopInstall.read(installation.exe) != installation:
+                raise DshError("目标 DSH 安装或实例已变化，请重新检查", "dsh_version_changed")
+            self._stop_upgrade_instance(instance["pid"], instance["exe"])
+            stopped = True
+            self._run_installer(installer, installation.exe.parent)
+            actual = DesktopInstall.read(installation.exe)
+            if actual.exe != installation.exe or actual.version != feed["version"]:
+                raise DshError("原安装路径中的产品或版本与候选不符", "dsh_version_changed")
+            upgraded_install = actual
+            self._call_install_plugin(restart=False)
+            self._reopen_upgrade_host(instance, check_target, allow_plugin_repair=True)
+            self._write_state(
+                installing=False,
+                stage="done",
+                progress=100,
+                current_version=actual.version,
+                channel=actual.channel,
+                candidate_version="",
+                error="",
+            )
+        except (DshError, OSError, ValueError) as exc:
+            message = str(exc)
+            stage = "error"
+            extra: dict[str, Any] = {}
+            if stopped:
+                if upgraded_install is not None:
+                    extra = {
+                        "current_version": upgraded_install.version,
+                        "channel": upgraded_install.channel,
+                        "candidate_version": "",
+                    }
+                else:
+                    try:
+                        if DesktopInstall.read(installation.exe) != installation:
+                            raise DshError("原版本已被更改")
+                        self._reopen_upgrade_host(instance, check_target)
+                        message += "。原版本已在原工作区重新启动，会话读取已确认。"
+                    except (DshError, OSError) as recovery:
+                        stage = "repair_required"
+                        message += (f"。{recovery}。请在目标节点使用原版本 {installation.version} "
+                                    f"的官方安装器修复 {installation.exe.parent}，保留 {self.dsh_home}。"
+                                    "官方桌面端下载：https://www.deepseek.com/zh/download/")
+            self._write_state(installing=False, stage=stage, error=message, **extra)
+        finally:
+            self._status = None
+
+    def _reopen_upgrade_host(self, previous, check_target, *, allow_plugin_repair: bool = False) -> None:
+        def is_ready() -> bool:
+            try:
+                live = check_target(require_idle=False, after_restart=True)
+            except DshError:
+                return False
+            return (live["pid"] != previous["pid"] and live["profile"] == previous["profile"]
+                    and Path(live["exe"]) == Path(previous["exe"]))
+
+        if is_ready():
+            return
+        self._spawn({"installed": True, "exe": previous["exe"]})
+        started_wait = time.monotonic()
+        repaired_plugin = False
+        deadline = started_wait + (90 if allow_plugin_repair else 30)
+        while time.monotonic() < deadline:
+            if is_ready():
+                return
+            if allow_plugin_repair and not repaired_plugin and (time.monotonic() - started_wait) >= 12:
+                repaired_plugin = True
+                try:
+                    self._call_install_plugin(restart=True)
+                except Exception:
+                    pass
+            time.sleep(1)
+        raise DshError("原安装路径和工作区的 DSH 会话读取尚未确认", "dsh_host_unverified")
+
+    def _stop_upgrade_instance(self, pid: int, exe: str) -> None:
+        try:
+            root = _desktop_process(pid)
+            if Path(root.exe()).resolve() != Path(exe):
+                raise DshError("无法确认 DSH Desktop 进程归属", "dsh_host_unverified")
+            processes = root.children(recursive=True) + [root]
+            root.terminate()
+            _, alive = psutil.wait_procs(processes, timeout=8)
+            if alive:
+                raise DshError("目标 DSH 未完全退出，请在笔记本结束该 DSH 后重试", "dsh_stop_failed")
+        except psutil.Error as exc:
+            raise DshError("目标 DSH 实例已变化或没有结束进程的权限", "dsh_stop_failed") from exc
+
+    def _feed(self, channel: str | None = None) -> dict[str, Any]:
+        override = os.environ.get("TETHER_DSH_FEED_URL", "").strip() if channel is None else ""
+        url = (DEFAULT_FEED.rsplit("/", 1)[0] + "/" + channel + ".yml") if channel else override or DEFAULT_FEED
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme != "https":
             raise DshError("DSH 更新源必须是 HTTPS", "dsh_feed_invalid")
-        if parsed.hostname != FEED_HOST and not os.environ.get("TETHER_DSH_FEED_URL"):
+        if parsed.hostname != FEED_HOST and not override:
             raise DshError("DSH 更新源不在允许的域名", "dsh_feed_invalid")
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "Tether/DSH-installer"})
@@ -484,13 +773,14 @@ class DshDesktop:
         except OSError as exc:
             raise DshError(f"读取 DSH 更新源失败: {exc}", "dsh_feed_unreachable") from exc
         feed = _parse_feed(text)
-        if urllib.parse.urlsplit(feed["url"]).hostname != FEED_HOST and not os.environ.get("TETHER_DSH_FEED_URL"):
+        artifact = urllib.parse.urlsplit(feed["url"])
+        if artifact.scheme != "https" or (artifact.hostname != FEED_HOST and not override):
             raise DshError("DSH 安装包地址不在允许的域名", "dsh_feed_invalid")
         if feed["size"] > MAX_INSTALLER_BYTES:
             raise DshError("DSH 安装包超过大小上限", "dsh_feed_invalid")
         return feed
 
-    def _install_worker(self, feed: dict[str, Any]) -> None:
+    def _install_worker(self, feed: dict[str, Any], *, prepare=None) -> None:
         try:
             self.installer_dir.mkdir(parents=True, exist_ok=True)
             installer = self.installer_dir / f"deepseek-harness-{feed['version']}-win-x64.exe"
@@ -515,33 +805,61 @@ class DshDesktop:
             if digest.digest() != expected:
                 raise DshError("DSH 安装包校验失败", "dsh_install_invalid")
             partial.replace(installer)
-            self._write_state(stage="install", progress=95)
-            kwargs: dict[str, Any] = {
-                "stdin": subprocess.DEVNULL,
-                "stdout": subprocess.DEVNULL,
-                "stderr": subprocess.DEVNULL,
-                "close_fds": True,
-            }
-            if os.name == "nt":
-                kwargs["creationflags"] = CREATE_NO_WINDOW
-            process = subprocess.Popen([str(installer), "/S"], **kwargs)
-            try:
-                process.wait(timeout=600)
-            except subprocess.TimeoutExpired as exc:
-                raise DshError("DSH 安装超时", "dsh_install_timeout") from exc
-            self._write_state(stage="verify", progress=98)
-            self._status = None
-            current = self.status()
-            if not current["installed"]:
-                raise DshError("DSH 安装后未找到程序", "dsh_install_failed")
+            if prepare is not None:
+                self._prepared_upgrade = (feed, installer, *prepare)
+                self._write_state(installing=False, stage="upgrade_ready", progress=90, error="")
+                return
+            self._apply_installer(installer)
             self._write_state(installing=False, stage="done", progress=100, error="")
-            try:
-                self.start()
-            except DshError:
-                pass
         except DshError as exc:
             self._write_state(installing=False, stage="error", error=str(exc))
         except (OSError, ValueError) as exc:
             self._write_state(installing=False, stage="error", error=f"DSH 安装失败: {exc}")
         finally:
             self._status = None
+
+    def _run_installer(self, installer: Path, directory: Path | None = None) -> None:
+        self._write_state(stage="install", progress=95)
+        kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+                  "stderr": subprocess.DEVNULL, "close_fds": True}
+        if os.name == "nt":
+            kwargs["creationflags"] = CREATE_NO_WINDOW
+        # NSIS requires /D= to be last and unquoted, even for paths with spaces.
+        command = f'"{installer}" /S /D={directory}' if directory else [str(installer), "/S"]
+        process = subprocess.Popen(command, **kwargs)
+        try:
+            exit_code = process.wait(timeout=600)
+        except subprocess.TimeoutExpired:
+            self._write_state(stage="installer_wait", error="安装器仍在运行，正在等待其退出。")
+            self._status = None
+            exit_code = process.wait()
+        if exit_code:
+            raise DshError(f"DSH 安装程序退出码为 {exit_code}", "dsh_install_failed")
+        self._write_state(stage="verify", progress=98)
+        self._status = None
+
+    def _apply_installer(self, installer: Path) -> None:
+        self._run_installer(installer)
+        current = self.status()
+        if not current["installed"]:
+            raise DshError("DSH 安装后未找到程序", "dsh_install_failed")
+        surface_pkg = self.dsh_home / "profiles" / "desktop" / "node_modules" / "tether-dsh-surface"
+        needs_install = not surface_pkg.is_dir()
+        if not needs_install:
+            try:
+                from . import dsh_plugin
+                profile = self.dsh_home / "profiles" / dsh_plugin.PROFILE
+                dsh_plugin._verify_profile(profile)
+                needs_install = bool(getattr(dsh_plugin, "profile_needs_sync", lambda *_: False)(profile))
+            except Exception:
+                needs_install = True
+        if needs_install:
+            try:
+                self._call_install_plugin(restart=True)
+                return
+            except Exception:
+                pass
+        try:
+            self.start()
+        except DshError:
+            pass

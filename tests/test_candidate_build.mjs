@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { builderTargetArgs, pruneManagedCandidateOutputs, replaceCandidateOutputSetting, writeCandidateOwnershipMarker } from '../desktop/packaging/build-candidate.mjs'
+import { builderTargetArgs, pruneManagedCandidateOutputs, replaceCandidateOutputSetting, verifyCandidatePlugin, writeCandidateOwnershipMarker } from '../desktop/packaging/build-candidate.mjs'
 
 const root = new URL('../', import.meta.url)
 const read = path => readFileSync(new URL(path, root), 'utf8')
@@ -28,14 +29,14 @@ function listedPackagedFiles() {
   return listed
 }
 
-test('candidate app and node versions are synchronized with the frozen plugin', () => {
+test('candidate APP, Node and plugin versions are synchronized', () => {
   const manifest = JSON.parse(read('version.json'))
   const appPackage = JSON.parse(read('apps/tether-app/package.json'))
   const appLock = JSON.parse(read('apps/tether-app/package-lock.json'))
 
-  assert.match(manifest.components.app, /^\d+\.\d+\.\d+$/)
+  assert.equal(manifest.components.app, '1.0.0')
   assert.equal(manifest.components.node, manifest.components.app)
-  assert.equal(manifest.components.plugin, '0.2.93')
+  assert.equal(manifest.components.plugin, manifest.components.app)
   assert.equal(appPackage.version, manifest.components.app)
   assert.equal(appLock.version, manifest.components.app)
   assert.equal(appLock.packages[''].version, manifest.components.app)
@@ -45,7 +46,27 @@ test('candidate builder validates manifest semver and synchronized versions', ()
   assert.match(buildScript, /const expectedVersion = version\.components\?\.app/)
   assert.match(buildScript, /semverPattern\.test\(expectedVersion\)/)
   assert.match(buildScript, /appPackage\.version !== expectedVersion \|\| version\.components\?\.node !== expectedVersion/)
-  assert.match(buildScript, /version\.components\.plugin !== '0\.2\.93'/)
+  assert.match(buildScript, /version\.components\?\.plugin !== expectedVersion/)
+})
+
+test('candidate packaging verifies the local plugin archive against its metadata', t => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'tether-candidate-plugin-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const asset = 'tether-plugin-1.0.0.zip'
+  const bytes = Buffer.from('local plugin ZIP')
+  writeFileSync(path.join(directory, asset), bytes)
+  writeFileSync(path.join(directory, 'asset.json'), JSON.stringify({
+    component: 'Tether DSH plugin', version: '1.0.0', asset,
+    size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+  }))
+  verifyCandidatePlugin(directory, '1.0.0')
+  writeFileSync(path.join(directory, asset), Buffer.alloc(bytes.length))
+  assert.throws(() => verifyCandidatePlugin(directory, '1.0.0'), /differs from asset.json/)
+})
+
+test('candidate packaging defaults to the stable Electron feed', () => {
+  assert.match(buildScript, /const channel = process.env.TETHER_RELEASE_CHANNEL \|\| 'stable'/)
+  assert.match(read('desktop/packaging/electron-builder.yml'), /^    channel: latest$/m)
 })
 
 test('candidate output and runtime guards use the isolated versioned scratch root', () => {

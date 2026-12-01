@@ -29,7 +29,7 @@ import {
   type TetherAccountsListResult,
 } from "@/lib/tether-agent-accounts"
 import type { AgentType } from "@/lib/types"
-import { cn, copyTextToClipboard } from "@/lib/utils"
+import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
 
 const PLAN_LABELS: Record<string, string> = {
   plus: "Plus",
@@ -87,10 +87,12 @@ export function TetherAgentAccountsPanel({
   agentType,
   hostBridgeReady,
   onOpenTerminal,
+  onSwitchState,
 }: {
   agentType: AgentType
   hostBridgeReady: boolean
   onOpenTerminal?: () => void
+  onSwitchState?: (state: "pending" | "ready" | "failed") => void
 }) {
   const locale = useLocale()
   const zh = locale.toLowerCase().startsWith("zh")
@@ -105,13 +107,21 @@ export function TetherAgentAccountsPanel({
     (TetherAccountLoginStartResult & { status: string; error?: string }) | null
   >(null)
   const mountedRef = useRef(true)
+  const pendingLogin = useRef("")
+  const startingRequest = useRef("")
+  const [deviceLoginFailed, setDeviceLoginFailed] = useState(false)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (pendingLogin.current || startingRequest.current) {
+        void requestTetherAgentAccounts("login_cancel", { loginId: pendingLogin.current, startRequestId: startingRequest.current }).catch(() => {})
+        pendingLogin.current = ""
+        startingRequest.current = ""
+      }
     }
-  }, [])
+  }, [accountAgent, hostBridgeReady])
 
   const loadAccounts = useCallback(
     async (fresh = false) => {
@@ -140,6 +150,7 @@ export function TetherAgentAccountsPanel({
 
   useEffect(() => {
     setDeleteId("")
+    setDeviceLoginFailed(false)
     setError("")
     setLogin(null)
     if (!hostBridgeReady || !accountAgent) {
@@ -152,33 +163,35 @@ export function TetherAgentAccountsPanel({
   useEffect(() => {
     if (!login || login.status !== "pending" || !login.loginId) return
     const loginId = login.loginId
+    let reading = false
     const timer = setInterval(() => {
+      if (reading || pendingLogin.current !== loginId) return
+      reading = true
       void requestTetherAgentAccounts<TetherAccountLoginStatusResult>(
         "login_status",
         { loginId }
       )
         .then((status) => {
-          if (!mountedRef.current || !status) return
+          if (!mountedRef.current || pendingLogin.current !== loginId || !status) return
+          if (status.status !== "pending") pendingLogin.current = ""
           if (status.status === "success") {
             setLogin(null)
             toast.success(zh ? "账号已添加" : "Account added")
             void loadAccounts(true)
           } else if (status.status !== "pending") {
-            setLogin((prev) => (prev ? { ...prev, ...status } : null))
+            setLogin(null)
+            setDeviceLoginFailed(login.mode === "device" && status.status !== "cancelled")
+            if (status.status !== "cancelled") setError(status.error || (zh ? "目标 Codex 未完成登录，可重新选择登录方式。" : "Target sign-in did not complete. Choose a sign-in method to retry."))
           }
         })
         .catch((err) => {
-          if (!mountedRef.current) return
-          setLogin((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  status: "error",
-                  error: err instanceof Error ? err.message : String(err),
-                }
-              : null
-          )
-        })
+          if (!mountedRef.current || pendingLogin.current !== loginId) return
+          pendingLogin.current = ""
+          void requestTetherAgentAccounts("login_cancel", { loginId }).catch(() => {})
+          setLogin(null)
+          setDeviceLoginFailed(login.mode === "device")
+          setError(err instanceof Error ? err.message : String(err))
+        }).finally(() => { reading = false })
     }, 1200)
     return () => clearInterval(timer)
   }, [loadAccounts, login, zh])
@@ -193,6 +206,7 @@ export function TetherAgentAccountsPanel({
   ) => {
     setBusyOp(op)
     setError("")
+    if (op === "switch") onSwitchState?.("pending")
     try {
       const res = await requestTetherAgentAccounts<TetherAccountsListResult>(
         op,
@@ -201,6 +215,12 @@ export function TetherAgentAccountsPanel({
       if (!mountedRef.current) return
       if (res) setData(res)
       if (op === "switch") {
+        if (accountAgent === "codex" && res?.liveAccount?.state !== "verified") {
+          onSwitchState?.("failed")
+          setError(zh ? "账号已写入目标环境，Codex 尚未确认。请重新检查账号。" : "The profile was applied. Codex has not confirmed the live account.")
+          return
+        }
+        onSwitchState?.("ready")
         toast.success(
           zh
             ? "已切换账号，重启当前会话后生效"
@@ -218,6 +238,7 @@ export function TetherAgentAccountsPanel({
     } catch (err) {
       if (!mountedRef.current) return
       const msg = err instanceof Error ? err.message : String(err)
+      if (op === "switch") onSwitchState?.("failed")
       setError(msg)
       toast.error(msg)
     } finally {
@@ -225,17 +246,24 @@ export function TetherAgentAccountsPanel({
     }
   }
 
-  const startLogin = async (profileId = "") => {
+  const startLogin = async (profileId = "", mode?: "loopback") => {
+    const requestId = randomUUID()
+    startingRequest.current = requestId
+    setDeviceLoginFailed(false)
     setBusyOp("login")
     setError("")
     try {
       const res =
         await requestTetherAgentAccounts<TetherAccountLoginStartResult>(
           "login_start",
-          { agent: accountAgent, profile: profileId }
+          { agent: accountAgent, profile: profileId, mode, startRequestId: requestId }
         )
-      if (!mountedRef.current || !res) return
-      if (res.mode === "device" || res.loginId) {
+      if (!mountedRef.current || startingRequest.current !== requestId || !res) {
+        if (res?.loginId) void requestTetherAgentAccounts("login_cancel", { loginId: res.loginId }).catch(() => {})
+        return
+      }
+      if (res.mode === "device" || res.mode === "loopback" || res.loginId) {
+        pendingLogin.current = res.loginId || ""
         setLogin({ ...res, status: "pending" })
       } else if (res.mode === "command") {
         setLogin({ ...res, status: "command" })
@@ -244,17 +272,25 @@ export function TetherAgentAccountsPanel({
         await runAction("save")
       }
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || startingRequest.current !== requestId) return
+      if (accountAgent === "codex") {
+        void requestTetherAgentAccounts("login_cancel", { startRequestId: requestId }).catch(() => {})
+        setDeviceLoginFailed(!mode)
+      }
       const msg = err instanceof Error ? err.message : String(err)
       setError(msg)
       toast.error(msg)
     } finally {
-      if (mountedRef.current) setBusyOp("")
+      if (startingRequest.current === requestId) {
+        startingRequest.current = ""
+        if (mountedRef.current) setBusyOp("")
+      }
     }
   }
 
   const cancelLogin = async () => {
     const loginId = login?.loginId
+    pendingLogin.current = ""
     setLogin(null)
     if (!loginId) return
     try {
@@ -388,6 +424,12 @@ export function TetherAgentAccountsPanel({
                 )}
                 {zh ? "添加账号" : "Add Account"}
               </Button>
+              {accountAgent === "codex" && loginMode === "device" && deviceLoginFailed && (
+                <Button type="button" variant="secondary" disabled={!!busyOp}
+                  onClick={() => void startLogin("", "loopback")}>
+                  {zh ? "浏览器登录" : "Browser sign-in"}
+                </Button>
+              )}
               {loginMode === "command" && (
                 <Button
                   type="button"
@@ -545,7 +587,9 @@ export function TetherAgentAccountsPanel({
                   </a>
                 ) : (
                   <span className="text-muted-foreground">
-                    {zh ? "等待设备码授权" : "Device authorization"}
+                    {login.mode === "loopback"
+                      ? (zh ? "等待浏览器授权" : "Browser authorization")
+                      : (zh ? "等待设备码授权" : "Device authorization")}
                   </span>
                 )}
                 <Button

@@ -1,3 +1,5 @@
+import { createUiOverlays } from './ui-overlays.js'
+
 function terminalBase64(text) {
   const bytes = new TextEncoder().encode(String(text || ''))
   let binary = ''
@@ -38,8 +40,22 @@ function isDarkTheme() {
   return !!(typeof document !== 'undefined' && document.body && document.body.hasAttribute('data-ds-dark-theme'))
 }
 
+export function requireManagedHerdr(catalog) {
+  if (catalog?.herdr_codeg_panes === 1) return
+  const error = new Error('目标 Node 尚未提供 CodeG 管理的 Herdr，请更新 Node 后重试。')
+  error.code = 'upgrade_required'
+  throw error
+}
+
 export function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, onHeight, onClose }) {
   const h = React.createElement
+  const { TetherMenu } = React.useMemo(() => createUiOverlays(React, {
+    createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
+      ? globalThis.__tetherCreatePortal
+      : (typeof globalThis !== 'undefined' && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === 'function'
+        ? globalThis.ReactDOM.createPortal
+        : null)
+  }), [React])
   const runtime = typeof window !== 'undefined' ? window.TetherTerminalRuntime : null
   const [shells, setShells] = React.useState([])
   const [shell, setShell] = React.useState('')
@@ -49,6 +65,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
   const [terminalUser, setTerminalUser] = React.useState('')
   const [privileged, setPrivileged] = React.useState(null)
   const [error, setError] = React.useState('')
+  const [splittingHerdr, setSplittingHerdr] = React.useState(false)
   const [legacyOutput, setLegacyOutput] = React.useState('')
   const [legacyInput, setLegacyInput] = React.useState('')
   const [dark, setDark] = React.useState(isDarkTheme)
@@ -61,7 +78,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
   const ptyRef = React.useRef(true)
   const deviceRef = React.useRef(device)
   const postRef = React.useRef(post)
-  const actionsRef = React.useRef({ restart: () => {}, changeShell: () => {}, stop: () => {} })
+  const actionsRef = React.useRef({ restart: () => {}, changeShell: () => {}, splitHerdr: () => {}, stop: () => {} })
   deviceRef.current = device
   shellRef.current = shell
   postRef.current = post
@@ -78,13 +95,6 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
   React.useEffect(() => {
     if (termRef.current) termRef.current.options.theme = useDark ? DARK_THEME : LIGHT_THEME
   }, [dark])
-
-  React.useEffect(() => {
-    if (!shellMenu) return undefined
-    const onKey = (event) => { if (event.key === 'Escape') setShellMenu(null) }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [shellMenu])
 
   React.useEffect(() => {
     if (!runtime || !hostRef.current) {
@@ -143,21 +153,20 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
       setError('')
       try {
         const payload = { cwd, cols: term.cols || 120, rows: term.rows || 30 }
-        if (runtimeAgentTypeRef.current) payload.runtime_agent_type = runtimeAgentTypeRef.current
+        if (initialHerdrAgentType) {
+          payload.herdr_codeg = 1
+          payload.herdr_agent_type = initialHerdrAgentType
+        } else if (runtimeAgentTypeRef.current) payload.runtime_agent_type = runtimeAgentTypeRef.current
         else if (agentId) payload.agent = agentId
         else if (Array.isArray(initialArgv) && initialArgv.length) payload.command = initialArgv
         else payload.shell = shellId || undefined
-        if (initialHerdrProject && shellId === 'herdr') {
+        if (!initialHerdrAgentType && initialHerdrProject && shellId === 'herdr') {
           const options = knownShells || (await postRef.current(url('terminal_shells'), {}))?.shells
           if (disposed) return
           const herdr = (Array.isArray(options) ? options : []).find((item) => item?.id === 'herdr' && item.available)
           if (!herdr) throw new Error('此节点没有 Herdr')
           if (herdr.project_sessions !== true) throw new Error('此节点尚不支持独立的 Herdr 工作区，请更新 Node 后重试。')
           payload.herdr_project = true
-        }
-        if (initialHerdrAgentType) {
-          if (shellId !== 'herdr') throw new Error('所选 Agent 只能通过 Herdr 启动')
-          payload.herdr_agent_type = initialHerdrAgentType
         }
         const result = await postRef.current(url('terminal_start'), payload)
         if (disposed) {
@@ -186,7 +195,9 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
       } catch (cause) {
         if (disposed) return
         setStatus('error')
-        setError(String((cause && (cause.message || cause.code)) || '终端启动失败'))
+        setError(cause?.code === 'upgrade_required'
+          ? '请更新目标 Node 和 CodeG 运行时，启用 CodeG 管理的 Herdr。'
+          : String((cause && (cause.message || cause.code)) || '终端启动失败'))
       }
     }
     const pump = async () => {
@@ -279,6 +290,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(applyResize) : null
     if (observer) observer.observe(host)
 
+    let splitting = false
     actionsRef.current = {
       restart: () => {
         const current = shellRef.current
@@ -290,6 +302,25 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
         shellRef.current = next
         void stopSession().then(() => startSession(next))
       },
+      splitHerdr: async () => {
+        const current = sessionRef.current
+        if (!current || splitting) return
+        splitting = true
+        setSplittingHerdr(true)
+        setError('')
+        try {
+          await postRef.current(url('terminal_start'), {
+            herdr_codeg: 1, herdr_agent_type: initialHerdrAgentType,
+            herdr_session_id: current, cwd
+          })
+          if (!disposed) term.focus()
+        } catch (cause) {
+          if (!disposed) setError(String(cause?.message || '新建 Herdr 窗格失败'))
+        } finally {
+          splitting = false
+          if (!disposed) setSplittingHerdr(false)
+        }
+      },
       stop: () => { void stopSession() }
     }
 
@@ -298,7 +329,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
         const catalog = await postRef.current(url('terminal_shells'), {})
         if (disposed) return
         const list = (catalog && Array.isArray(catalog.shells) ? catalog.shells : [])
-          .filter((item) => item && item.available)
+          .filter((item) => item && item.available && (initialHerdrProject || item.id !== 'herdr'))
         if (initialRuntimeAgentType && (!catalog || catalog.runtime_agent_start !== true)) {
           throw new Error('目标 Node 尚不支持使用 Agents Runtime 配置启动 CLI，请更新 Node 后重试。')
         }
@@ -306,9 +337,11 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
           throw new Error('所选 Agent CLI 启动参数冲突')
         }
         if (initialHerdrAgentType) {
-          if (!catalog || catalog.herdr_agent_start !== true) {
-            throw new Error('目标 Node 尚不支持通过 Herdr 启动所选 Agent，请更新 Node 后重试。')
-          }
+          requireManagedHerdr(catalog)
+          setShell('herdr')
+          shellRef.current = 'herdr'
+          await startSession('herdr')
+          return
         }
         setShells(list)
         if (initialRuntimeAgentType) {
@@ -413,8 +446,8 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
     const height = shells.length * 30 + 8
     const openUp = window.innerHeight - rect.bottom < height + 8
     setShellMenu({
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
-      top: Math.max(8, openUp ? rect.top - height - 4 : rect.bottom + 4),
+      x: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+      y: Math.max(8, openUp ? rect.top - height - 4 : rect.bottom + 4),
       width
     })
   }
@@ -422,9 +455,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
   const palette = useDark
     ? { term: '#1e1e1e', chrome: '#252526', ink: '#d4d4d4', mute: '#9da0a6', line: 'rgba(255,255,255,.07)', hover: 'rgba(255,255,255,.08)' }
     : { term: '#ffffff', chrome: '#f4f4f5', ink: '#2f3033', mute: '#77787c', line: 'rgba(0,0,0,.07)', hover: 'rgba(0,0,0,.06)' }
-  const menuBg = useDark ? '#2b2b2e' : '#ffffff'
   const headerBg = useDark && !dark ? palette.chrome : (C.panel || palette.chrome)
-  const menuShadow = useDark ? '0 10px 28px rgba(0, 0, 0, 0.5)' : (C.shadow || '0 8px 24px rgba(16, 24, 40, 0.12)')
   const dot = status === 'ready' ? (C.green || '#16a34a')
     : status === 'starting' ? (C.amber || '#b54708')
       : (status === 'ended' ? (C.mute || '#667085') : (C.red || '#b42318'))
@@ -465,10 +496,10 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
     },
       h('span', { style: { display: 'grid', placeItems: 'center', color: palette.mute, flex: '0 0 auto' } },
         h(Glyph, { name: 'terminal', size: 13 })),
-      initialAgent ? h('span', {
+      initialAgent || initialHerdrAgentType ? h('span', {
         style: { height: 20, maxWidth: 160, display: 'flex', alignItems: 'center', color: palette.ink, fontSize: 11.5, flex: '0 0 auto' }
-      }, label || initialAgent) : h('button', {
-        type: 'button', 'aria-label': '终端类型', 'aria-haspopup': 'listbox', 'aria-expanded': !!shellMenu,
+      }, label || initialAgent || 'Herdr') : h('button', {
+        type: 'button', 'aria-label': '终端类型', 'aria-haspopup': 'menu', 'aria-expanded': !!shellMenu,
         title: '目标机可用的终端类型', disabled: !shells.length,
         onClick: openShellMenu, className: 'tether-hover',
         style: {
@@ -493,6 +524,13 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
         style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11, color: palette.mute }
       }, cwd || ''),
       h('span', { title: statusLabel, 'aria-label': statusLabel, style: { width: 6, height: 6, borderRadius: 99, background: dot, flex: '0 0 auto' } }),
+      initialHerdrAgentType ? h('button', {
+        type: 'button', title: '新建 CodeG Agent 窗格（Herdr 原生 Agent 设置未接入）',
+        'aria-label': '新建 CodeG Agent 窗格',
+        disabled: status !== 'ready' || splittingHerdr,
+        onClick: () => actionsRef.current.splitHerdr(),
+        className: 'tether-hover', style: iconButton
+      }, h(Glyph, { name: 'plus', size: 13 })) : null,
       h('button', {
         type: 'button', title: '在此目录重启终端', 'aria-label': '在此目录重启终端',
         onClick: () => actionsRef.current.restart(),
@@ -508,30 +546,27 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
     ),
     shellMenu ? h('div', {
       onPointerDown: () => setShellMenu(null),
-      style: { position: 'fixed', inset: 0, zIndex: 129 }
+      style: { position: 'fixed', inset: 0, zIndex: 2147482999 }
     }) : null,
-    shellMenu ? h('div', {
-      role: 'listbox', 'aria-label': '终端类型',
-      onPointerDown: (event) => event.stopPropagation(),
-      style: {
-        position: 'fixed', left: shellMenu.left, top: shellMenu.top, width: shellMenu.width, zIndex: 130,
-        padding: 4, borderRadius: 8, background: menuBg, boxShadow: menuShadow,
-        border: '1px solid ' + palette.line
-      }
-    }, shells.map((item) => h('button', {
-      key: item.id, type: 'button', role: 'option', 'aria-selected': item.id === shell,
-      className: 'tether-hover',
-      onClick: () => { setShellMenu(null); if (item.id !== shell) actionsRef.current.changeShell(item.id) },
-      style: {
-        display: 'flex', alignItems: 'center', gap: 6, width: '100%', height: 30,
-        padding: '0 8px', border: 0, borderRadius: 6, fontSize: 12.5, textAlign: 'left', cursor: 'pointer',
-        background: item.id === shell ? (useDark ? 'rgba(255,255,255,.06)' : 'rgba(21,112,239,.08)') : 'transparent',
-        color: item.id === shell ? (C.blue || '#1570ef') : palette.ink
-      }
-    },
-      h('span', { style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name),
-      item.id === shell ? h('span', { style: { fontSize: 11, color: C.blue || '#1570ef' } }, '✓') : null
-    ))) : null,
+    h(TetherMenu, {
+      menu: shellMenu,
+      onClose: () => setShellMenu(null),
+      label: '终端类型'
+    }, (activeMenu) => h('div', { style: { width: activeMenu.width, userSelect: 'none' } },
+      shells.map((item) => h('button', {
+        key: item.id, type: 'button', role: 'menuitemradio', 'aria-checked': item.id === shell,
+        className: 'tether-hover',
+        onClick: () => { setShellMenu(null); if (item.id !== shell) actionsRef.current.changeShell(item.id) },
+        style: {
+          display: 'flex', alignItems: 'center', gap: 6, width: '100%', height: 30,
+          padding: '0 8px', border: 0, borderRadius: 6, fontSize: 12.5, textAlign: 'left', cursor: 'pointer',
+          background: item.id === shell ? (useDark ? 'rgba(255,255,255,.06)' : 'rgba(21,112,239,.08)') : 'transparent',
+          color: item.id === shell ? (C.blue || '#1570ef') : palette.ink
+        }
+      },
+        h('span', { style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.name),
+        item.id === shell ? h('span', { style: { fontSize: 11, color: C.blue || '#1570ef' } }, '✓') : null
+      )))),
     error ? h('div', {
       style: { flex: '0 0 auto', padding: '3px 10px', fontSize: 11, color: C.red || '#b42318', background: useDark ? 'rgba(244,63,94,.10)' : 'rgba(180,35,24,.06)' }
     }, error) : null,

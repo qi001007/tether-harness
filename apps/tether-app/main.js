@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, session, safeStorage, webFrameMain, Tray, Menu, nativeImage, dialog, screen } = require('electron')
+const { app, BrowserWindow, ipcMain, shell, session, safeStorage, webFrameMain, Tray, Menu, nativeImage, nativeTheme, dialog, screen } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { PARTITION_PREFIX, PARTITION_CACHE_SUBDIRS, partitionBudgetReport,
@@ -28,6 +28,7 @@ const webRoot = packaged ? path.join(resourcesRoot, 'tether-ui', 'web') : path.j
 const candidateMode = ['1', 'true', 'yes'].includes(String(process.env.TETHER_APP_CANDIDATE || '').toLowerCase())
 const dataDirOverride = String(process.env.TETHER_APP_DATA_DIR || '').trim()
 const dataDir = dataDirOverride ? path.resolve(dataDirOverride) : path.join(app.getPath('userData'), 'data')
+const windowThemeFile = path.join(dataDir, 'window-theme')
 const logFile = path.join(dataDir, 'app.log')
 const processCreationTime = typeof process.getCreationTime === 'function' ? process.getCreationTime() : null
 const appStartedAt = Number.isFinite(processCreationTime) ? processCreationTime : Date.now() - process.uptime() * 1000
@@ -196,13 +197,17 @@ app.setPath('userData', path.join(dataDir, 'electron'))
 if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID)
 // Hub and mesh endpoints must be reached directly; a system proxy can silently
 // break them while leaving ordinary browsing intact.
-if (env.TETHER_USE_SYSTEM_PROXY !== '1') app.commandLine.appendSwitch('no-proxy-server')
+if (env.TETHER_USE_SYSTEM_PROXY !== '1') {
+  app.commandLine.appendSwitch('no-proxy-server')
+  for (const proxyKey of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+    delete process.env[proxyKey]
+    delete env[proxyKey]
+  }
+}
 
 async function configureUpdaterNetwork() {
-  // electron-updater uses its own session. Keep Hub and mesh direct, but let
-  // update checks and downloads follow the user's system proxy: direct access
-  // to GitHub is intermittent on many networks and surfaced as a dead retry
-  // button with net::ERR_TIMED_OUT / ERR_CONNECTION_RESET.
+  // Packaged Windows manages its dedicated session within the update task.
+  if (packaged && process.platform === 'win32') return
   if (String(env.TETHER_UPDATER_PROXY || '').trim().toLowerCase() === 'direct') return
   try {
     const updaterSession = session.fromPartition('electron-updater', { cache: false })
@@ -383,7 +388,6 @@ let mainWindow = null
 const panelWindows = new Map()
 const PANEL_WINDOW_CONFIGS = {
   settings: { title: '设置', width: 880, height: 640, minWidth: 540, minHeight: 420 },
-  permissions: { title: '文件权限', width: 780, height: 640, minWidth: 480, minHeight: 400 },
   'network-links': { title: '连接管理', width: 780, height: 560, minWidth: 460, minHeight: 360 },
   'sftp-relay': { title: '自动中转', width: 460, height: 320, minWidth: 360, minHeight: 260 }
 }
@@ -431,30 +435,66 @@ function broadcastRendererEvent(channel, payload) {
   }
 }
 
+function sendPanelWindowOptions(win) {
+  const { kind, requested, applied } = win.__tetherPanel
+  const { section, deviceId } = requested
+  if (!applied || (applied.section === section && applied.deviceId === deviceId)) return
+  try {
+    win.webContents.send('tether:panel-window-update', { kind, section, deviceId })
+    win.__tetherPanel.applied = { section, deviceId }
+  } catch (_) { /* keep the latest request pending between documents */ }
+}
+
+function markPanelRendererReady(win, url) {
+  const panel = win.__tetherPanel
+  if (!panel) return
+  if (!panel.applied) {
+    const params = new URL(url).searchParams
+    if (params.get('tether_window') !== panel.kind) return
+    panel.applied = { section: params.get('section') || '', deviceId: params.get('deviceId') || '' }
+  }
+  sendPanelWindowOptions(win)
+}
+
 async function openPanelWindow(rawOptions = {}) {
   if (!uiOrigin) return { ok: false, error: 'UI server is not ready' }
-  const kind = String(rawOptions.kind || '').trim()
+  const requestedKind = String(rawOptions.kind || '').trim()
+  const kind = requestedKind === 'permissions' ? 'settings' : requestedKind
   const preset = PANEL_WINDOW_CONFIGS[kind]
   if (!preset) return { ok: false, error: 'Unsupported panel window kind' }
-  const section = rawOptions.section ? String(rawOptions.section).slice(0, 48) : ''
+  const isSettings = kind === 'settings'
+  const section = requestedKind === 'permissions' || (isSettings && rawOptions.section === 'teams')
+    ? 'permissions' : String(rawOptions.section || '').slice(0, 48)
   const deviceId = rawOptions.deviceId ? String(rawOptions.deviceId).slice(0, 128) : ''
   const title = rawOptions.title ? String(rawOptions.title).slice(0, 80) : preset.title
 
   const existing = panelWindows.get(kind)
   if (existing && !existing.isDestroyed()) {
-    if (title) existing.setTitle('Tether · ' + title)
-    if (existing.isMinimized()) existing.restore()
-    existing.show()
-    existing.focus()
-    try {
-      existing.webContents.send('tether:panel-window-update', { kind, section, deviceId })
-    } catch (_) { /* ignore between loads */ }
+    const panel = existing.__tetherPanel
+    const previous = panel.requested
+    // The renderer treats empty section/device values as leaving the selection alone.
+    const requested = { title, section: section || previous.section, deviceId: deviceId || previous.deviceId }
+    panel.requested = requested
+    const sameContent = previous.title === title && panel.applied?.section === requested.section
+      && panel.applied.deviceId === requested.deviceId
+    const minimized = existing.isMinimized()
+    const visible = existing.isVisible()
+    if (sameContent && visible && !minimized) return { ok: true, reused: true, unchanged: true }
+    if (previous.title !== title) existing.setTitle('Tether · ' + title)
+    if (minimized) existing.restore()
+    if (!isSettings) {
+      if (!visible) existing.show()
+      const changed = previous.title !== title || previous.section !== requested.section || previous.deviceId !== requested.deviceId
+      if ((changed || minimized || !visible) && !existing.isFocused()) existing.focus()
+    }
+    sendPanelWindowOptions(existing)
     return { ok: true, reused: true }
   }
 
+  const initialSection = section || (isSettings ? 'general' : '')
   const targetUrl = new URL(uiOrigin)
   targetUrl.searchParams.set('tether_window', kind)
-  if (section) targetUrl.searchParams.set('section', section)
+  if (initialSection) targetUrl.searchParams.set('section', initialSection)
   if (deviceId) targetUrl.searchParams.set('deviceId', deviceId)
 
   const winWidth = Math.max(preset.minWidth, Number(rawOptions.width) || preset.width)
@@ -487,11 +527,13 @@ async function openPanelWindow(rawOptions = {}) {
     width: winWidth,
     height: winHeight,
     ...(centeredBounds ? { x: centeredBounds.x, y: centeredBounds.y } : {}),
+    show: false,
+    ...(isSettings ? { parent: mainWindow || undefined, modal: false } : {}),
     minWidth: preset.minWidth,
     minHeight: preset.minHeight,
     title: 'Tether · ' + title,
     icon: path.join(packaged ? runtimeRoot : repoRoot, 'assets', 'tether-app-s.ico'),
-    backgroundColor: '#ffffff',
+    backgroundColor: rawOptions.darkTheme === true ? '#121418' : '#ffffff',
     frame: false,
     thickFrame: true,
     resizable: true,
@@ -505,7 +547,9 @@ async function openPanelWindow(rawOptions = {}) {
       sandbox: true
     }
   })
+  win.__tetherPanel = { kind, requested: { title, section: initialSection, deviceId }, applied: null }
   panelWindows.set(kind, win)
+  win.once('ready-to-show', () => win.show())
   win.on('closed', () => {
     if (panelWindows.get(kind) === win) panelWindows.delete(kind)
   })
@@ -513,6 +557,9 @@ async function openPanelWindow(rawOptions = {}) {
   win.on('maximize', () => sendWindowStateFor(win))
   win.on('unmaximize', () => sendWindowStateFor(win))
   win.on('show', () => sendWindowStateFor(win))
+  win.webContents.on('did-frame-navigate', (_event, _url, _code, _status, isMainFrame) => {
+    if (isMainFrame) win.__tetherPanel.applied = null
+  })
   win.webContents.on('did-finish-load', () => sendWindowStateFor(win))
   win.webContents.on('will-navigate', (event, navigationUrl) => {
     let allowed = false
@@ -536,7 +583,8 @@ async function openPanelWindow(rawOptions = {}) {
 }
 
 function closePanelWindow(kind) {
-  const win = panelWindows.get(String(kind || '').trim())
+  const requestedKind = String(kind || '').trim()
+  const win = panelWindows.get(requestedKind === 'permissions' ? 'settings' : requestedKind)
   if (!win || win.isDestroyed()) return { ok: true }
   win.close()
   return { ok: true }
@@ -715,6 +763,9 @@ async function createWindow() {
   log('app start ' + app.getVersion() + ' ui ' + url + ' controller ' + controller)
   session.defaultSession.webRequest.onErrorOccurred({ urls: ['<all_urls>'] }, (details) => logRendererNetworkFailure('error', details))
   session.defaultSession.webRequest.onCompleted({ urls: ['<all_urls>'] }, (details) => logRendererNetworkFailure('complete', details))
+  let theme = 'system'
+  try { theme = fs.readFileSync(windowThemeFile, 'utf8').trim() } catch (_) { /* first launch */ }
+  const dark = theme === 'dark' || (theme !== 'light' && nativeTheme.shouldUseDarkColors)
   mainWindow = new BrowserWindow({
     show: shotIndex < 0,
     width: 1480,
@@ -723,7 +774,7 @@ async function createWindow() {
     minHeight: 640,
     title: 'Tether',
     icon: path.join(packaged ? runtimeRoot : repoRoot, 'assets', 'tether-app-s.ico'),
-    backgroundColor: '#ffffff',
+    backgroundColor: dark ? '#121418' : '#ffffff',
     frame: false,
     thickFrame: true,
     autoHideMenuBar: true,
@@ -750,6 +801,7 @@ async function createWindow() {
   mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
     delete webPreferences.preload
     webPreferences.nodeIntegration = false
+    webPreferences.nodeIntegrationInSubFrames = false
     webPreferences.contextIsolation = true
     webPreferences.sandbox = true
     webPreferences.webSecurity = true
@@ -757,6 +809,9 @@ async function createWindow() {
     if (!webviewAttachAllowed(params)) {
       event.preventDefault()
       log('blocked webview attach')
+    } else if (nativeWorkbench && typeof nativeWorkbench.allowCodegPreload === 'function'
+        && nativeWorkbench.allowCodegPreload(params)) {
+      webPreferences.preload = path.join(__dirname, 'codeg-guest-preload.js')
     }
   })
   mainWindow.webContents.on('did-attach-webview', (_event, contents) => {
@@ -767,7 +822,10 @@ async function createWindow() {
         workbenchPolicy = nativeWorkbench.guestPolicy(contents)
       } catch (_) {
         try { contents.stop() } catch (_) { /* guest may already be gone */ }
-        try { contents.destroy() } catch (_) { /* fail closed */ }
+        contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+        contents.on('will-navigate', (ev) => { ev.preventDefault() })
+        contents.on('will-redirect', (ev) => { ev.preventDefault() })
+        contents.on('did-start-navigation', () => { try { contents.stop() } catch (_) {} })
         log('blocked unmatched workbench guest')
         return
       }
@@ -785,6 +843,11 @@ async function createWindow() {
       return { action: 'deny' }
     })
     if (browserView) return
+    if (workbenchPolicy.managed && workbenchPolicy.serviceId === 'codeg') {
+      contents.on('did-navigate-in-page', (_event, target, isMainFrame) => {
+        void nativeWorkbench.recoverGuestAuth(contents, target, isMainFrame)
+      })
+    }
     contents.on('will-navigate', (event, target) => {
       if (navigation.navigate(target)) return
       event.preventDefault()
@@ -808,10 +871,12 @@ async function createWindow() {
       log('blocked webview redirect host=' + host)
     })
     if (nativeWorkbench) {
-      void nativeWorkbench.prepareGuest(contents).catch(() => {
-        try { contents.stop() } catch (_) { /* guest may already be gone */ }
-        try { contents.destroy() } catch (_) { /* fail closed */ }
-        log('blocked unmatched workbench guest')
+      setImmediate(() => {
+        if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) return
+        void nativeWorkbench.prepareGuest(contents).catch((err) => {
+          try { contents.stop() } catch (_) { /* guest may already be gone */ }
+          log('blocked unmatched workbench guest reason=' + String(err && (err.code || err.message) || 'unknown').slice(0, 80))
+        })
       })
     }
   })
@@ -1373,7 +1438,14 @@ handleTrusted('tether:workbench-logout', async () => {
 }, () => ({ state: 'error' }))
 handleTrusted('tether:workbench-catalog', async (_event, targetId) => nativeWorkbench.catalog(targetId), () => ({ ok: false }))
 handleTrusted('tether:workbench-open', async (_event, targetId, serviceId) => nativeWorkbench.open(targetId, serviceId), () => ({ ok: false }))
-handleTrusted('tether:workbench-account-status', async (_event, targetId) => nativeWorkbench.accountStatus(targetId), () => ({ ok: false, state: 'unknown', reason: 'workbench_unavailable' }))
+handleTrusted('tether:codex-account-login-start', async (_event, targetId, profile, mode, requestId) =>
+  nativeWorkbench.startCodexAccountLogin(targetId, profile, mode, requestId, (url) => shell.openExternal(url)))
+handleTrusted('tether:codex-account-login-cancel', async (_event, targetId, requestId) =>
+  nativeWorkbench.cancelCodexAccountLogin(targetId, requestId))
+handleTrusted('tether:dsh-account-login-start', async (_event, targetId, grantId, instance) =>
+  nativeWorkbench.startDshAccountLogin(targetId, grantId, instance, (url) => shell.openExternal(url)))
+handleTrusted('tether:dsh-account-login-cancel', (_event, grantId) => nativeWorkbench.cancelDshAccountLogin(grantId))
+handleTrusted('tether:workbench-account-status', async (_event, targetId, instance, grantId) => nativeWorkbench.accountStatus(targetId, instance, grantId), () => ({ ok: false, state: 'unknown', reason: 'workbench_unavailable' }))
 handleTrusted('tether:workbench-open-legacy-codeg', async (_event, targetId) => nativeWorkbench.openLegacyCodeg(targetId, {
   allowModernLocal: String(targetId || '') === String(supervisor.device || '')
 }), () => ({ ok: false }))
@@ -1439,8 +1511,6 @@ handleTrusted('tether:hub-request', async (_event, request) => {
   if (!workbenchLoginSession || !nativeWorkbench || !request || typeof request !== 'object') {
     throw new Error('Controller session is unavailable')
   }
-  const actorId = await currentWorkbenchActorId()
-  await setWorkbenchActor(actorId)
   const method = String(request.method || 'GET').toUpperCase()
   const path = String(request.path || '')
   const teamDelete = method === 'DELETE' && /^\/api\/teams(?:\/[^/]+){1,3}\/?$/.test(path)
@@ -1460,10 +1530,43 @@ handleTrusted('tether:hub-request', async (_event, request) => {
   if (/^\/api\/devices\/[^/]+\/dsh\/surface\/?$/i.test(decodedPath)) {
     throw new Error('DSH surface route requires a separate trusted flow')
   }
+  const accountOp = /^\/api\/devices\/[^/]+\/fs\/(dsh_account_login|agents_account_login_start|agents_account_login_callback)\/?$/i.exec(decodedPath)
+  if (accountOp && (accountOp[1].toLowerCase() !== 'agents_account_login_start' || request.body?.id === 'codex')) {
+    throw new Error('Account authorization requires the native login bridge')
+  }
   if (target.origin !== trustedControllerOrigin() || !target.pathname.startsWith('/api/')) {
     throw new Error('Controller API origin is not allowed')
   }
   const hasBody = method === 'POST' || method === 'DELETE'
+  const localNode = typeof supervisor !== 'undefined' ? supervisor : null
+  const localPrefix = localNode && localNode.device ? ('/api/devices/' + localNode.device) : ''
+  const localRest = localPrefix && decodedPath.startsWith(localPrefix + '/') ? decodedPath.slice(localPrefix.length) : ''
+  const localEligible = !!localRest && target.searchParams.get('via') !== 'hub'
+    && ['/fs/', '/workspaces', '/drives', '/policy', '/audit', '/dsh/sessions', '/dsh/workspaces/register', '/dsh/live/']
+      .some((route) => route.endsWith('/') ? localRest.startsWith(route) : (localRest === route || localRest.startsWith(route + '/')))
+  if (localEligible && localNode.hasLocalNodeApi() && localNode.consolePort && localNode.localApiToken) {
+    try {
+      const localRes = await fetch('http://127.0.0.1:' + localNode.consolePort + target.pathname + target.search, {
+        method,
+        headers: {
+          Authorization: 'Bearer ' + localNode.localApiToken,
+          'Cache-Control': 'no-store',
+          ...(hasBody ? { 'Content-Type': 'application/json' } : {})
+        },
+        body: hasBody ? JSON.stringify(request.body == null ? {} : request.body) : undefined,
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000)
+      })
+      const localText = await localRes.text()
+      let localBody = null
+      if (localText) { try { localBody = JSON.parse(localText) } catch (_) { localBody = { error: 'invalid_json_response' } } }
+      if (!(localRes.status === 400 && localBody?.detail?.code === 'trusted_hub_required')) {
+        return { status: localRes.status, body: localBody }
+      }
+    } catch (_) { /* fall back to Hub controllerFetch if local loopback transiently unreachable */ }
+  }
+  const actorId = await currentWorkbenchActorId()
+  await setWorkbenchActor(actorId)
   const response = await controllerFetch(target.toString(), {
     method,
     headers: hasBody ? { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } : { 'Cache-Control': 'no-store' },
@@ -1623,6 +1726,13 @@ handleTrusted('tether:window-control', (_event, action) => {
     ? BrowserWindow.fromWebContents(_event.sender)
     : null) || mainWindow
   if (!targetWindow || targetWindow.isDestroyed()) return { ok: false }
+  if (['dark', 'light', 'system'].includes(action?.theme)) {
+    const { theme } = action
+    const dark = theme === 'dark' || (theme === 'system' && nativeTheme.shouldUseDarkColors)
+    targetWindow.setBackgroundColor(dark ? '#121418' : '#ffffff')
+    try { fs.writeFileSync(windowThemeFile, theme, 'utf8') } catch (_) { return { ok: false } }
+    return { ok: true }
+  }
   if (action === 'minimize') {
     targetWindow.minimize()
     return { ok: true, maximized: targetWindow.isMaximized(), visible: targetWindow.isVisible() }
@@ -1637,6 +1747,8 @@ handleTrusted('tether:window-control', (_event, action) => {
     return { ok: true, visible: targetWindow.isDestroyed() ? false : targetWindow.isVisible() }
   }
   if (action === 'state') {
+    // The renderer subscribes to panel updates before requesting window state.
+    markPanelRendererReady(targetWindow, _event.senderFrame.url)
     return { ok: true, maximized: targetWindow.isMaximized(), visible: targetWindow.isVisible() }
   }
   return { ok: false }

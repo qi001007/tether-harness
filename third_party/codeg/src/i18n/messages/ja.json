@@ -736,6 +736,8 @@
     },
     "market": {
       "selectMarketplace": "マーケットプレイスを選択",
+      "search": "検索",
+      "retry": "再試行",
       "searchPlaceholder": "MCPを検索...",
       "searchFailed": "検索に失敗しました: {message}",
       "loadingList": "MCP一覧を読み込み中...",
@@ -2275,6 +2277,10 @@
         "noConversationsWorkspace": "ワークスペースに会話がありません。",
         "noMatchingConversations": "条件に一致する会話がありません。",
         "confirmDeleteTitle": "{count} 件の会話を削除しますか？",
+        "archiveSelected": "選択項目をアーカイブ",
+        "archiveAndDeleteSelected": "選択項目をアーカイブ・削除",
+        "confirmArchiveDescription": "アーカイブした会話は DSH で復元できます。",
+        "confirmArchiveAndDeleteDescription": "アーカイブした DSH の会話は DSH で復元できます。他の会話の削除は取り消せません。",
         "confirmDeleteDescription": "この操作は元に戻せません。",
         "toastDeleted": "{count} 件の会話を削除しました",
         "toastStatusUpdated": "{count} 件の会話のステータスを更新しました",
@@ -2410,6 +2416,8 @@
       "importing": "インポート中...",
       "renameConversation": "会話名を変更",
       "deleteConversationTitle": "会話を削除しますか？",
+      "archiveDshConversationTitle": "会話をアーカイブ",
+      "archiveDshConversationDescription": "「{title}」をアーカイブしますか？ DSH で復元できます。",
       "deleteConversationDescription": "\"{title}\" を削除します。この操作は元に戻せません。",
       "cancel": "キャンセル",
       "save": "保存",
@@ -7769,10 +7777,13 @@
     "extensions": {
       "mcp": "MCP Servers",
       "skills": "Skills",
-      "overviewTitle": "Cross-Agent Read-Only Overview",
-      "readonly": "Read-only",
-      "mcpCount": "{count} MCP",
-      "skillsCount": "{count} Skills"
+      "overviewTitle": "設定ファイルの概要",
+      "overviewScope": "このデバイスの設定ファイルです。セッションに動的に追加されるツールは含みません",
+      "overviewNotDetected": "検出されませんでした",
+      "overviewMcpIncomplete": "MCP · 読み取り未完了",
+      "overviewSkillsIncomplete": "Skills · 読み取り未完了",
+      "mcpCount": "MCP 設定 {count} 件",
+      "skillsCount": "Skills 設定 {count} 件"
     }
   }
 }

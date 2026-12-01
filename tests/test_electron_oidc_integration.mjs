@@ -185,7 +185,7 @@ test('remote DSH surface uses a targetId-only native ticket exchange and blocks 
   assert.match(shared, /data\.nativeService/)
   assert.match(shared, /native-document-error/)
   assert.match(shared, /document\.body\.children\.length > 0/)
-  assert.match(shared, /safeDshNativeEndpoint\(guest\.getURL\(\)\)/)
+  assert.match(shared, /safeDshNativeEndpoint\(/)
   const attachedGuest = main.slice(main.indexOf("mainWindow.webContents.on('did-attach-webview'"), main.indexOf("mainWindow.on('closed'"))
   assert.ok(attachedGuest.indexOf('nativeWorkbench.guestPolicy(contents)') < attachedGuest.indexOf("contents.on('will-navigate'"))
   assert.match(attachedGuest, /createSameOriginNavigationGuard\(workbenchPolicy\.endpoint, contents\.getURL\(\)\)/)

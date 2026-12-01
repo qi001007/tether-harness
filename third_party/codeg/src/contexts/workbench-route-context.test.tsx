@@ -11,6 +11,7 @@ function Probe() {
     routeId,
     isConversations,
     requestedProjectId,
+    selectProject,
     setRoute,
     openAgentsHome,
     openConversations,
@@ -35,6 +36,8 @@ function Probe() {
       </button>
       <button onClick={() => openAgentsHome({ projectId: 1 })}>select A</button>
       <button onClick={openConversations}>back</button>
+      <button onClick={() => selectProject(3)}>select project in place</button>
+      <button onClick={() => openAgentsHome()}>home without project</button>
     </div>
   )
 }
@@ -90,7 +93,7 @@ describe("WorkbenchRouteProvider", () => {
     spy.mockRestore()
   })
 
-  it("keeps the native sidebar project while returning to Agent Home, then clears it for conversations", () => {
+  it("keeps the native sidebar project while returning to Agent Home, including after opening a conversation", () => {
     const { getByTestId, getByText, getByRole } = render(
       <WorkbenchRouteProvider>
         <Probe />
@@ -110,7 +113,13 @@ describe("WorkbenchRouteProvider", () => {
 
     fireEvent.click(getByText("back"))
     expect(getByTestId("route").textContent).toBe("conversations")
-    expect(getByTestId("project").textContent).toBe("none")
+    expect(getByTestId("project").textContent).toBe("2")
+
+    fireEvent.click(getByText("select project in place"))
+    expect(getByTestId("route").textContent).toBe("conversations")
+    expect(getByTestId("project").textContent).toBe("3")
+    fireEvent.click(getByText("home without project"))
+    expect(getByTestId("project").textContent).toBe("3")
 
     fireEvent.click(getByText("select A"))
     expect(getByTestId("project").textContent).toBe("1")

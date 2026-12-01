@@ -108,7 +108,8 @@ def normalize_usage(result: dict[str, Any]) -> dict[str, Any]:
 
 
 class CodexAppServer:
-    def __init__(self, home: Path, command: list[str] | None = None, timeout: float = 12.0) -> None:
+    def __init__(self, home: Path, command: list[str] | None = None, timeout: float = 12.0,
+                 *, file_credentials: bool = False) -> None:
         self.home = Path(home)
         self.command = command or resolve_codex_command()
         self.timeout = timeout
@@ -118,7 +119,8 @@ class CodexAppServer:
         env["CODEX_HOME"] = str(self.home)
         env.setdefault("RUST_LOG", "error")
         self.proc = subprocess.Popen(
-            self.command + ["app-server"],
+            self.command + (["-c", 'cli_auth_credentials_store="file"'] if file_credentials else []) + ["app-server"],
+            cwd=self.home if file_credentials else None,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -217,29 +219,53 @@ class CodexAppServer:
         result = self.request("account/rateLimits/read")
         return result if isinstance(result, dict) else {}
 
-    def login_start(self) -> dict[str, Any]:
-        result = self.request("account/login/start", {"type": "chatgptDeviceCode"})
+    def login_start(self, *, loopback: bool = False) -> dict[str, Any]:
+        result = self.request("account/login/start", {"type": "chatgpt" if loopback else "chatgptDeviceCode"})
         return result if isinstance(result, dict) else {}
 
     def login_cancel(self, login_id: str) -> None:
         try:
-            self.request("account/login/cancel", {"loginId": login_id}, timeout=5)
+            # The completion worker owns stdout until login finishes.
+            self._send("account/login/cancel", {"loginId": login_id})
         except Exception:
             pass
+
+    def owns_callback_listener(self) -> bool:
+        import psutil
+
+        try:
+            root = psutil.Process(self.proc.pid)
+            for process in [root, *root.children(recursive=True)]:
+                for connection in process.net_connections(kind="tcp"):
+                    if (connection.status == psutil.CONN_LISTEN and connection.laddr.ip == "127.0.0.1"
+                            and connection.laddr.port == 1455):
+                        return True
+        except psutil.Error:
+            return False
+        return False
 
     def logout(self) -> None:
         self.request("account/logout")
 
     def close(self) -> None:
-        try:
-            if self.proc.poll() is None:
-                self.proc.terminate()
+        self.lines.put(None)
+        with self.lock:
+            try:
+                if self.proc.poll() is not None:
+                    return
+                if self.proc.stdin is not None:
+                    self.proc.stdin.close()
                 try:
                     self.proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    self.proc.kill()
-        except Exception:
-            pass
+                    self.proc.terminate()
+                    try:
+                        self.proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        self.proc.kill()
+                        self.proc.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                pass
 
 
 def probe(home: Path, command: list[str] | None = None) -> dict[str, Any]:

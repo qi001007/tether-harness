@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils"
  * fact (workspace mode, files maximized, split geometry) whose changes snap the
  * layout — and SIZES it by the side panel over the corner: 0 while the sidebar
  * / aux panel covers it, the overlay's width while that panel is collapsed. So
- * a sidebar/aux toggle can ANIMATE it: the owning column slides over 240ms
+ * a sidebar/aux toggle can ANIMATE it: the owning column slides on the shared motion timing
  * (`.panel-slide-animating`), and a reserve that popped in or out at once made
  * the tabs jump by its full width and then slide back — a squeeze-and-stretch
  * most visible on desktop Win/Linux, where the right reserve also covers the

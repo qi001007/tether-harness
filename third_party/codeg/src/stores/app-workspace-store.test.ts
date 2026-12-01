@@ -35,6 +35,7 @@ const {
   getFolder,
   getGitHead,
   listAllFolderDetails,
+  listAllConversations,
   listOpenFolderDetails,
   listFolderGroups: readFolderGroups,
 } = await import("@/lib/api")
@@ -71,6 +72,29 @@ function makeSummary(
 
 beforeEach(() => {
   resetAppWorkspaceStore()
+})
+
+describe("conversation refresh", () => {
+  const list = vi.mocked(listAllConversations)
+
+  it("shares a read and makes one follow-up for changes that arrive during it", async () => {
+    list.mockClear()
+    let finish = (_: DbConversationSummary[]) => {}
+    list.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    list.mockResolvedValueOnce([makeSummary({ id: 2 })])
+    const store = useAppWorkspaceStore.getState()
+    const pending = store.refreshConversations({ silent: true })
+    expect(store.refreshConversations()).toBe(pending)
+    await Promise.resolve()
+    expect(store.refreshConversations({ afterCurrent: true })).toBe(pending)
+    expect(store.refreshConversations({ afterCurrent: true })).toBe(pending)
+    expect(list).toHaveBeenCalledTimes(1)
+    finish([makeSummary({ id: 1 })])
+    await pending
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(useAppWorkspaceStore.getState().conversations.map((row) => row.id)).toEqual([2])
+    expect(useAppWorkspaceStore.getState().conversationListRevision).toBe(1)
+  })
 })
 
 describe("updateConversationLocal — stats reference stability", () => {

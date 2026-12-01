@@ -8,6 +8,7 @@ import {
   type Mock,
 } from "vitest"
 import { WebTransport } from "./web-transport"
+import { buildCodegWebSocketProtocols } from "./ws-auth"
 
 // Minimal controllable WebSocket stand-in: records instances and lets the test
 // drive the lifecycle (open / __ready__ frame / drop) deterministically. The
@@ -70,8 +71,10 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   vi.useRealTimers()
   localStorage.clear()
+  window.history.replaceState(null, "", "/")
 })
 
 // Bring a fresh transport to the application-ready "connected" state.
@@ -103,6 +106,62 @@ const proxy401 = () => ({
       'Cloudflare-Access resource_metadata="https://example.test/.well-known/x"',
   }),
   json: async () => ({}),
+})
+
+function enableManagedWorkbench() {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Electron/42.0.0")
+  window.history.replaceState(null, "", "/workspace?tether_auth_recovery=1")
+}
+
+describe("managed workbench authorization", () => {
+  it("keeps a command rejection local if authenticated health is OK", async () => {
+    enableManagedWorkbench()
+    const { t } = connectReady()
+    fetchMock.mockResolvedValueOnce(resp401()).mockResolvedValueOnce(ok200())
+    await expect(t.call("write_file", { text: "one" })).rejects.toThrow("Unauthorized")
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://localhost/api/write_file", "http://localhost/api/health",
+    ])
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    expect(MockWebSocket.instances).toHaveLength(1)
+    expect(window.location.hash).toBe("")
+    t.destroy()
+  })
+
+  it("asks the host to rebootstrap once and never replays a rejected write", async () => {
+    enableManagedWorkbench()
+    const { t } = connectReady()
+    fetchMock.mockResolvedValueOnce(resp401()).mockResolvedValueOnce(resp401())
+    await expect(t.call("write_file", { text: "one" })).rejects.toThrow("Unauthorized")
+    expect(t.getConnectionSnapshot()).toBe("recoveringWorkbench")
+    expect(window.location.hash).toBe("#tether_action=refresh_codeg_auth")
+    t.markUnauthorized()
+    t.reconnectNow()
+    await vi.advanceTimersByTimeAsync(8_001)
+    expect(t.getConnectionSnapshot()).toBe("workbenchAuthUnavailable")
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(localStorage.getItem("codeg_token")).toBe("tok")
+
+    // The main process navigates through the ordinary token bootstrap. The
+    // new document builds a new transport and reconnects with its fresh token.
+    t.destroy()
+    localStorage.setItem("codeg_token", "new-token")
+    const fresh = connectReady()
+    expect(fresh.t.getConnectionSnapshot()).toBe("connected")
+    expect(fresh.ws.protocols).toEqual(buildCodegWebSocketProtocols("new-token"))
+    fresh.t.destroy()
+  })
+
+  it("keeps standalone behavior even when the workbench query is present", async () => {
+    window.history.replaceState(null, "", "/workspace?tether_auth_recovery=1")
+    const { t } = connectReady()
+    fetchMock.mockResolvedValueOnce(resp401())
+    await expect(t.call("write_file")).rejects.toThrow("Unauthorized")
+    expect(t.getConnectionSnapshot()).toBe("unauthorized")
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(window.location.hash).toBe("")
+    t.destroy()
+  })
 })
 
 describe("WebTransport connection state machine", () => {
@@ -367,6 +426,30 @@ describe("WebTransport.call", () => {
       Authorization: "Bearer tok",
       "X-Requested-With": "XMLHttpRequest",
     })
+  })
+
+  it("keeps the request timeout armed through reading the response body", async () => {
+    const t = new WebTransport("http://localhost")
+    // Headers arrive immediately, but the body never finishes: only the
+    // request timeout can abort the read.
+    fetchMock.mockImplementation(
+      (_url: string, init: { signal: AbortSignal }) =>
+        Promise.resolve({
+          status: 200,
+          ok: true,
+          text: () =>
+            new Promise((_resolve, reject) => {
+              init.signal.addEventListener("abort", () =>
+                reject(new DOMException("Aborted", "AbortError"))
+              )
+            }),
+        })
+    )
+
+    const call = t.call("slow_body")
+    const timedOut = expect(call).rejects.toThrow("Request timed out")
+    await vi.advanceTimersByTimeAsync(60_000)
+    await timedOut
   })
 
   it("classifies a 401 by its challenge: Codeg's → unauthorized, a proxy's → proxyUnauthorized", async () => {

@@ -1448,9 +1448,10 @@ export function MessageListView({
     (s) => s.byConversationId.get(conversationId) ?? null
   )
   const liveMessage = session?.liveMessage ?? null
-  const timelineTurns = useConversationRuntimeStore((s) =>
+  const runtimeTurns = useConversationRuntimeStore((s) =>
     selectTimelineTurns(s, conversationId)
   )
+  const timelineTurns = runtimeTurns
 
   // Reverse infinite scroll: older history exists above the loaded window
   // (windowed detail with a non-zero offset). Legacy full responses never

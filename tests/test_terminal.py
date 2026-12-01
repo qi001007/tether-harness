@@ -1,7 +1,9 @@
 import base64
 import os
+import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -67,7 +69,8 @@ def test_terminal_lists_shells_and_starts_in_requested_cwd(tmp_path) -> None:
     assert catalog["default"] in ids
     assert any(item["available"] for item in catalog["shells"])
     herdr = next((item for item in catalog["shells"] if item["id"] == "herdr"), None)
-    assert catalog["herdr_agent_start"] is bool(herdr and herdr["available"])
+    assert catalog["herdr_codeg_panes"] == int(bool(herdr and herdr["available"]))
+    assert catalog["herdr_native_agent_start"] == 1
     assert catalog["runtime_agent_start"] is True
     assert all(item["project_sessions"] == (item["id"] == "herdr") for item in catalog["shells"])
     nested = tmp_path / "nested"
@@ -78,163 +81,6 @@ def test_terminal_lists_shells_and_starts_in_requested_cwd(tmp_path) -> None:
         assert session["shell"] == catalog["default"]
     finally:
         terminal.stop({"session_id": session["session_id"]})
-
-
-def test_herdr_project_agent_uses_the_verified_root_pane_from_cli(tmp_path, monkeypatch) -> None:
-    terminal = TerminalService(tmp_path, env={"APPDATA": "C:/Users/test/AppData/Roaming",
-                                                "XDG_CONFIG_HOME": "/home/test/.config"}, shells={
-        "herdr": ("Herdr", ["herdr"], "herdr")
-    })
-    calls = []
-    timeouts = []
-
-    def cli(_session, _cwd, _env, arguments, timeout):
-        calls.append(arguments)
-        timeouts.append(timeout)
-        if arguments[:2] == ["workspace", "list"]:
-            return {"workspaces": [{"workspace_id": "w7"}]}
-        if arguments[:2] == ["tab", "create"]:
-            return {"root_pane": {"pane_id": "w7:p9", "tab_id": "w7:t4", "workspace_id": "w7"},
-                    "tab": {"tab_id": "w7:t4"}}
-        if arguments[:2] == ["agent", "start"]:
-            return {"type": "agent_started"}
-        raise AssertionError(arguments)
-
-    monkeypatch.setattr(terminal, "_herdr_cli", cli)
-    pane_id, tab_id, agent_state = terminal._herdr_project_pane(
-        "project-session", tmp_path, {}, "qoder", "qodercli",
-        terminal._herdr_agent_environment({"QODER_HOME": "user-config"}))
-
-    assert (pane_id, tab_id) == ("w7:p9", "w7:t4")
-    assert agent_state == "ready"
-    start = calls[-1]
-    assert start[start.index("--pane") + 1] == "w7:p9"
-    assert start[start.index("--kind") + 1] == "qodercli"
-    assert "w7:t4" not in start
-    assert start[start.index("--timeout") + 1] == "6000"
-    assert timeouts == [0.5, 1.5, 7.0]
-    create = calls[1]
-    env_pairs = [create[index + 1] for index, value in enumerate(create[:-1]) if value == "--env"]
-    assert env_pairs == ["APPDATA=C:/Users/test/AppData/Roaming",
-                         "QODER_HOME=user-config", "XDG_CONFIG_HOME=/home/test/.config",
-                         "XDG_STATE_HOME=" + str(Path.home() / ".local" / "state")]
-
-
-def test_herdr_project_agent_failure_closes_only_the_tab_created_for_this_start(tmp_path, monkeypatch) -> None:
-    terminal = TerminalService(tmp_path, shells={
-        "herdr": ("Herdr", ["herdr"], "herdr")
-    })
-    calls = []
-
-    def cli(_session, _cwd, _env, arguments, _timeout):
-        calls.append(arguments)
-        if arguments[:2] == ["workspace", "list"]:
-            return {"workspaces": [{"workspace_id": "w8"}]}
-        if arguments[:2] == ["tab", "create"]:
-            return {"root_pane": {"pane_id": "w8:p3", "tab_id": "w8:t2", "workspace_id": "w8"},
-                    "tab": {"tab_id": "w8:t2"}}
-        if arguments[:2] == ["agent", "start"]:
-            raise ValueError("Herdr agent timed out")
-        if arguments[:2] == ["tab", "close"]:
-            return {"type": "ok"}
-        raise AssertionError(arguments)
-
-    monkeypatch.setattr(terminal, "_herdr_cli", cli)
-
-    with pytest.raises(ValueError, match="Herdr agent timed out"):
-        terminal._herdr_project_pane("project-session", tmp_path, {}, "codex", "codex", {})
-
-    assert calls[-1] == ["tab", "close", "w8:t2"]
-    assert calls[-2][calls[-2].index("--timeout") + 1] == "6000"
-
-
-@pytest.mark.parametrize("agent_failure,expected_state", [
-    ("agent_not_ready", "blocked"),
-    ("agent_timeout", "unverified"),
-    ("agent_start_failed", None),
-])
-def test_herdr_agent_unready_keeps_user_action_prompt_and_fatal_still_cleans_up(
-        tmp_path, monkeypatch, agent_failure, expected_state) -> None:
-    import tether.node.terminal as terminal_module
-
-    class FakePty:
-        cancelled = 0
-
-        def isalive(self):
-            return True
-
-        def cancel_io(self):
-            self.cancelled += 1
-
-    class NoopThread:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def start(self):
-            pass
-
-    fake_pty = FakePty()
-    session = terminal_module._Session("session-herdr", str(tmp_path), "herdr",
-                                       pty=fake_pty, pty_mode=True)
-    terminal = TerminalService.__new__(TerminalService)
-    terminal.cwd = tmp_path
-    terminal.env = {}
-    terminal.specs = {"herdr": ("Herdr", ["herdr"], "herdr")}
-    terminal.forced_shell = ["herdr"]
-    terminal.sessions = {}
-    terminal._start_pty = lambda *_args, **_kwargs: session
-    calls = []
-
-    def herdr_cli(_session, _cwd, _env, arguments, _timeout):
-        calls.append(arguments)
-        if arguments[:2] == ["workspace", "list"]:
-            return {"workspaces": [{"workspace_id": "w3"}]}
-        if arguments[:2] == ["tab", "create"]:
-            return {"root_pane": {"pane_id": "w3:p4", "tab_id": "w3:t5",
-                                  "workspace_id": "w3"},
-                    "tab": {"tab_id": "w3:t5"}}
-        if arguments[:2] == ["agent", "start"]:
-            if agent_failure == "agent_not_ready":
-                raise terminal_module._HerdrAgentNotReady()
-            if agent_failure == "agent_timeout":
-                raise terminal_module._HerdrAgentNotReady("unverified")
-            raise ValueError("Herdr command failed [agent_start_failed]")
-        if arguments[:2] == ["tab", "close"]:
-            return {"type": "ok"}
-        raise AssertionError(arguments)
-
-    terminal._herdr_cli = herdr_cli
-    monkeypatch.setattr(terminal_module.threading, "Thread", NoopThread)
-    request = {"shell": "herdr", "herdr_project": True,
-               "herdr_agent_type": "codex", "_herdr_agent_env": {},
-               "cwd": str(tmp_path)}
-
-    if expected_state in {"blocked", "unverified"}:
-        result = terminal.start(request)
-        assert result["session_id"] == session.id
-        assert result["agent_state"] == expected_state
-        assert session.id in terminal.sessions
-        assert terminal._is_alive(session)
-        assert fake_pty.cancelled == 0
-        assert not any(call[:2] == ["tab", "close"] for call in calls)
-    else:
-        with pytest.raises(ValueError, match=r"agent_start_failed"):
-            terminal.start(request)
-        assert session.id not in terminal.sessions
-        assert session.closed
-        assert fake_pty.cancelled == 1
-        assert calls[-1] == ["tab", "close", "w3:t5"]
-
-
-def test_herdr_capability_matches_the_current_codeg_agent_types() -> None:
-    from tether.node.terminal import HERDR_AGENT_CLI_ALIASES, HERDR_AGENT_KINDS
-
-    assert HERDR_AGENT_KINDS == {
-        "codex": "codex", "claude_code": "claude", "gemini": "gemini",
-        "open_code": "opencode", "cursor": "cursor", "kimi_code": "kimi",
-        "qwen_code": "qwen", "qoder": "qodercli",
-    }
-    assert set(HERDR_AGENT_CLI_ALIASES) == set(HERDR_AGENT_KINDS)
 
 
 def test_runtime_agent_cli_aliases_cover_home_terminal_actions() -> None:
@@ -249,19 +95,20 @@ def test_runtime_agent_cli_aliases_cover_home_terminal_actions() -> None:
 @pytest.mark.parametrize("agent_type,command", [
     ("codex", "codex"), ("claude_code", "claude"), ("gemini", "gemini"),
     ("open_code", "opencode"), ("cursor", "cursor-agent"), ("kimi_code", "kimi"),
-    ("qwen_code", "qwen"), ("qoder", "qodercli"),
+    ("qoder", "qodercli"),
 ])
-def test_herdr_agent_environment_discovers_installed_cli_without_using_registry_state(
-        tmp_path, agent_type, command) -> None:
-    from tether.node.terminal import herdr_agent_environment
+def test_runtime_agent_environment_discovers_installed_cli_without_using_registry_state(
+        tmp_path, monkeypatch, agent_type, command) -> None:
+    from tether.node.terminal import runtime_agent_environment
 
+    monkeypatch.setenv("TETHER_AGENT_HOME", str(tmp_path / "agent-home"))
     installed = tmp_path / "vendor-cli" / (command + ".CMD")
     installed.parent.mkdir()
-    installed.touch()
-    env = herdr_agent_environment(agent_type, {"OPENAI_MODEL": "selected"},
-                                  {"PATH": "node-task-path"},
-                                  [{"id": "unrelated", "command": str(installed),
-                                    "enabled": False, "available": False}])
+    installed.touch(mode=0o700)
+    env = runtime_agent_environment(
+        agent_type, {"OPENAI_MODEL": "selected"}, {"PATH": "node-task-path"},
+        [{"id": "unrelated", "command": str(installed), "enabled": False, "available": False}],
+    )
 
     assert env is not None
     assert env["OPENAI_MODEL"] == "selected"
@@ -269,17 +116,18 @@ def test_herdr_agent_environment_discovers_installed_cli_without_using_registry_
     assert "node-task-path" in env["PATH"].split(os.pathsep)
 
 
-def test_herdr_agent_environment_fails_when_cli_cannot_be_resolved(tmp_path) -> None:
-    from tether.node.terminal import herdr_agent_environment
+def test_runtime_agent_environment_fails_when_cli_cannot_be_resolved(tmp_path, monkeypatch) -> None:
+    from tether.node.terminal import runtime_agent_environment
 
-    env = herdr_agent_environment("codex", {"OPENAI_MODEL": "selected"},
-                                  {"PATH": str(tmp_path)}, [])
+    monkeypatch.setenv("TETHER_AGENT_HOME", str(tmp_path / "agent-home"))
+    env = runtime_agent_environment("codex", {"OPENAI_MODEL": "selected"},
+                                    {"PATH": str(tmp_path)}, [])
 
     assert env is None
 
 
-def test_herdr_agent_environment_keeps_codeg_and_node_paths_when_cli_is_resolvable(tmp_path) -> None:
-    from tether.node.terminal import herdr_agent_environment
+def test_runtime_agent_environment_keeps_codeg_and_node_paths_when_cli_is_resolvable(tmp_path) -> None:
+    from tether.node.terminal import runtime_agent_environment
 
     codeg_path = tmp_path / "codeg-bin"
     node_path = tmp_path / "node-bin"
@@ -289,66 +137,258 @@ def test_herdr_agent_environment_keeps_codeg_and_node_paths_when_cli_is_resolvab
     cli.touch()
     if os.name != "nt":
         cli.chmod(0o755)
-    env = herdr_agent_environment("codex", {"PATH": str(codeg_path)},
-                                  {"PATH": str(node_path)}, None)
+    env = runtime_agent_environment("codex", {"PATH": str(codeg_path)}, {"PATH": str(node_path)})
 
     assert env is not None
     assert str(codeg_path) in env["PATH"].split(os.pathsep)
     assert str(node_path) in env["PATH"].split(os.pathsep)
 
 
-@pytest.mark.parametrize("error_code,phase", [
-    ("command_not_found", "agent_cli_unavailable"),
-    ("agent_wait_timeout", "agent_start_timeout"),
-])
-def test_herdr_cli_reports_only_an_allowlisted_agent_failure_phase(
-        tmp_path, monkeypatch, error_code, phase) -> None:
-    from types import SimpleNamespace
-    import tether.node.terminal as terminal_module
+def test_cursor_gui_is_never_used_as_the_interactive_cli(tmp_path, monkeypatch):
+    from tether.node.terminal import runtime_agent_command_path, runtime_agent_environment
 
-    terminal = TerminalService(tmp_path)
-    monkeypatch.setattr(terminal_module, "_herdr_binary", lambda: "herdr.exe")
-    monkeypatch.setattr(terminal_module.subprocess, "run", lambda *_args, **_kwargs:
-                        SimpleNamespace(returncode=1,
-                                        stdout='{"error":{"code":"' + error_code + '",'
-                                               '"message":"secret payload"}}',
-                                        stderr="secret stderr"))
-
-    with pytest.raises(ValueError, match=rf"Herdr command failed \[{phase}\]") as exc:
-        terminal._herdr_cli("qa-session", tmp_path, {}, ["agent", "start", "codex"], 1.0)
-
-    assert "secret" not in str(exc.value)
+    monkeypatch.setenv("TETHER_AGENT_HOME", str(tmp_path / "agent-home"))
+    gui = tmp_path / ("cursor.exe" if os.name == "nt" else "cursor")
+    gui.touch(mode=0o700)
+    env = {"PATH": str(tmp_path)}
+    catalog = [{"command": str(gui)}]
+    assert runtime_agent_environment("cursor", {}, env, catalog) is None
+    assert runtime_agent_command_path("cursor", env, catalog) == ""
 
 
-def test_herdr_cli_timeout_code_returns_unverified_without_error_text(tmp_path, monkeypatch) -> None:
-    from types import SimpleNamespace
-    import tether.node.terminal as terminal_module
+def test_registry_entry_must_be_an_executable_to_launch(tmp_path, monkeypatch):
+    from tether.node.terminal import runtime_agent_command_path
 
-    terminal = TerminalService(tmp_path)
-    monkeypatch.setattr(terminal_module, "_herdr_binary", lambda: "herdr.exe")
-    monkeypatch.setattr(terminal_module.subprocess, "run", lambda *_args, **_kwargs:
-        SimpleNamespace(returncode=1,
-                        stdout='{"error":{"code":"timeout","message":"secret payload"}}',
-                        stderr="secret stderr"))
-
-    with pytest.raises(terminal_module._HerdrAgentNotReady) as exc:
-        terminal._herdr_cli("qa-session", tmp_path, {}, ["agent", "start", "codex"], 7.0)
-
-    assert exc.value.state == "unverified"
-    assert "secret" not in str(exc.value)
+    monkeypatch.setenv("TETHER_AGENT_HOME", str(tmp_path / "agent-home"))
+    candidate = tmp_path / ("codex.txt" if os.name == "nt" else "codex")
+    candidate.touch(mode=0o600)
+    assert runtime_agent_command_path("codex", {"PATH": str(tmp_path)},
+                                      [{"command": str(candidate)}]) == ""
 
 
-def test_herdr_cli_subprocess_timeout_remains_fatal(tmp_path, monkeypatch) -> None:
-    import tether.node.terminal as terminal_module
+@pytest.mark.skipif(os.name != "nt", reason="Windows environment names are case-insensitive")
+def test_runtime_agent_environment_merges_windows_path_spellings(tmp_path, monkeypatch):
+    from tether.node.terminal import runtime_agent_environment
 
-    terminal = TerminalService(tmp_path)
-    monkeypatch.setattr(terminal_module, "_herdr_binary", lambda: "herdr.exe")
-    def subprocess_timeout(*_args, **_kwargs):
-        raise terminal_module.subprocess.TimeoutExpired("herdr", timeout=7.0)
-    monkeypatch.setattr(terminal_module.subprocess, "run", subprocess_timeout)
+    monkeypatch.setenv("TETHER_AGENT_HOME", str(tmp_path / "agent-home"))
+    (tmp_path / "codex.CMD").touch()
+    env = runtime_agent_environment(
+        "codex", {"Path": str(tmp_path), "PATH": str(tmp_path / "configured")},
+        {"Path": str(tmp_path).upper(), "PATH": str(tmp_path / "node")},
+    )
+    assert "Path" not in env
+    assert env["PATH"].split(os.pathsep)[:3] == [
+        str(tmp_path), str(tmp_path / "configured"), str(tmp_path / "node"),
+    ]
 
-    with pytest.raises(ValueError, match="agent_start_timeout"):
-        terminal._herdr_cli("qa-session", tmp_path, {}, ["agent", "start", "codex"], 7.0)
+
+@pytest.fixture
+def launch_acl(monkeypatch):
+    from tether.node import mesh_runtime
+
+    # The test runner's Windows sandbox denies ACL changes, even in pytest's temporary directory.
+    calls = []
+    monkeypatch.setattr(mesh_runtime, "secure_private_directory", lambda path: calls.append(path))
+    return calls
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_native_launcher_source_and_failure_cleanup(tmp_path, launch_acl, windows):
+    value = "secret 'quotes' \u5BC6\u94A5\n$literal"
+    launch = {"cwd": "/project 'name'", "command": "/bin/agent 'name'",
+              "env": {"TEST_SECRET": value, "CODEG_TOKEN": "never-serialized"}}
+    with pytest.raises(ValueError, match="pane failed"):
+        with TerminalService._herdr_launcher(str(tmp_path), launch, windows=windows) as command:
+            suffix = ".ps1" if windows else ".sh"
+            script, = (tmp_path / "launches").glob("*" + suffix)
+            if windows:
+                script.with_suffix(".claimed").write_bytes(b"")
+            else:
+                script.with_suffix(".claimed").mkdir()
+            payload = script.read_bytes()
+            assert script.name in command
+            assert "never-serialized" not in payload.decode("utf-8-sig")
+            assert value not in command
+            if windows:
+                assert command.startswith("powershell.exe -NoProfile -ExecutionPolicy Bypass -File ")
+                assert payload.startswith(b"\xef\xbb\xbf")
+                assert base64.b64encode(value.encode("utf-8")) in payload
+                assert b"[IO.File]::Open(" in payload
+                assert b"[IO.FileMode]::CreateNew" in payload
+                assert b"Remove-Item -LiteralPath $PSCommandPath" in payload
+                assert b"Remove-Item Env:CODEG_TOKEN" in payload
+                assert b"Set-Location -LiteralPath '/project ''name'''" in payload
+            else:
+                assert command.startswith("/bin/sh ")
+                assert payload.startswith(b"{\nmkdir -- ")
+                assert b'rm -f -- "$0"' in payload
+                assert b"unset CODEG_TOKEN" in payload
+                assert b"export TEST_SECRET='secret '\"'\"'quotes'\"'\"'" in payload
+                if os.name != "nt":
+                    assert script.stat().st_mode & 0o777 == 0o600
+                    assert script.parent.stat().st_mode & 0o777 == 0o700
+            raise ValueError("pane failed")
+    assert list((tmp_path / "launches").iterdir()) == []
+    assert launch_acl == ([tmp_path / "launches"] if windows else [])
+
+
+@pytest.mark.parametrize("env", [{"KEY=OTHER": "x"}, {"KEY\0": "x"}, {"KEY": "x\0y"}])
+def test_native_launcher_rejects_invalid_environment(tmp_path, env):
+    with pytest.raises(ValueError, match="Invalid Herdr launch environment"):
+        with TerminalService._herdr_launcher(str(tmp_path), {"env": env}, windows=os.name == "nt"):
+            pytest.fail("invalid launch was staged")
+    assert not (tmp_path / "launches").exists()
+
+
+def test_native_launcher_runs_once_with_exact_environment(tmp_path, launch_acl):
+    windows = os.name == "nt"
+    launch_home = tmp_path / "launch's [dir]"
+    launch_home.mkdir()
+    project = tmp_path / "project's [room]"
+    project.mkdir()
+    value = "secret 'quotes' \u5BC6\u94A5\n$literal"
+    cli = project / ("native cli.ps1" if windows else "native cli")
+    if windows:
+        cli.write_text(
+            "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:TEST_SECRET))\n"
+            "if (Test-Path Env:CODEG_TOKEN) { exit 99 }\n"
+            "if ($env:TEMP -ne 'inherited-temp') { exit 98 }\n"
+            "if (@($env:Path -split ';' | Where-Object { $_ -eq 'C:\\fixture' }).Count -ne 1) { exit 97 }\n"
+            "if ((Get-Location).Path -ne $PSScriptRoot) { exit 96 }\n"
+            "exit 23\n", encoding="utf-8",
+        )
+    else:
+        cli.write_text(
+            "#!/bin/sh\n"
+            "printenv CODEG_TOKEN >/dev/null && exit 99\n"
+            'test "$PWD" = "$(dirname "$0")" || exit 96\n'
+            'printf %s "$TEST_SECRET" | base64\n'
+            "exit 23\n", encoding="utf-8",
+        )
+        cli.chmod(0o700)
+    parent_env = {**os.environ, "CODEG_TOKEN": "inherited-codeg-token"}
+    overrides = {"TEST_SECRET": value}
+    if windows:
+        parent_env.update({"TEMP": "inherited-temp", "PATH": "C:\\fixture;" + os.environ["PATH"]})
+        overrides.update({"temp": "override-temp", "Path": "C:\\Fixture", "PATH": "C:\\FIXTURE"})
+    launch = {"cwd": str(project), "command": str(cli), "env": overrides}
+    with TerminalService._herdr_launcher(str(launch_home), launch, windows=windows) as command:
+        script, = (launch_home / "launches").glob("*.ps1" if windows else "*.sh")
+        # Simulate two shells that loaded the same launcher before either unlinked it.
+        duplicate = script.with_name("duplicate" + script.suffix)
+        duplicate.write_bytes(script.read_bytes())
+        duplicate_command = command.replace(script.name, duplicate.name)
+        shell = (["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"] if windows
+                 else ["/bin/sh", "-c"])
+        if windows:
+            command += "; exit $LASTEXITCODE"
+            duplicate_command += "; exit $LASTEXITCODE"
+        options = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "env": parent_env,
+                   "creationflags": subprocess.CREATE_NO_WINDOW if windows else 0}
+        with subprocess.Popen(shell + [command], **options) as first, \
+                subprocess.Popen(shell + [duplicate_command], **options) as second:
+            results = [(process.communicate(timeout=15), process.returncode) for process in (first, second)]
+        assert sorted(code for _, code in results) == [1, 23], results
+        winner = next(output for output, code in results if code == 23)
+        assert base64.b64decode(winner[0]) == value.encode("utf-8")
+        assert len(list(script.parent.glob("*" + script.suffix))) == 1
+        assert (script.with_suffix(".claimed").is_file() if windows else script.with_suffix(".claimed").is_dir())
+
+
+@pytest.fixture
+def managed_herdr(tmp_path, monkeypatch, launch_acl):
+    from tether.node import terminal as terminal_module
+
+    terminal = TerminalService(tmp_path, env={})
+    calls = []
+
+    def cli(workspace, cwd, *args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("workspace", "create"):
+            return {"root_pane": {"pane_id": "root"}}
+        if args[:2] == ("pane", "list"):
+            return {"panes": [{"pane_id": "root", "focused": True}]}
+        if args[:2] == ("pane", "split"):
+            return {"pane": {"pane_id": "split"}}
+        return {}
+
+    monkeypatch.setattr(terminal_module, "_herdr_binary", lambda: "herdr")
+    monkeypatch.setattr(terminal_module, "herdr_capabilities",
+                        lambda: {"herdr_empty_workspace": 1, "herdr_pending_panes": 0})
+    monkeypatch.setattr(terminal_module.subprocess, "Popen", lambda *a, **k:
+                        SimpleNamespace(poll=lambda: None, wait=lambda timeout: 0))
+    monkeypatch.setattr(terminal, "_herdr_cli", cli)
+    monkeypatch.setattr(terminal, "_check_pending_pane", lambda *_: None)
+    monkeypatch.setattr(terminal, "_start_pty", lambda *_:
+                        terminal_module._Session("workspace-session", str(tmp_path), "herdr-codeg"))
+    monkeypatch.setattr(terminal, "_register_session",
+                        lambda session: terminal.sessions.update({session.id: session}))
+    yield terminal, calls
+    for session in list(terminal.sessions.values()):
+        terminal.stop({"session_id": session.id})
+
+
+def test_managed_herdr_uses_verified_root_split_and_pending_panes(tmp_path, managed_herdr):
+    terminal, calls = managed_herdr
+
+    def prepare():
+        assert len(list(tmp_path.glob("herdr-codeg-*"))) == 1
+        return {"cwd": str(tmp_path), "command": str(tmp_path / "codex"),
+                "env": {"TEST_SECRET": "test-secret"}}
+
+    root = terminal.start_herdr({"herdr_codeg": 1}, tmp_path, prepare, tmp_path)
+    child = {"herdr_codeg": 1, "herdr_session_id": root["session_id"]}
+    split = terminal.start_herdr(child, tmp_path, prepare, tmp_path)
+    pending = terminal.start_herdr({**child, "pending_pane_id": "waiting"}, tmp_path, prepare, tmp_path)
+
+    assert [reply["pane_id"] for reply in (root, split, pending)] == ["root", "split", "waiting"]
+    assert all("test-secret" not in str(reply) for reply in (root, split, pending))
+    run_args = [args for args in calls if args[:2] == ("pane", "run")]
+    assert [args[2] for args in run_args] == ["root", "split", "waiting"]
+    workspace = terminal.sessions[root["session_id"]].herdr
+    scripts = list((Path(workspace.directory.name) / "launches").glob("*.ps1" if os.name == "nt" else "*.sh"))
+    assert len(scripts) == 3
+    assert all(any(script.name in args[3] for script in scripts) and "test-secret" not in args[3]
+               for args in run_args)
+
+
+@pytest.mark.parametrize("target", ["server", "root", "split", "pending"])
+def test_managed_herdr_failure_cleans_up_only_the_unconsumed_launch(
+        tmp_path, managed_herdr, monkeypatch, target):
+    from tether.node import terminal as terminal_module
+
+    terminal, _ = managed_herdr
+    args = {"herdr_codeg": 1}
+    pattern = "*.ps1" if os.name == "nt" else "*.sh"
+    if target in {"split", "pending"}:
+        root = terminal.start_herdr(args, tmp_path, None, tmp_path)
+        args["herdr_session_id"] = root["session_id"]
+        if target == "pending":
+            args["pending_pane_id"] = "waiting"
+    if target == "server":
+        def fail(*a, **k):
+            assert len(list(tmp_path.glob(f"herdr-codeg-*/launches/{pattern}"))) == 1
+            raise OSError("server failed")
+        monkeypatch.setattr(terminal_module.subprocess, "Popen", fail)
+    else:
+        def fail(workspace, *a, **k):
+            script, = Path(workspace.directory.name).glob(f"launches/{pattern}")
+            if os.name == "nt":
+                script.with_suffix(".claimed").write_bytes(b"")
+            else:
+                script.with_suffix(".claimed").mkdir()
+            raise ValueError("pane failed")
+        monkeypatch.setattr(terminal, "_run_herdr_pane", fail)
+    with pytest.raises(ValueError, match="workspace could not start|pane failed"):
+        terminal.start_herdr(args, tmp_path,
+                             lambda: {"cwd": str(tmp_path), "command": str(tmp_path / "codex"), "env": {}},
+                             tmp_path)
+    if "herdr_session_id" in args:
+        workspace = terminal.sessions[args["herdr_session_id"]].herdr
+        assert list((Path(workspace.directory.name) / "launches").iterdir()) == []
+        assert not workspace.starting
+    else:
+        assert list(tmp_path.glob("herdr-codeg-*")) == []
 
 
 def test_herdr_project_session_metadata_exists_on_posix(tmp_path) -> None:
@@ -369,94 +409,46 @@ def test_herdr_agent_rejects_missing_project_cwd_before_terminal_fallback(tmp_pa
                         "cwd": str(tmp_path / "missing")})
 
 
-def test_herdr_agent_environment_overrides_private_xdg_with_user_defaults(tmp_path) -> None:
-    terminal = TerminalService(tmp_path, env={}, shells={"herdr": ("Herdr", ["herdr"], "herdr")})
-
-    env = terminal._herdr_agent_environment({})
-
-    assert env["APPDATA"] == (str(Path.home() / "AppData" / "Roaming") if os.name == "nt" else "")
-    assert env["XDG_CONFIG_HOME"] == str(Path.home() / ".config")
-    assert env["XDG_STATE_HOME"] == str(Path.home() / ".local" / "state")
-
-
-def test_herdr_project_agent_uses_workspace_create_root_pane_when_new(tmp_path, monkeypatch) -> None:
-    terminal = TerminalService(tmp_path, shells={
-        "herdr": ("Herdr", ["herdr"], "herdr")
-    })
-    calls = []
-
-    def cli(_session, _cwd, _env, arguments, _timeout):
-        calls.append(arguments)
-        if arguments[:2] == ["workspace", "list"]:
-            return {"workspaces": []}
-        if arguments[:2] == ["workspace", "create"]:
-            return {"root_pane": {"pane_id": "w2:p1", "tab_id": "w2:t1", "workspace_id": "w2"},
-                    "tab": {"tab_id": "w2:t1"}, "workspace": {"workspace_id": "w2"}}
-        if arguments[:2] == ["agent", "start"]:
-            return {"type": "agent_started"}
-        raise AssertionError(arguments)
-
-    monkeypatch.setattr(terminal, "_herdr_cli", cli)
-    pane_id, tab_id, agent_state = terminal._herdr_project_pane(
-        "project-session", tmp_path, {}, "codex", "codex", {})
-
-    assert (pane_id, tab_id) == ("w2:p1", "w2:t1")
-    assert agent_state == "ready"
-    assert not any(call[:2] == ["tab", "create"] for call in calls)
-    assert calls[-1][calls[-1].index("--pane") + 1] == "w2:p1"
-
-
-def test_fs_terminal_start_uses_authenticated_record_and_registry_only_for_cli_path(tmp_path) -> None:
+@pytest.mark.parametrize("needs_catalog", [True, False])
+def test_fs_herdr_prepares_native_launch_and_keeps_environment_internal(tmp_path, needs_catalog):
+    from tether.node.agents_runtime import HerdrAgentCliUnavailable
     from tether.node.fs_service import FsError, FsService
 
-    class Runtime:
-        calls = 0
+    node_env = {"PATH": str(tmp_path)}
+    records = [{"command": str(tmp_path / "codex")}]
+    calls = []
 
-        def agent_record(self, agent_type):
-            self.calls += 1
-            assert agent_type == "codex"
-            return {"agent_type": agent_type, "env": {"CODEX_PROFILE": "default"}}
+    def prepare(agent_type, cwd, env, catalog_records=None):
+        assert (agent_type, cwd, env) == ("codex", tmp_path.resolve(), node_env)
+        calls.append(catalog_records)
+        if catalog_records is None and needs_catalog:
+            raise HerdrAgentCliUnavailable("missing from PATH")
+        return {"cwd": str(cwd), "command": records[0]["command"], "env": {"TEST_SECRET": "private"}}
 
-    class Terminal:
-        args = None
-        env = {"PATH": "node-task-path"}
+    def start_herdr(args, cwd, launch, data_dir):
+        assert args["herdr_codeg"] == 1
+        assert cwd == data_dir.resolve()
+        assert launch()["env"] == {"TEST_SECRET": "private"}
+        return {"session_id": "native-herdr"}
 
-        def dispatch(self, action, args):
-            assert action == "start"
-            self.args = args
-            return {"session_id": "session-1", "shell": "herdr"}
+    def catalog():
+        assert needs_catalog
+        return {"agents": records}
 
-    class Agents:
-        def catalog(self):
-            return {"agents": [{"id": "unrelated", "command": str(cli_path),
-                                "enabled": False, "available": False}]}
-
-    cli_path = tmp_path / "codex.CMD"
-    cli_path.touch()
-
-    runtime = Runtime()
-    terminal = Terminal()
     fs = FsService.__new__(FsService)
-    fs.agents_runtime = runtime
-    fs.terminal = terminal
-    fs.agents = Agents()
-    request = {"shell": "herdr", "herdr_project": True, "herdr_agent_type": "codex",
-               "cwd": "D:/workspace"}
+    fs.data_dir = tmp_path
+    fs.agents_runtime = SimpleNamespace(prepare_herdr_launch=prepare)
+    fs.terminal = SimpleNamespace(env=node_env, start_herdr=start_herdr)
+    fs.agents = SimpleNamespace(catalog=catalog)
+    args = {"herdr_codeg": 1, "herdr_agent_type": "codex", "cwd": str(tmp_path)}
 
-    result = fs._op_terminal_start(request)
-
-    assert result == {"session_id": "session-1", "shell": "herdr"}
-    assert runtime.calls == 1
-    assert terminal.args["_herdr_agent_env"]["CODEX_PROFILE"] == "default"
-    assert str(tmp_path) in terminal.args["_herdr_agent_env"]["PATH"].split(os.pathsep)
-    assert "node-task-path" in terminal.args["_herdr_agent_env"]["PATH"].split(os.pathsep)
-    assert "_herdr_agent_env" not in result
+    assert fs._op_terminal_start(args) == {"session_id": "native-herdr"}
     with pytest.raises(FsError, match="invalid Herdr agent start request"):
-        fs._op_terminal_start({**request, "command": ["cmd.exe"]})
-    assert runtime.calls == 1
+        fs._op_terminal_start({**args, "env": {"TEST_SECRET": "spoofed"}})
+    assert calls == ([None, records] if needs_catalog else [None])
 
 
-def test_fs_runtime_agent_cli_uses_codeg_record_and_registry_only_for_path(tmp_path) -> None:
+def test_fs_runtime_agent_cli_uses_codeg_record_and_registry_only_for_path(tmp_path, monkeypatch) -> None:
     from tether.node.fs_service import FsError, FsService
 
     class Runtime:
@@ -481,8 +473,9 @@ def test_fs_runtime_agent_cli_uses_codeg_record_and_registry_only_for_path(tmp_p
             return {"agents": [{"id": "local-record", "command": str(cli_path),
                                 "enabled": False, "available": False}]}
 
+    monkeypatch.setenv("TETHER_AGENT_HOME", str(tmp_path / "agent-home"))
     cli_path = tmp_path / "codex.CMD"
-    cli_path.touch()
+    cli_path.touch(mode=0o700)
     runtime = Runtime()
     terminal = Terminal()
     fs = FsService.__new__(FsService)
@@ -512,7 +505,7 @@ def test_fs_runtime_agent_cli_skips_registry_catalog_when_path_resolves(tmp_path
     from tether.node import terminal as terminal_module
 
     cli_path = tmp_path / "codex"
-    cli_path.touch()
+    cli_path.touch(mode=0o700)
 
     class Runtime:
         calls = 0

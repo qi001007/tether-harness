@@ -28,7 +28,11 @@ contextBridge.exposeInMainWorld('tetherApp', {
   unsubscribeHubEvents: () => ipcRenderer.invoke('tether:hub-events-unsubscribe'),
   workbenchCatalog: (targetId) => ipcRenderer.invoke('tether:workbench-catalog', targetId),
   workbenchOpen: (targetId, serviceId) => ipcRenderer.invoke('tether:workbench-open', targetId, serviceId),
-  workbenchAccountStatus: (targetId) => ipcRenderer.invoke('tether:workbench-account-status', targetId),
+  startCodexAccountLogin: (targetId, profile, mode, requestId) => ipcRenderer.invoke('tether:codex-account-login-start', targetId, profile, mode, requestId),
+  cancelCodexAccountLogin: (targetId, requestId) => ipcRenderer.invoke('tether:codex-account-login-cancel', targetId, requestId),
+  startDshAccountLogin: (targetId, grantId, instance) => ipcRenderer.invoke('tether:dsh-account-login-start', targetId, grantId, instance),
+  cancelDshAccountLogin: (grantId) => ipcRenderer.invoke('tether:dsh-account-login-cancel', grantId),
+  workbenchAccountStatus: (targetId, instance, grantId) => ipcRenderer.invoke('tether:workbench-account-status', targetId, instance, grantId),
   workbenchOpenLegacyCodeg: (targetId) => ipcRenderer.invoke('tether:workbench-open-legacy-codeg', targetId),
   workbenchOpenDshSurface: (targetId) => ipcRenderer.invoke('tether:workbench-open-dsh-surface', targetId),
   workbenchClose: (targetId, serviceId, grantId) => ipcRenderer.invoke('tether:workbench-close', targetId, serviceId, grantId),
@@ -38,7 +42,12 @@ contextBridge.exposeInMainWorld('tetherApp', {
   openDataDir: () => ipcRenderer.invoke('tether:open-data'),
   openExternal: (url) => ipcRenderer.invoke('tether:open-external', url),
   openInstalledApps: () => ipcRenderer.invoke('tether:open-installed-apps'),
-  openPanelWindow: (options) => ipcRenderer.invoke('tether:panel-window-open', options),
+  openPanelWindow: (options) => {
+    let theme = 'system'
+    try { theme = window.localStorage.getItem('tether.theme') || 'system' } catch (_) {}
+    const darkTheme = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+    return ipcRenderer.invoke('tether:panel-window-open', { ...options, darkTheme })
+  },
   closePanelWindow: (kind) => ipcRenderer.invoke('tether:panel-window-close', kind),
   onPanelWindowUpdate: (callback) => {
     const listener = (_event, value) => callback(value)

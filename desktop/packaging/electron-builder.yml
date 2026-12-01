@@ -10,6 +10,7 @@ files:
   - data-maintenance.js
   - oidc-auth.js
   - preload.js
+  - codeg-guest-preload.js
   - supervisor.js
   - standalone-node-migration.js
   - startup-readiness.js
@@ -101,6 +102,6 @@ publish:
   - provider: github
     owner: qi001007
     repo: tether-harness
-    channel: preview
+    channel: latest
     releaseType: draft
 afterPack: ./desktop/packaging/check-packaged-runtime.cjs

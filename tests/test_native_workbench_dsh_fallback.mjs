@@ -253,14 +253,14 @@ test('the Hub DSH surface reuses one stable partition per actor, target, and gen
   }
 })
 
-function localDshFixture() {
+function localDshFixture({ getActorId = async () => 'owner-1', accountFetch } = {}) {
   const requests = []
   const sessionCalls = { cleared: 0, closed: 0 }
   const origin = 'http://127.0.0.1:50669'
   const token = 'a'.repeat(43)
   const descriptor = {
     available: true, url: `${origin}/?token=${token}`,
-    pid: 9400, updated_at: Date.now() / 1000
+    pid: 9400, profile: 'desktop', updated_at: Date.now() / 1000
   }
   const session = {
     setProxy: async () => {}, closeAllConnections: async () => { sessionCalls.closed += 1 },
@@ -277,12 +277,12 @@ function localDshFixture() {
   }
   const workbench = createNativeWorkbench({
     controllerUrl: 'https://controller.test',
-    loginSession: { fetch: async () => { throw new Error('local DSH bootstrap must not use Hub loginSession') } },
+    loginSession: { fetch: accountFetch || (async () => { throw new Error('local DSH bootstrap must not use Hub loginSession') }) },
     getServiceSession: () => session,
     createBootstrapContents: () => {
       throw new Error('local DSH must let the guest consume authenticated_url')
     },
-    getActorId: async () => 'owner-1',
+    getActorId,
     getLocalDeviceId: async () => 'local-1',
     getSourceRoute: async () => { throw new Error('local DSH bootstrap must not request a mesh route') },
     getLocalNodeApiBase: () => 'http://127.0.0.1:18894',
@@ -290,6 +290,65 @@ function localDshFixture() {
   })
   return { workbench, requests, sessionCalls }
 }
+
+test('DSH login cancelled during actor lookup never starts a target challenge', async () => {
+  let blocked = false, release
+  let calls = 0
+  const { workbench } = localDshFixture({
+    getActorId: () => blocked ? new Promise((done) => { release = done }) : 'owner-1',
+    accountFetch: async () => { calls++; throw new Error('unexpected target call') },
+  })
+  const { grantId } = await workbench.openDshSurface('local-1')
+  blocked = true
+  const login = workbench.startDshAccountLogin('local-1', grantId, null, () => { calls++ })
+  workbench.cancelDshAccountLogin(grantId)
+  assert.deepEqual(await login, { ok: false, code: 'account_cancelled' })
+  release('owner-1')
+  await new Promise(setImmediate)
+  assert.equal(calls, 0)
+})
+
+test('DSH status requires a current grant and matching target receipt', async () => {
+  let calls = 0
+  const { workbench } = localDshFixture({ accountFetch: async () => {
+    calls++
+    return response(200, { device_id: 'local-1', state: 'logged_in', instance: { profile: 'web', pid: 44, port: 43000 } })
+  } })
+  const { grantId } = await workbench.openDshSurface('local-1')
+  assert.equal((await workbench.accountStatus('local-1', null, 'unknown-grant')).state, 'unknown')
+  assert.equal(calls, 0)
+  assert.deepEqual(await workbench.accountStatus('local-1', null, grantId),
+    { ok: true, state: 'unknown', reason: 'host_changed' })
+  assert.equal(calls, 1)
+})
+
+test('DSH browser passes only the matching challenge state, once', async () => {
+  const actions = []
+  let origin
+  const { workbench } = localDshFixture({ accountFetch: async (_url, options) => {
+    const request = JSON.parse(options.body)
+    actions.push(request.action)
+    if (request.action === 'start') origin = request.callback_origin
+    const phase = request.action === 'callback' ? 'succeeded' : 'waiting-browser'
+    return response(200, { device_id: 'local-1', instance: request.instance, phase,
+      authorize_url: 'https://platform.deepseek.com/dsh/authorize?state=fixture-state' })
+  } })
+  const { grantId } = await workbench.openDshSurface('local-1')
+  let opened
+  const browser = new Promise((done) => { opened = done })
+  const result = workbench.startDshAccountLogin('local-1', grantId, null, () => opened(true))
+  assert.equal(await Promise.race([browser, result]), true)
+  try {
+    const callback = origin + '/oauth/callback?code=fixture&state='
+    assert.equal((await fetch(callback + 'wrong')).status, 400)
+    assert.deepEqual(actions, ['start', 'challenge'])
+    assert.equal((await fetch(callback + 'fixture-state')).status, 200)
+    assert.deepEqual(await result, { ok: true })
+    assert.deepEqual(actions, ['start', 'challenge', 'callback'])
+  } finally {
+    workbench.cancelDshAccountLogin(grantId)
+  }
+})
 
 test('local DSH bootstrap hands authenticated_url to the workbench partition without Hub', async () => {
   const state = localDshFixture()

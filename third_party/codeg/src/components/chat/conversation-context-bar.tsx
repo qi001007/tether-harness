@@ -580,7 +580,7 @@ const FolderPicker = memo(function FolderPicker({
                 through as they scroll underneath; `forceMount` + a stable,
                 plain `value` (no folder name/path) keep it mounted and
                 reachable under any search filter. */}
-            <div className="sticky bottom-0 bg-popover">
+            <div className="sticky bottom-0 bg-popover/85 backdrop-blur-md">
               <CommandSeparator />
               <CommandGroup forceMount>
                 <CommandItem

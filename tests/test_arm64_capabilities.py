@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import platform as platform_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,11 +39,16 @@ def _runtime_tree(tmp_path: Path, monkeypatch, *, plugin: bool) -> Path:
     entry.write_text("fake dsh entry")
     (runtime / "package-lock.json").write_text("{}", encoding="utf-8")
     if plugin:
-        archive = runtime.parent / "dsh-plugin" / "tether-plugin-0.2.93.zip"
+        archive = runtime.parent / "dsh-plugin" / "tether-plugin-1.0.0.zip"
         archive.parent.mkdir(parents=True, exist_ok=True)
-        archive.write_bytes(b"synthetic frozen plugin")
-        monkeypatch.setattr(dsh_web_module, "PLUGIN_SHA256",
-                            hashlib.sha256(archive.read_bytes()).hexdigest())
+        archive.write_bytes(b"synthetic bundled plugin")
+        archive.with_name("asset.json").write_text(json.dumps({
+            "component": "Tether DSH plugin",
+            "version": "1.0.0",
+            "asset": archive.name,
+            "size": archive.stat().st_size,
+            "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        }), encoding="utf-8")
     monkeypatch.setenv("TETHER_DSH_RUNTIME_DIR", str(runtime))
     monkeypatch.setenv("TETHER_NODEJS_EXE", str(node))
     return runtime

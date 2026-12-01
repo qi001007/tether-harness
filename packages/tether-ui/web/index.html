@@ -4,6 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tether WebUI</title>
+  <script>
+    (() => {
+      let theme = 'system'
+      try { theme = localStorage.getItem('tether.theme') || 'system' } catch (_) {}
+      const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
+      document.documentElement.toggleAttribute('data-ds-dark-theme', dark)
+    })()
+  </script>
   <style>
     :root {
       color-scheme: light;
@@ -24,10 +32,15 @@
       --dsw-alias-markdown-code-block: #f8fafc;
       --dsw-elevation-panel: 0 8px 24px rgba(16, 24, 40, 0.12);
     }
+    :root[data-ds-dark-theme] {
+      color-scheme: dark;
+      --dsw-alias-bg-base: #121418;
+      --dsw-alias-label-primary: #e6e8ec;
+    }
     html, body, #root { height: 100%; margin: 0; }
     body {
-      background: #ffffff;
-      color: #101828;
+      background: var(--dsw-alias-bg-base);
+      color: var(--dsw-alias-label-primary);
       font-family: -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
       -webkit-font-smoothing: antialiased;
     }

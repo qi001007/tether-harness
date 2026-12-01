@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import {
   Check,
   Globe,
@@ -776,12 +776,10 @@ function McpServerIcon({
   iconUrl,
   name,
   serverId,
-  monogramClassName,
 }: {
   iconUrl: string | null | undefined
   name: string
   serverId?: string
-  monogramClassName?: string
 }) {
   const normalizedUrl = iconUrl?.trim() || null
   // Track loaded/failed URL by value so switching servers resets cleanly.
@@ -792,11 +790,7 @@ function McpServerIcon({
 
   return (
     <div className="relative h-full w-full">
-      <McpBrandIcon
-        name={name}
-        serverId={serverId}
-        className={monogramClassName}
-      />
+      {!loaded && <McpBrandIcon name={name} serverId={serverId} />}
       {normalizedUrl && !failed ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
@@ -804,7 +798,7 @@ function McpServerIcon({
           alt={name}
           referrerPolicy="no-referrer"
           className={cn(
-            "absolute inset-0 h-full w-full object-cover transition-opacity duration-150",
+            "absolute inset-0 h-full w-full object-contain transition-opacity duration-150",
             loaded ? "opacity-100" : "opacity-0"
           )}
           onLoad={(event) => {
@@ -839,11 +833,16 @@ export function McpSettings() {
   const [localFilter, setLocalFilter] = useState("")
 
   const [providers, setProviders] = useState<McpMarketplaceProvider[]>([])
+  const [marketProvidersError, setMarketProvidersError] = useState<
+    string | null
+  >(null)
+  const [marketProvidersLoading, setMarketProvidersLoading] = useState(false)
   const [selectedProvider, setSelectedProvider] = useState("")
   const [marketQuery, setMarketQuery] = useState("")
   const marketQueryRef = useRef("")
+  const marketRequest = useRef(0)
+  const marketToastId = useId()
   const [searching, setSearching] = useState(false)
-  const [searchError, setSearchError] = useState<string | null>(null)
   const [searchResults, setSearchResults] = useState<McpMarketplaceItem[]>([])
 
   const [marketDetail, setMarketDetail] =
@@ -950,35 +949,88 @@ export function McpSettings() {
     const scan = await mcpScanLocal()
     setInstalledServers(scan.servers)
     setSourceWarnings(scan.warnings)
+    setLoadingError(null)
     return scan.servers
   }, [])
+
+  const applyMarketProviders = useCallback(
+    (marketProviders: McpMarketplaceProvider[]) => {
+      setProviders(marketProviders)
+      setMarketProvidersError(null)
+      setSelectedProvider(
+        (current) => marketProviders.some((provider) => provider.id === current)
+          ? current : marketProviders[0]?.id || "official_registry"
+      )
+    },
+    []
+  )
+
+  const loadMarketProvidersRef = useRef<() => Promise<void>>(async () => {})
+
+  const reportMarketProvidersError = useCallback(
+    (err: unknown) => {
+      const message = toLocalizedErrorMessage(err, mcpT)
+      setMarketProvidersError(message)
+      toast.error(t("market.searchFailed", { message }), {
+        id: marketToastId,
+        action: {
+          label: t("market.retry"),
+          onClick: () => void loadMarketProvidersRef.current(),
+        },
+      })
+    },
+    [marketToastId, mcpT, t]
+  )
+
+  const loadMarketProviders = useCallback(async () => {
+    setMarketProvidersLoading(true)
+    try {
+      const marketProviders = await mcpListMarketplaces()
+      applyMarketProviders(marketProviders)
+    } catch (err) {
+      reportMarketProvidersError(err)
+    } finally {
+      setMarketProvidersLoading(false)
+    }
+  }, [applyMarketProviders, reportMarketProvidersError])
+
+  useEffect(() => {
+    loadMarketProvidersRef.current = loadMarketProviders
+  }, [loadMarketProviders])
 
   const loadInitial = useCallback(async () => {
     setLoading(true)
     setLoadingError(null)
+    setMarketProvidersError(null)
 
+    // The local scan and the provider list are independent surfaces: a failure
+    // in one must not discard a success in the other.
     try {
-      const [scan, marketProviders] = await Promise.all([
+      const [scanResult, marketResult] = await Promise.allSettled([
         mcpScanLocal(),
         mcpListMarketplaces(),
       ])
-      setInstalledServers(scan.servers)
-      setSourceWarnings(scan.warnings)
-      setProviders(marketProviders)
-      setSelectedProvider(
-        (current) => current || marketProviders[0]?.id || "official_registry"
-      )
 
-      if (scan.servers[0]) {
-        setSelection({ kind: "local", id: scan.servers[0].id })
+      if (scanResult.status === "fulfilled") {
+        const scan = scanResult.value
+        setInstalledServers(scan.servers)
+        setSourceWarnings(scan.warnings)
+        if (scan.servers[0]) {
+          setSelection({ kind: "local", id: scan.servers[0].id })
+        }
+      } else {
+        setLoadingError(toLocalizedErrorMessage(scanResult.reason, mcpT))
       }
-    } catch (err) {
-      const message = toLocalizedErrorMessage(err, mcpT)
-      setLoadingError(message)
+
+      if (marketResult.status === "fulfilled") {
+        applyMarketProviders(marketResult.value)
+      } else {
+        reportMarketProvidersError(marketResult.reason)
+      }
     } finally {
       setLoading(false)
     }
-  }, [mcpT])
+  }, [applyMarketProviders, mcpT, reportMarketProvidersError])
 
   useEffect(() => {
     loadInitial().catch((err) => {
@@ -1051,11 +1103,12 @@ export function McpSettings() {
     }: {
       providerId: string
       query: string | null
-    }) => {
+    }): Promise<void> => {
       if (!providerId) return
 
+      const request = ++marketRequest.current
       setSearching(true)
-      setSearchError(null)
+      toast.dismiss(marketToastId)
 
       try {
         const results = await mcpSearchMarketplace({
@@ -1063,6 +1116,7 @@ export function McpSettings() {
           query: query?.trim() || null,
           limit: 30,
         })
+        if (request !== marketRequest.current) return
         setSearchResults(results)
 
         if (results[0]) {
@@ -1075,28 +1129,46 @@ export function McpSettings() {
           })
         }
       } catch (err) {
+        if (request !== marketRequest.current) return
         const message = toLocalizedErrorMessage(err, mcpT)
-        setSearchError(message)
+        toast.error(t("market.searchFailed", { message }), {
+          id: marketToastId,
+          action: {
+            label: t("market.retry"),
+            onClick: () => void executeSearch({ providerId, query }),
+          },
+        })
       } finally {
-        setSearching(false)
+        if (request === marketRequest.current) setSearching(false)
       }
     },
-    [mcpT]
+    [marketToastId, mcpT, t]
   )
 
   useEffect(() => {
     marketQueryRef.current = marketQuery
   }, [marketQuery])
 
+  const marketProvidersReady = Boolean(selectedProvider) && !marketProvidersError
+
   useEffect(() => {
-    if (leftTab !== "market" || !selectedProvider) return
+    if (leftTab !== "market" || !marketProvidersReady) {
+      setSearching(false)
+      return
+    }
     executeSearch({
       providerId: selectedProvider,
       query: marketQueryRef.current,
     }).catch((err) => {
       console.error("[Settings] auto search MCP marketplace failed:", err)
     })
-  }, [executeSearch, leftTab, selectedProvider])
+    return () => {
+      marketRequest.current += 1
+    }
+  }, [executeSearch, leftTab, marketProvidersReady, selectedProvider])
+
+  const searchMarket = () =>
+    void executeSearch({ providerId: selectedProvider, query: marketQuery })
 
   const uninstallServer = useCallback(
     async (serverId: string) => {
@@ -1721,10 +1793,6 @@ export function McpSettings() {
               </div>
             </TabsContent>
 
-            {/* Flex column rather than `h-[calc(100% - <header>)]` on the list:
-                the header above is sized by its own controls (rem-driven, so it
-                grows with the zoom level) and the error banner appears and
-                disappears, neither of which a hardcoded subtrahend can track. */}
             <TabsContent
               value="market"
               className="flex h-full min-h-0 flex-col pt-2"
@@ -1753,50 +1821,43 @@ export function McpSettings() {
                     placeholder={t("market.searchPlaceholder")}
                     {...ime.props}
                     onKeyDown={(event) => {
-                      if (ime.isComposing(event) || event.key !== "Enter")
-                        return
-                      executeSearch({
-                        providerId: selectedProvider,
-                        query: marketQuery,
-                      }).catch((err) => {
-                        console.error(
-                          "[Settings] search MCP marketplace failed:",
-                          err
-                        )
-                      })
+                      if (
+                        !searching &&
+                        !ime.isComposing(event) &&
+                        event.key === "Enter"
+                      ) {
+                        searchMarket()
+                      }
                     }}
                   />
                   <Button
+                    aria-label={t(
+                      marketProvidersReady && marketQuery.trim()
+                        ? "market.search"
+                        : "actions.refresh"
+                    )}
                     onClick={() => {
-                      executeSearch({
-                        providerId: selectedProvider,
-                        query: marketQuery,
-                      }).catch((err) => {
-                        console.error(
-                          "[Settings] search MCP marketplace failed:",
-                          err
-                        )
-                      })
+                      if (marketProvidersReady) {
+                        searchMarket()
+                        return
+                      }
+                      void loadMarketProviders()
                     }}
-                    disabled={searching || !selectedProvider}
+                    disabled={searching || marketProvidersLoading}
                   >
-                    {searching ? (
+                    {searching || marketProvidersLoading ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
+                    ) : marketProvidersReady && marketQuery.trim() ? (
                       <Search className="h-3.5 w-3.5" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
                     )}
                   </Button>
                 </div>
               </div>
 
-              {searchError ? (
-                <div className="shrink-0 rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-400">
-                  {t("market.searchFailed", { message: searchError })}
-                </div>
-              ) : null}
-
               <div className="min-h-0 flex-1 overflow-auto space-y-1.5">
-                {searching ? (
+                {searching && searchResults.length === 0 ? (
                   <div className="h-full min-h-24 rounded-[10px] bg-background/60 flex items-center justify-center gap-2 text-xs text-muted-foreground">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     {t("market.loadingList")}
@@ -1835,7 +1896,6 @@ export function McpSettings() {
                                   iconUrl={item.icon_url}
                                   name={item.name}
                                   serverId={item.server_id}
-                                  monogramClassName="text-3xs"
                                 />
                               </div>
                               <div className="min-w-0 flex-1">
@@ -2213,7 +2273,6 @@ export function McpSettings() {
                           iconUrl={marketDetail.icon_url}
                           name={marketDetail.name}
                           serverId={marketDetail.server_id}
-                          monogramClassName="text-xs"
                         />
                       </div>
                       <div className="min-w-0">

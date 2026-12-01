@@ -9,7 +9,8 @@ const harness = vi.hoisted(() => {
   // The model pair the fake widget currently holds — the state Monaco's
   // DiffEditorWidget consults through its `onWillDispose` listeners.
   const state: { attached: Record<string, object> | null } = { attached: null }
-  return { events, state }
+  const receiveOptions = vi.fn()
+  return { events, state, receiveOptions }
 })
 
 // Stand-in for `@monaco-editor/react`'s DiffEditor that reproduces the two
@@ -62,9 +63,14 @@ vi.mock("@monaco-editor/react", async () => {
 
   const DiffEditor = ({
     onMount,
+    options,
   }: {
+    options?: object
     onMount?: (editor: ReturnType<typeof makeDiffEditor>) => void
   }) => {
+    useEffect(() => {
+      harness.receiveOptions(options)
+    }, [options])
     useEffect(() => {
       const editor = makeDiffEditor()
       onMount?.(editor)
@@ -109,6 +115,19 @@ const { DiffEditor: MockDiffEditor } =
   (await import("@monaco-editor/react")) as unknown as {
     DiffEditor: () => React.ReactElement
   }
+
+it("passes the shared font settings and modifier-wheel zoom to Monaco", async () => {
+  render(<DiffViewer original="a" modified="b" />)
+  await screen.findByTestId("mock-diff-editor")
+
+  expect(harness.receiveOptions).toHaveBeenCalledWith(
+    expect.objectContaining({
+      fontFamily: "monospace",
+      fontSize: 12,
+      mouseWheelZoom: true,
+    })
+  )
+})
 
 describe("DiffViewer teardown", () => {
   beforeEach(() => {

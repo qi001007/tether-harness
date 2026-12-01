@@ -129,15 +129,7 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
     }
   }, [])
 
-  // DSH (DeepSeek harness) sessions are written outside codeg and used to wait
-  // for a manual import-picker trip that the Tether node's headless harness
-  // never makes. Mirror them into the sidebar silently: one pass shortly after
-  // boot (delayed so it cannot compete with the initial folder/conversation
-  // fetches), then one per minute. A pass never throws — failures only log and
-  // the next tick retries — and the backend's own `conversations://bulk-changed`
-  // broadcast converges every other client. The explicit refresh below only
-  // covers the pass that did the importing, so it lands even if the broadcast
-  // was missed while the socket was reconnecting.
+  // Keep DSH sessions synced into standalone Codeg Desktop.
   useEffect(() => {
     let disposed = false
     const run = async () => {
@@ -148,17 +140,13 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
       }
     }
     const firstPass = window.setTimeout(() => void run(), 4_000)
-    const timer = window.setInterval(
-      () => void run(),
-      DSH_AUTO_SYNC_INTERVAL_MS
-    )
+    const timer = window.setInterval(() => void run(), DSH_AUTO_SYNC_INTERVAL_MS)
     return () => {
       disposed = true
       window.clearTimeout(firstPass)
       window.clearInterval(timer)
     }
   }, [])
-
   // Subscribe to the global `folder://changed` side-channel so a folder created
   // headlessly (e.g. an automation per-run worktree) lands in this client's
   // workspace list in real time — without it, a conversation produced in that

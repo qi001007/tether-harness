@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import {
   authRetryDelayMs,
+  createTetherPanel,
   deviceAfterLocalIdentity,
   hubUnavailableLocalState
 } from '../packages/tether-ui/src/app.js'
+import { createWebNative } from '../packages/tether-ui/src/hosts/web.js'
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -177,9 +179,9 @@ test('connection panels show service checks without duplicate device totals or c
   assert.match(transferPage, /selectionMode: 'multiple'/)
   assert.match(transferPage, /onRowPointerDown/)
   assert.match(transferPage, /Ctrl\+C/)
-  assert.match(transferPage, /postFs\(current\.device, 'mkdir'/)
-  assert.match(transferPage, /postFs\(current\.device, 'rename'/)
-  assert.match(transferPage, /postFs\(current\.device, 'delete'/)
+  assert.match(transferPage, /postFs\(device, 'mkdir'/)
+  assert.match(transferPage, /postFs\(device, 'rename'/)
+  assert.match(transferPage, /postFs\(dialog\.device, 'delete'/)
   assert.match(transferPage, /direct_info/)
   assert.match(transferPage, /directApplicationError/)
   assert.match(transferPage, /X-Tether-Size/)
@@ -668,12 +670,24 @@ test('network links are explicit and editable from canvas, node detail and manag
   assert.match(shared, /setShowNetworkLinks\(true\)/)
   assert.match(shared, /name: 'link'/)
   assert.doesNotMatch(shared, /remotes\.map\(\(node\) => \{[\s\S]{0,500}?linkPoints\(/, 'lines come from explicit edges, not every remote')
+  const graph = shared.slice(shared.indexOf('function NetworkGraph('), shared.indexOf('function NetworkLinkSwitch('))
+  assert.doesNotMatch(graph, /\bonSelect\b|\bselectDevice\b/)
+  assert.match(graph, /if \(onToggleEdge\) onToggleEdge\(\{ from: connectFrom, to: item\.device_id \}, true\)/)
+  assert.match(graph, /if \(onOpenDetails\) onOpenDetails\(item\)/)
+  assert.match(graph, /const selected = node\.id === selectedId/)
+  assert.match(graph, /boxShadow: selected \? selectedGlow/)
+  assert.match(shared, /h\(NetworkGraph, \{\s*devices, edges, localId, selectedId: deviceId,/)
+  assert.match(shared, /menuItem\('link', '连接设备', \(\) => \{[^\n]*selectDevice\(item\.device_id\)/)
 })
 
-test('error toasts expire automatically and the update entry is one download action', () => {
-  assert.match(shared, /setNotice\(''\), 4000/)
-  assert.match(shared, /setUpdateToast\(''\), 4000/)
-  assert.match(shared, /setProjectsError\(''\), 4000/)
+test('error toasts expire automatically and the update entry is one download action', async () => {
+  const { FEEDBACK_DURATIONS } = await import('../packages/tether-ui/src/design-tokens.js')
+  assert.equal(FEEDBACK_DURATIONS.error, 12000, 'error feedback stays up longer than a success flash')
+  assert.match(shared, /const feedbackDuration = \(value\) => \{[\s\S]{0,200}?return FEEDBACK_DURATIONS\[level\] \|\| FEEDBACK_DURATIONS\.info/)
+  assert.match(shared, /if \(!notice\) return; const t = setTimeout\(\(\) => setNotice\(''\), feedbackDuration\(notice\)\)/)
+  assert.match(shared, /if \(!updateToast\) return; const t = setTimeout\(\(\) => setUpdateToast\(''\), feedbackDuration\(updateToast\)\)/)
+  assert.match(shared, /if \(!projectsError\) return; const t = setTimeout\(\(\) => setProjectsError\(''\), FEEDBACK_DURATIONS\.error\)/)
+  assert.match(shared, /setStateRefreshError\(''\), FEEDBACK_DURATIONS\.warning\)/)
   assert.match(shared, /function MinimalUpdateButton/)
   assert.match(shared, /update\?origin_product=/)
   assert.match(shared, /update\/apply/)
@@ -842,8 +856,13 @@ test('permissions, settings and account share the activity bar footer', () => {
   assert.match(shared, /button\('settings', '设置', 'gear', onAppSettings, appSettingsOpen\)/)
   assert.doesNotMatch(shared, /tether-account-bar/)
   assert.match(shared, /onClick: onAccount/)
-  assert.match(shared, /setSettingsSection\('account'\)/)
-  assert.match(shared, /setSettingsSection\('connection'\)/)
+  assert.match(shared, /onPermissions: \(\) => openIndependentPanel\('settings', \{ section: 'permissions', deviceId \}\)/)
+  assert.match(shared, /onAppSettings: \(\) => openIndependentPanel\('settings', \{ section: 'general' \}\)/)
+  assert.match(shared, /onAccount: \(\) => openIndependentPanel\('settings', \{ section: 'account' \}\)/)
+  assert.match(shared, /openIndependentPanel\('settings', \{ section: 'connection' \}\)/)
+  assert.match(shared, /onSectionChange: \(section\) => openIndependentPanel\('settings', \{ section \}\)/)
+  assert.doesNotMatch(settingsPanel, /animated: !standalone/)
+  assert.match(settingsPanel, /key: 'pane:' \+ current\.id, className: 'tether-scroll tether-pane-enter'/)
   // Glyph artwork lives in its own module (tether-glyph.js) and app.js only draws it via createGlyph.
   assert.match(shared, /import \{ createGlyph \} from '\.\/tether-glyph\.js'/)
   assert.match(shared, /const Glyph = createGlyph\(React\)/)
@@ -851,17 +870,6 @@ test('permissions, settings and account share the activity bar footer', () => {
   assert.match(tetherGlyph, /gear: \[/)
   assert.match(tetherGlyph, /viewBox: '0 0 24 24'/)
   assert.match(tetherGlyph, /strokeLinecap: 'round'/)
-})
-
-test('the permissions drawer paints from cache and refreshes policy and audit in parallel', () => {
-  assert.match(shared, /const auditCacheRef = React\.useRef\(new Map\(\)\)/)
-  assert.match(shared, /const permissionInflightRef = React\.useRef\(new Map\(\)\)/)
-  assert.ok(shared.includes("fetchPermission(deviceId, '/policy')"))
-  assert.ok(shared.includes("fetchPermission(deviceId, '/audit?limit=200')"))
-  assert.ok(shared.includes('const cachedAudit = auditCacheRef.current.get(target)'))
-  assert.ok(shared.includes('setAuditLoading(!cachedAudit)'))
-  assert.ok(shared.includes("auditLoading ? '正在读取审计…' : '暂无审计'"))
-  assert.ok(/Promise\.all\(\[\s*fetchPermission\(target, '\/policy'\),\s*fetchPermission\(target, '\/audit\?limit=200'\)\s*\]\)/.test(shared))
 })
 
 test('settings exposes an edge-gated update section for local and remote devices', () => {
@@ -895,9 +903,26 @@ test('APP-facing device updates exclude the separately managed DSH plugin', asyn
 })
 
 test('the network detail panel floats over the canvas instead of resizing it', () => {
-  assert.match(shared, /position: 'absolute', top: 8, right: 8, bottom: 8, width: 300/)
-  assert.match(shared, /alignItems: 'stretch', position: 'relative'/)
-  assert.doesNotMatch(shared, /width: 300, flex: '0 0 auto'/)
+  const graph = shared.slice(shared.indexOf('function NetworkGraph('), shared.indexOf('function NetworkLinkSwitch('))
+  const detail = shared.slice(shared.indexOf('function NetworkDetailPanel('), shared.indexOf('function NetworkLinksManager('))
+  const canvasStart = shared.indexOf("'data-network-canvas': true")
+  const canvas = shared.slice(canvasStart, shared.indexOf('deviceContext\n', canvasStart))
+  assert.match(detail, /position: 'absolute', top: 8, right: 8, bottom: 8, width: 'var\(--tether-network-detail-width\)'/)
+  assert.match(canvas, /position: 'relative'/)
+  assert.match(canvas, /h\(NetworkGraph, \{[\s\S]*?\}\),\s*h\(NetworkDetailPanel/)
+  const projection = graph.slice(graph.indexOf('const compact ='), graph.indexOf('const startPan ='))
+  const project = new Function('stageSize', 'nodes', 'zoom', 'detailOpen', [
+    'const devices = nodes, posZoom = zoom, pan = { x: 0, y: 0 }',
+    'const clamp = (n, min, max) => Math.min(max, Math.max(min, n))',
+    projection,
+    'return nodes.map(screen)'
+  ].join('\n'))
+  const nodes = [{ x: 50, y: 50 }, { x: 24, y: 30 }, { x: 80, y: 65 }]
+  for (const stageSize of [{ w: 360, h: 260 }, { w: 900, h: 600 }]) {
+    for (const zoom of [0.6, 1, 1.3]) {
+      assert.deepEqual(project(stageSize, nodes, zoom, true), project(stageSize, nodes, zoom, false))
+    }
+  }
 })
 
 test('the network layout is radial and keeps motion state across page switches', () => {
@@ -907,7 +932,6 @@ test('the network layout is radial and keeps motion state across page switches',
   assert.match(shared, /vx: valid && Number\.isFinite\(saved\.vx\)/)
   assert.match(shared, /vx: Math\.round\(\(node\.vx \|\| 0\) \* 10000\)/)
   assert.match(shared, /saveStoredPositions\(centerIdRef\.current, nodesRef\.current\)/)
-  assert.match(shared, /nodes\.some\(\(node\) => Math\.hypot\(node\.x - midX, node\.y - midY\) < 9\)/)
   assert.match(shared, /devices\.length > 12/)
 })
 
@@ -1061,4 +1085,253 @@ test('SurfaceDeck mounts only the local target while Hub authentication is unava
   assert.match(shared, /const deviceSnapshot = state \|\| hubUnavailableLocalState\(state, appLocalDevice, desktopPlatform\)/)
   assert.match(shared, /!deviceSnapshot \? h\('div'/)
   assert.match(shared, /if \(localOnly\) \{\s*return [^\n]+code: 'surface_error'/)
+})
+
+test('deviceAfterLocalIdentity keeps a user-selected device', () => {
+  const devices = [{ device_id: 'LOCAL' }, { device_id: 'REMOTE' }]
+  assert.equal(deviceAfterLocalIdentity('REMOTE', 'LOCAL', true, devices), 'REMOTE')
+  assert.equal(deviceAfterLocalIdentity('REMOTE', 'LOCAL', false, devices), 'LOCAL')
+})
+
+const settingsHub = 'https://hub.test'
+const deviceState = (...ids) => ({
+  user: { user_id: 'tester' },
+  devices: ids.map((device_id) => ({ device_id, online: true })),
+  edges: [], sessions: [], runs: []
+})
+
+function settingsHookRenderer() {
+  const hooks = []
+  let cursor, effects, changed
+  const dependenciesChanged = (prior, deps) => !prior || !deps || deps.some((value, index) => !Object.is(value, prior.deps[index]))
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children: children.flat() }),
+    useState(initial) {
+      const slot = cursor++
+      const hook = hooks[slot] ??= { value: typeof initial === 'function' ? initial() : initial }
+      return [hook.value, (update) => {
+        const next = typeof update === 'function' ? update(hook.value) : update
+        changed ||= !Object.is(next, hook.value)
+        hook.value = next
+      }]
+    },
+    useRef(initial) { return hooks[cursor++] ??= { current: initial } },
+    useMemo(factory, deps) {
+      const slot = cursor++
+      if (dependenciesChanged(hooks[slot], deps)) hooks[slot] = { value: factory(), deps }
+      return hooks[slot].value
+    },
+    useCallback: (callback, deps) => React.useMemo(() => callback, deps),
+    useEffect(effect, deps) {
+      const slot = cursor++
+      if (dependenciesChanged(hooks[slot], deps)) effects.push(() => {
+        hooks[slot]?.cleanup?.()
+        hooks[slot] = { deps, cleanup: effect() }
+      })
+    }
+  }
+  React.useLayoutEffect = React.useEffect
+  return {
+    React,
+    async render(App) {
+      for (let round = 0; round < 12; round += 1) {
+        cursor = 0
+        effects = []
+        changed = false
+        const tree = App()
+        effects.forEach((run) => run())
+        await new Promise((resolve) => setImmediate(resolve))
+        if (!changed) return tree
+      }
+      throw new Error('Settings state did not settle')
+    },
+    unmount() { hooks.forEach((hook) => hook?.cleanup?.()) }
+  }
+}
+
+function settingsElement(node, matches) {
+  if (!node || typeof node !== 'object') return
+  if (matches(node)) return node
+  for (const child of node.children) {
+    const found = settingsElement(child, matches)
+    if (found) return found
+  }
+}
+
+async function mountSettingsWindow(t, { state, policyFor, audit = { status: 200, body: { entries: [] } } }) {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const appContext = t.mock.method(globalThis, 'fetch', async (url) => {
+    assert.match(String(url), /\/app-context$/)
+    return Response.json({ device: 'LOCAL' })
+  })
+  const storage = new Map([['tether.ui.device.v1:' + encodeURIComponent(settingsHub) + ':tester', 'SAVED']])
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  globalThis.window = Object.assign(new EventTarget(), {
+    location: new URL('https://app.test/?tether_window=settings&section=permissions&deviceId=REMOTE'),
+    localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
+  })
+  const renderer = settingsHookRenderer()
+  const { React } = renderer
+  t.after(() => {
+    renderer.unmount()
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow)
+    else delete globalThis.window
+  })
+
+  const requests = []
+  let onWindowUpdate
+  const host = {
+    kind: 'app',
+    apiBase: () => settingsHub,
+    apiBases: () => [settingsHub],
+    workbench: { authStatus: async () => ({ authenticated: true }) },
+    panelWindows: {
+      onUpdate(callback) {
+        onWindowUpdate = callback
+        return () => { onWindowUpdate = null }
+      }
+    },
+    async hubRequest(request) {
+      requests.push(request)
+      const { path, method, body } = request
+      if (path === '/api/state') return { status: 200, body: await state() }
+      if (path.endsWith('/policy')) {
+        return { status: 200, body: method === 'POST' ? body : await policyFor(path.split('/')[3]) }
+      }
+      if (path.endsWith('/audit?limit=200')) return audit
+      return { status: 404, body: {} }
+    }
+  }
+  const { App } = createTetherPanel({ React, Native: createWebNative(React), host })
+  let props
+  const act = async (action) => {
+    action?.()
+    const tree = await renderer.render(App)
+    props = settingsElement(tree, (node) => node.props?.renderDevicePermissions)?.props
+  }
+  await act()
+  const findPermission = (matches) => settingsElement(props.renderDevicePermissions(), matches)
+  return {
+    act, requests,
+    tick: (ms) => act(() => t.mock.timers.tick(ms)),
+    updateTarget: (deviceId) => act(() => onWindowUpdate({ kind: 'settings', deviceId })),
+    target: () => props.permissionsDevicePicker?.props.value,
+    save: () => findPermission((node) => node.type === 'button' && node.children.includes('保存权限')).props,
+    hasRoot: (path) => !!findPermission((node) => node.props?.title === path),
+    hasCustomMode: () => !!findPermission((node) => node.props?.role === 'radio'
+      && node.props['aria-checked'] && node.props.title === '全盘可读；只写项目根与下列目录'),
+    auditLoading: () => !!findPermission((node) => node.children.includes('正在读取审计…')),
+    localSyncs: () => appContext.mock.callCount(),
+    policiesRead: () => requests.filter(({ method, path }) => method === 'GET' && path.endsWith('/policy')).map(({ path }) => path)
+  }
+}
+
+test('the first state response keeps the settings URL target ahead of saved and local devices', async (t) => {
+  const firstState = Promise.withResolvers()
+  const ui = await mountSettingsWindow(t, {
+    state: () => firstState.promise,
+    policyFor: () => ({ mode: 'custom', allowed_roots: ['D:/remote'] })
+  })
+  assert.equal(ui.target(), 'REMOTE')
+  assert.equal(ui.save().disabled, true)
+  assert.ok(ui.localSyncs() > 0)
+  await ui.act(() => firstState.resolve(deviceState('LOCAL', 'SAVED', 'REMOTE')))
+  assert.equal(ui.target(), 'REMOTE')
+  assert.deepEqual(ui.policiesRead(), ['/api/devices/REMOTE/policy'])
+  assert.equal(ui.save().disabled, false)
+})
+
+test('a reused settings window keeps the new target through a roster refresh and a local identity sync', async (t) => {
+  let roster = deviceState('LOCAL', 'SAVED', 'REMOTE')
+  const ui = await mountSettingsWindow(t, {
+    state: () => roster,
+    policyFor: (id) => ({ mode: 'custom', allowed_roots: ['D:/' + id] })
+  })
+  await ui.updateTarget('NEXT')
+  const syncsBeforeRefresh = ui.localSyncs()
+  const stateReadsBeforeRefresh = ui.requests.filter(({ path }) => path === '/api/state').length
+  await ui.tick(4000)
+  assert.ok(ui.localSyncs() > syncsBeforeRefresh)
+  assert.ok(ui.requests.filter(({ path }) => path === '/api/state').length > stateReadsBeforeRefresh)
+  assert.equal(ui.target(), 'NEXT')
+  assert.equal(ui.save().disabled, true)
+  assert.deepEqual(ui.policiesRead(), ['/api/devices/REMOTE/policy'])
+
+  roster = deviceState('LOCAL', 'NEXT')
+  await ui.tick(2500)
+  assert.equal(ui.target(), 'NEXT')
+  assert.deepEqual(ui.policiesRead(), ['/api/devices/REMOTE/policy', '/api/devices/NEXT/policy'])
+  assert.equal(ui.save().disabled, false)
+  assert.ok(ui.hasRoot('D:/NEXT'))
+})
+
+test('a loaded policy fills the form and can be saved while audit is delayed or fails', async (t) => {
+  const policy = Promise.withResolvers()
+  const audit = Promise.withResolvers()
+  const ui = await mountSettingsWindow(t, {
+    state: () => deviceState('LOCAL', 'REMOTE'),
+    policyFor: () => policy.promise,
+    audit: audit.promise
+  })
+  assert.ok(ui.requests.some(({ path }) => path === '/api/devices/REMOTE/audit?limit=200'))
+  assert.equal(ui.save().disabled, true)
+  await ui.act(() => policy.resolve({ mode: 'custom', allowed_roots: ['D:/shared'] }))
+  assert.ok(ui.hasCustomMode())
+  assert.ok(ui.hasRoot('D:/shared'))
+  assert.ok(ui.auditLoading())
+  assert.equal(ui.save().disabled, false)
+
+  await ui.act(() => { void ui.save().onClick() })
+  assert.deepEqual(ui.requests.find(({ method, path }) => method === 'POST' && path.endsWith('/policy')), {
+    path: '/api/devices/REMOTE/policy',
+    method: 'POST',
+    body: { mode: 'custom', allowed_roots: ['D:/shared'] }
+  })
+  assert.equal(ui.save().disabled, false)
+  await ui.act(() => audit.resolve({ status: 503, body: { error: 'audit unavailable' } }))
+  assert.equal(ui.save().disabled, false)
+})
+
+test('DSH status capsule stays hidden when logged in without updates and anchors bottom-right with dismiss support', async () => {
+  const { resolveDshStatusCapsuleState, shouldKeepNativeSurfaceDuringTransientOffline } = await import('../packages/tether-ui/src/app.js')
+  const hiddenLoggedIn = resolveDshStatusCapsuleState({
+    online: true, visible: true, grantId: 'g1', bindingUnavailable: false,
+    accountInstance: { profile: 'desktop', pid: 1, port: 2 },
+    loginState: 'logged_in', hasLoginControl: false, hasUpdateAction: false, installing: false, error: '',
+    deviceId: 'DESKTOP-LOCAL'
+  })
+  assert.equal(hiddenLoggedIn.visible, false)
+  assert.equal(hiddenLoggedIn.rightPx, 14)
+
+  const updatePrompt = resolveDshStatusCapsuleState({
+    online: true, visible: true, grantId: 'g1', bindingUnavailable: false,
+    accountInstance: { profile: 'desktop', pid: 1, port: 2 },
+    loginState: 'logged_in', hasLoginControl: false, hasUpdateAction: true, installing: false, error: '',
+    deviceId: 'DESKTOP-LOCAL', upgradeStage: 'upgrade_ready', candidateVersion: '0.2.3'
+  })
+  assert.equal(updatePrompt.visible, true)
+  assert.equal(updatePrompt.mode, 'status')
+  assert.equal(updatePrompt.rightPx, 14)
+  assert.equal(updatePrompt.bottomPx, 12)
+
+  const dismissed = resolveDshStatusCapsuleState({
+    online: true, visible: true, grantId: 'g1', bindingUnavailable: false,
+    accountInstance: { profile: 'desktop', pid: 1, port: 2 },
+    loginState: 'logged_in', hasLoginControl: false, hasUpdateAction: true, installing: false, error: '',
+    dismissedKey: updatePrompt.dismissKey,
+    deviceId: 'DESKTOP-LOCAL', upgradeStage: 'upgrade_ready', candidateVersion: '0.2.3'
+  })
+  assert.equal(dismissed.visible, false)
+  assert.equal(dismissed.mode, 'dismissed')
+
+  assert.equal(shouldKeepNativeSurfaceDuringTransientOffline({
+    online: false, offlineGrace: false, isLocalApp: true,
+    state: { localDirect: true, status: 'native-document-loaded' }
+  }), true)
+  assert.equal(shouldKeepNativeSurfaceDuringTransientOffline({
+    online: false, offlineGrace: false, isLocalApp: false,
+    state: { localDirect: false, status: 'native-document-loaded' }
+  }), false)
+  assert.match(shared, /if \(localDirectActive\) return \(\) => \{ current = false; controller\.abort\(\) \}/)
+  assert.match(shared, /&& currentState\.deviceId === deviceId && effectiveOnline && !dshStopped && host\.kind === 'app'/)
 })

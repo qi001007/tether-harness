@@ -10,18 +10,24 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import threading
+import tempfile
 import time
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 
 MAX_BUFFER = 512 * 1024
@@ -29,33 +35,23 @@ MAX_POLL = 128 * 1024
 NO_WINDOW = 0x08000000
 DEFAULT_COLS = 120
 DEFAULT_ROWS = 30
-HERDR_AGENT_KINDS = {
-    "codex": "codex", "claude_code": "claude", "gemini": "gemini",
-    "open_code": "opencode", "cursor": "cursor", "kimi_code": "kimi",
-    "qwen_code": "qwen", "qoder": "qodercli",
-}
-HERDR_AGENT_CLI_ALIASES = {
-    "codex": ("codex",), "claude_code": ("claude",), "gemini": ("gemini",),
-    "open_code": ("opencode",), "cursor": ("cursor-agent", "cursor"),
-    "kimi_code": ("kimi",), "qwen_code": ("qwen",),
-    "qoder": ("qodercli", "qoder", "qoder-cli"),
-}
+# Herdr v0.9.5 theme parser, including the light variants in its diagnostics.
+HERDR_THEMES = frozenset({
+    "catppuccin", "catppuccin-latte", "terminal", "tokyo-night", "tokyo-night-day",
+    "dracula", "nord", "gruvbox", "gruvbox-light", "one-dark", "one-light",
+    "solarized", "solarized-light", "kanagawa", "kanagawa-lotus", "rose-pine",
+    "rose-pine-dawn", "vesper",
+})
 RUNTIME_AGENT_CLI_ALIASES = {
-    **{key: value for key, value in HERDR_AGENT_CLI_ALIASES.items()
-       if key != "qwen_code"},
+    "codex": ("codex",), "claude_code": ("claude",), "gemini": ("gemini",),
+    "open_code": ("opencode",), "cursor": ("cursor-agent",),
+    "kimi_code": ("kimi",), "qoder": ("qodercli", "qoder", "qoder-cli"),
     "open_claw": ("openclaw",), "code_buddy": ("codebuddy",),
     "minimax_code": ("mcode",), "command_code": ("command-code",),
 }
-_HERDR_ERROR_PHASES = {
-    "server_not_running", "workspace_command_failed", "workspace_command_timeout",
-    "invalid_response", "agent_cli_unavailable", "agent_start_failed",
-    "agent_start_timeout",
-}
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-
-def herdr_agent_kind(agent_type: str) -> str | None:
-    return HERDR_AGENT_KINDS.get(agent_type)
+_WINDOWS_INHERITED_ENV = {"SYSTEMROOT", "COMSPEC", "TEMP", "USERPROFILE"}
+_WINDOWS_AGENT_EXTENSIONS = {".exe", ".com", ".cmd", ".bat", ".ps1"}
 
 
 def _path_join(*values: str) -> str:
@@ -73,21 +69,20 @@ def _path_join(*values: str) -> str:
     return os.pathsep.join(parts)
 
 
-def _agent_command_path(agent_type: str, records: list[dict[str, Any]],
-                        aliases: tuple[str, ...]) -> str:
+def _agent_command_path(records: list[dict[str, Any]], aliases: tuple[str, ...]) -> str:
     for alias in aliases:
         for record in records:
             command = record.get("command") if isinstance(record, dict) else None
             if not isinstance(command, str) or not command:
                 continue
             candidate = Path(command)
-            if candidate.stem.lower() == alias.lower() and candidate.is_file():
-                return str(candidate)
+            if candidate.stem.lower() != alias.lower() or not candidate.is_file():
+                continue
+            executable = (candidate.suffix.lower() in _WINDOWS_AGENT_EXTENSIONS
+                          if os.name == "nt" else os.access(candidate, os.X_OK))
+            if executable:
+                return str(candidate.absolute())
     return ""
-
-
-def herdr_agent_command_path(agent_type: str, records: list[dict[str, Any]]) -> str:
-    return _agent_command_path(agent_type, records, HERDR_AGENT_CLI_ALIASES.get(agent_type, ()))
 
 
 def runtime_agent_command_path(agent_type: str, env: dict[str, str],
@@ -97,15 +92,25 @@ def runtime_agent_command_path(agent_type: str, env: dict[str, str],
     for alias in aliases:
         command = shutil.which(alias, path=path)
         if command:
-            return command
-    return _agent_command_path(agent_type, records, aliases)
+            return str(Path(command).absolute())
+    return _agent_command_path(records, aliases)
 
 
-def _agent_environment(agent_type: str, configured: dict[str, str],
-                        node_env: dict[str, str], records: list[dict[str, Any]] | None,
-                        aliases: tuple[str, ...]) -> dict[str, str] | None:
+def _agent_environment(configured: dict[str, str], node_env: dict[str, str],
+                       records: list[dict[str, Any]] | None,
+                       aliases: tuple[str, ...]) -> dict[str, str] | None:
     if not aliases:
         return None
+    from .agent_registry import agent_home
+
+    if os.name == "nt":
+        paths = [value for source in (configured, node_env)
+                 for key, value in source.items() if key.upper() == "PATH"]
+        configured = {key.upper(): value for key, value in configured.items() if key.upper() != "PATH"}
+        node_env = {key.upper(): value for key, value in node_env.items()}
+    else:
+        paths = [configured.get("PATH", ""), node_env.get("PATH", "")]
+    home = agent_home()
     env = {
         "APPDATA": node_env.get("APPDATA") or
             (str(Path.home() / "AppData" / "Roaming") if os.name == "nt" else ""),
@@ -113,29 +118,21 @@ def _agent_environment(agent_type: str, configured: dict[str, str],
         "XDG_STATE_HOME": node_env.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state"),
     }
     env.update(configured)
-    path = _path_join(env.get("PATH", ""), node_env.get("PATH", ""))
-    if path:
-        env["PATH"] = path
+    path = _path_join(*paths, str(home), str(home / "bin"), str(home / "node_modules" / ".bin"))
+    env["PATH"] = path
     if any(shutil.which(alias, path=path) for alias in aliases):
         return env
-    command = _agent_command_path(agent_type, records or [], aliases)
+    command = _agent_command_path(records or [], aliases)
     if not command:
         return None
     env["PATH"] = _path_join(path, str(Path(command).parent))
     return env
 
 
-def herdr_agent_environment(agent_type: str, configured: dict[str, str],
-                            node_env: dict[str, str],
-                            records: list[dict[str, Any]] | None = None) -> dict[str, str] | None:
-    return _agent_environment(agent_type, configured, node_env, records,
-                              HERDR_AGENT_CLI_ALIASES.get(agent_type, ()))
-
-
 def runtime_agent_environment(agent_type: str, configured: dict[str, str],
                               node_env: dict[str, str],
                               records: list[dict[str, Any]] | None = None) -> dict[str, str] | None:
-    return _agent_environment(agent_type, configured, node_env, records,
+    return _agent_environment(configured, node_env, records,
                               RUNTIME_AGENT_CLI_ALIASES.get(agent_type, ()))
 
 
@@ -169,6 +166,20 @@ def _is_privileged() -> bool:
 
 
 @dataclass
+class _HerdrWorkspace:
+    name: str
+    env: dict[str, str]
+    server: subprocess.Popen[bytes]
+    directory: tempfile.TemporaryDirectory
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    pending: dict[str, dict[str, str]] = field(default_factory=dict)
+    handled: set[str] = field(default_factory=set)
+    starting: set[str] = field(default_factory=set)
+    events_ready: bool = False
+    stop_events: threading.Event = field(default_factory=threading.Event)
+
+
+@dataclass
 class _Session:
     id: str
     cwd: str
@@ -184,6 +195,7 @@ class _Session:
     total: int = 0
     closed: bool = False
     reader: threading.Thread | None = None
+    herdr: _HerdrWorkspace | None = None
 
     @property
     def pid(self) -> int | None:
@@ -192,7 +204,7 @@ class _Session:
         return self.process.pid if self.process is not None else None
 
 
-def _herdr_binary() -> str:
+def _herdr_binary(*, make_executable: bool = True) -> str:
     import platform
     name = ""
     if os.name == "nt":
@@ -207,7 +219,7 @@ def _herdr_binary() -> str:
     bundled_root = Path(runtime_dir).resolve() if runtime_dir else Path(__file__).with_name("bin")
     bundled = bundled_root / name
     if bundled.is_file():
-        if os.name != "nt":
+        if os.name != "nt" and make_executable:
             try:
                 os.chmod(bundled, 0o755)
             except OSError:
@@ -216,6 +228,46 @@ def _herdr_binary() -> str:
     if runtime_dir:
         return ""
     return shutil.which("herdr") or ""
+
+
+@lru_cache(maxsize=4)
+def _herdr_request_schema(binary: str, mtime_ns: int) -> dict[str, Any]:
+    result = subprocess.run([binary, "api", "schema", "--json"], capture_output=True,
+                            encoding="utf-8", timeout=3, check=True,
+                            creationflags=NO_WINDOW if os.name == "nt" else 0)
+    return json.loads(result.stdout)["schemas"]["request"]
+
+
+def _herdr_supports_pane_events(schema: dict[str, Any]) -> bool:
+    try:
+        variants = schema["$defs"]["Subscription"]["oneOf"]
+        events = {variant["properties"]["type"]["const"] for variant in variants}
+        return {"pane.created", "pane.closed"} <= events
+    except (KeyError, TypeError):
+        return False
+
+
+def herdr_capabilities() -> dict[str, Any]:
+    binary = _herdr_binary(make_executable=False)
+    try:
+        schema = _herdr_request_schema(binary, Path(binary).stat().st_mtime_ns) if binary else {}
+        theme_reload = any(
+            request["properties"]["method"].get("const") == "server.reload_config"
+            for request in schema.get("oneOf", ())
+        )
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        schema, theme_reload = {}, False
+    pending_panes = int(_herdr_supports_pane_events(schema))
+    return {"herdr_installed": bool(binary),
+            "herdr_pending_panes": pending_panes,
+            "herdr_empty_workspace": pending_panes,
+            "herdr_theme_reload": int(theme_reload)}
+
+
+def _herdr_theme_config(theme: Any) -> str:
+    if not isinstance(theme, str) or theme not in HERDR_THEMES:
+        raise ValueError("Invalid Herdr theme")
+    return f'\n[theme]\nname = "{theme}"\n'
 
 
 def _herdr_wrapper(herdr: str) -> str:
@@ -293,7 +345,7 @@ def _windows_pty_command(shell_id: str, command: list[str]) -> list[str]:
         if exe.lower().endswith((".cmd", ".bat")):
             return ["cmd.exe", "/d", "/s", "/c", subprocess.list2cmdline(command)]
         return list(command)
-    if shell_id == "herdr":
+    if shell_id in {"herdr", "herdr-codeg"}:
         return list(command)
     if shell_id in {"powershell", "pwsh"}:
         return [exe, "-NoLogo", "-NoExit", "-Command", PS_INIT]
@@ -311,14 +363,8 @@ def _posix_pty_command(command: list[str]) -> list[str]:
     return list(command)
 
 
-class _HerdrServerNotReady(Exception):
+class _HerdrServerNotReady(ValueError):
     pass
-
-
-class _HerdrAgentNotReady(Exception):
-    def __init__(self, state: str = "blocked") -> None:
-        super().__init__()
-        self.state = state
 
 
 class TerminalService:
@@ -472,6 +518,13 @@ class TerminalService:
             try:
                 pty = PTY(cols, rows)
                 cmdline = subprocess.list2cmdline(pty_command[1:])
+                if shell_id == "herdr-codeg":
+                    env = "\0".join(f"{key}={value}" for key, value in
+                                    sorted((extra_env or self.env).items(), key=lambda item: item[0].upper())) + "\0\0"
+                    if not pty.spawn(pty_command[0], cmdline, cwd=str(cwd), env=env):
+                        return None
+                    return _Session(secrets.token_hex(12), str(cwd), shell_id,
+                                    pty=pty, pty_mode=True, cols=cols, rows=rows)
                 saved = {}
                 scoped = self._session_env(shell_id, extra_env) if (shell_id == "herdr" or extra_env) else {}
                 for key, value in scoped.items():
@@ -516,136 +569,400 @@ class TerminalService:
                         process=process, fd=master, pty_mode=True,
                         cols=cols, rows=rows)
 
-    def _herdr_cli(self, session: str, cwd: Path, env: dict[str, str],
-                   arguments: list[str], timeout: float) -> dict[str, Any]:
+    def _herdr_cli(self, workspace: _HerdrWorkspace, cwd: Path, *arguments: str,
+                   allow_empty: bool = False) -> dict[str, Any]:
+        try:
+            result = subprocess.run(
+                [_herdr_binary(), "--session", workspace.name, *arguments],
+                cwd=cwd, env=workspace.env, stdin=subprocess.DEVNULL, capture_output=True,
+                encoding="utf-8", errors="replace", timeout=3,
+                creationflags=NO_WINDOW if os.name == "nt" else 0,
+            )
+            if allow_empty and result.returncode == 0 and not (result.stdout or result.stderr).strip():
+                return {}
+            payload = json.loads(result.stdout or result.stderr)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            raise ValueError("Herdr could not control this workspace") from None
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid Herdr workspace response")
+        if (payload.get("error") or {}).get("code") == "server_not_running":
+            raise _HerdrServerNotReady()
+        data = payload.get("result")
+        if result.returncode or not isinstance(data, dict):
+            raise ValueError("Herdr could not " + " ".join(arguments[:2]))
+        return data
+
+    def _stop_herdr(self, workspace: _HerdrWorkspace, cwd: Path) -> None:
+        workspace.stop_events.set()
+        if workspace.server.poll() is None:
+            try:
+                self._herdr_cli(workspace, cwd, "server", "stop", allow_empty=True)
+                workspace.server.wait(timeout=3)
+            except (ValueError, subprocess.TimeoutExpired):
+                self._kill(workspace.server, workspace.server.pid)
+        workspace.directory.cleanup()
+
+    def _reload_herdr_config(self, workspace: _HerdrWorkspace, cwd: Path) -> None:
+        result = self._herdr_cli(workspace, cwd, "server", "reload-config")
+        if result.get("type") != "config_reload" or result.get("status") != "applied":
+            diagnostics = result.get("diagnostics")
+            detail = diagnostics[0] if isinstance(diagnostics, list) and diagnostics else ""
+            raise ValueError(f"Herdr rejected the theme: {detail}" if detail else "Herdr rejected the theme")
+
+    def theme(self, args: dict[str, Any]) -> dict[str, Any]:
+        session = self._find(args)
+        theme = args.get("herdr_theme")
+        section = _herdr_theme_config(theme)
+        workspace = session.herdr
+        if workspace is None or session.closed:
+            raise ValueError("Herdr project workspace is unavailable")
+        if not herdr_capabilities()["herdr_theme_reload"]:
+            raise ValueError("This Node's Herdr does not support theme reload")
+        cwd = Path(session.cwd)
+        config = Path(workspace.env["HERDR_CONFIG_PATH"])
+        with workspace.lock:
+            previous = config.read_text(encoding="utf-8")
+            # Tether owns this file. The optional theme is always its final section.
+            updated = previous.partition("\n[theme]\n")[0] + section
+            temporary = config.with_suffix(".theme-tmp")
+            temporary.write_text(updated, encoding="utf-8")
+            temporary.replace(config)
+            try:
+                self._reload_herdr_config(workspace, cwd)
+            except ValueError:
+                temporary.write_text(previous, encoding="utf-8")
+                temporary.replace(config)
+                try:
+                    self._reload_herdr_config(workspace, cwd)
+                except ValueError:
+                    pass
+                raise
+        return {"session_id": session.id, "herdr_theme": theme}
+
+    @staticmethod
+    def _add_pending_pane(workspace: _HerdrWorkspace, pane: dict[str, Any], cwd: Path) -> None:
+        pane_id = pane.get("pane_id")
+        if (pane_id and pane_id not in workspace.handled and pane.get("cwd")
+                and Path(pane["cwd"]) == cwd):
+            workspace.pending[pane_id] = {"pane_id": pane_id, "tab_id": pane["tab_id"]}
+
+    def _watch_herdr_panes(self, workspace: _HerdrWorkspace, cwd: Path) -> None:
+        request = {
+            "id": "tether", "method": "events.subscribe",
+            "params": {"subscriptions": [{"type": "pane.created"}, {"type": "pane.closed"}]},
+        }
+        subscribe = (json.dumps(request) + "\n").encode()
+        while not workspace.stop_events.is_set() and workspace.server.poll() is None:
+            try:
+                # Status resolves the named-session endpoint using Herdr's own config rules.
+                status = subprocess.run(
+                    [_herdr_binary(), "--session", workspace.name, "status", "server", "--json"],
+                    cwd=cwd, env=workspace.env, capture_output=True, encoding="utf-8",
+                    timeout=3, check=True, creationflags=NO_WINDOW if os.name == "nt" else 0,
+                )
+                endpoint = json.loads(status.stdout)["socket"]
+                with ExitStack() as stack:
+                    if os.name == "nt":
+                        pipe = stack.enter_context(open("\\\\.\\pipe\\" + endpoint, "r+b", buffering=0))
+                        pipe.write(subscribe)
+                        stream = stack.enter_context(io.BufferedReader(pipe))
+                    else:
+                        peer = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+                        peer.connect(endpoint)
+                        peer.sendall(subscribe)
+                        stream = stack.enter_context(peer.makefile("rb"))
+                    if json.loads(stream.readline()).get("result", {}).get("type") != "subscription_started":
+                        raise ValueError("Herdr refused the pane subscription")
+                    with workspace.lock:
+                        panes = self._herdr_cli(workspace, cwd, "pane", "list")["panes"]
+                        workspace.pending.clear()
+                        for pane in panes:
+                            self._add_pending_pane(workspace, pane, cwd)
+                        workspace.events_ready = True
+                    for line in stream:
+                        event = json.loads(line)
+                        if "error" in event:
+                            break  # Herdr reports events_lost before disconnecting.
+                        data = event.get("data", {})
+                        with workspace.lock:
+                            if data.get("type") == "pane_created":
+                                self._add_pending_pane(workspace, data["pane"], cwd)
+                            elif data.get("type") == "pane_closed":
+                                workspace.pending.pop(data["pane_id"], None)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                pass
+            finally:
+                with workspace.lock:
+                    workspace.events_ready = False
+            workspace.stop_events.wait(0.5)
+
+    def _check_pending_pane(self, workspace: _HerdrWorkspace, cwd: Path, pane_id: str) -> None:
+        if not workspace.events_ready or pane_id not in workspace.pending:
+            raise ValueError("Herdr pane is no longer waiting for an Agent")
+        info = self._herdr_cli(workspace, cwd, "pane", "process-info", "--pane", pane_id)["process_info"]
+        shell = info.get("shell_pid")
+        processes = info.get("foreground_processes", [])
+        if (not shell or not processes or any(process.get("pid") != shell for process in processes)
+                or any(process.get("cwd") and Path(process["cwd"]) != cwd for process in processes)):
+            raise ValueError("Herdr pane is busy or outside the project directory")
+        if os.name == "nt":
+            import psutil
+
+            # Herdr's Windows foreground report can omit a console child of PowerShell.
+            try:
+                has_children = bool(psutil.Process(shell).children())
+            except psutil.Error:
+                raise ValueError("Herdr pane shell could not be verified") from None
+            if has_children:
+                raise ValueError("Herdr pane is busy or outside the project directory")
+
+    def start_herdr(self, args: dict[str, Any], cwd: Path, prepare: Callable[[], dict[str, Any]] | None,
+                    data_dir: Path) -> dict[str, Any]:
         binary = _herdr_binary()
         if not binary:
             raise ValueError("Herdr is not installed on this node")
-        agent_start = arguments[:2] == ["agent", "start"]
-        kwargs: dict[str, Any] = {
-            "cwd": str(cwd), "env": env, "stdin": subprocess.DEVNULL,
-            "stdout": subprocess.PIPE, "stderr": subprocess.PIPE,
-            "text": True, "encoding": "utf-8", "errors": "replace", "timeout": timeout,
-        }
-        if os.name == "nt":
-            kwargs["creationflags"] = NO_WINDOW
-        try:
-            result = subprocess.run([binary, "--session", session, *arguments], **kwargs)
-        except subprocess.TimeoutExpired:
-            phase = "agent_start_timeout" if agent_start else "workspace_command_timeout"
-            raise ValueError("Herdr command failed [" + phase + "]") from None
-        except OSError:
-            phase = "agent_cli_unavailable" if agent_start else "workspace_command_failed"
-            raise ValueError("Herdr command failed [" + phase + "]") from None
-        try:
-            payload = json.loads(result.stdout or result.stderr)
-        except (ValueError, TypeError):
-            raise ValueError("Herdr command failed [invalid_response]") from None
-        if result.returncode or not isinstance(payload, dict) or payload.get("error"):
-            error = payload.get("error") if isinstance(payload, dict) else None
-            code = error.get("code") if isinstance(error, dict) else ""
-            if code == "server_not_running":
-                raise _HerdrServerNotReady()
-            if agent_start:
-                if code == "agent_not_ready":
-                    raise _HerdrAgentNotReady()
-                if code == "timeout":
-                    raise _HerdrAgentNotReady("unverified")
-                phase = ("agent_cli_unavailable" if code in {
-                    "command_not_found", "executable_not_found", "agent_not_found"}
-                    else "agent_start_timeout" if code == "agent_wait_timeout"
-                    else "agent_start_failed")
-            else:
-                phase = "workspace_command_failed"
-            if phase not in _HERDR_ERROR_PHASES:
-                phase = "workspace_command_failed"
-            raise ValueError("Herdr command failed [" + phase + "]")
-        result_data = payload.get("result")
-        if not isinstance(result_data, dict):
-            raise ValueError("Herdr command failed [invalid_response]")
-        return result_data
-
-    def _herdr_agent_environment(self, configured: dict[str, str]) -> dict[str, str]:
-        env = {
-            "APPDATA": self.env.get("APPDATA") or
-                (str(Path.home() / "AppData" / "Roaming") if os.name == "nt" else ""),
-            "XDG_CONFIG_HOME": self.env.get("XDG_CONFIG_HOME") or str(Path.home() / ".config"),
-            "XDG_STATE_HOME": self.env.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state"),
-        }
-        env.update(configured)
-        return env
-
-    def _herdr_project_pane(self, session: str, cwd: Path, env: dict[str, str],
-                            agent_type: str, agent_kind: str,
-                            agent_env: dict[str, str]) -> tuple[str, str | None, str]:
-        deadline = time.monotonic() + 1.5
-        workspaces: list[dict[str, Any]] | None = None
-        while time.monotonic() < deadline:
-            try:
-                result = self._herdr_cli(session, cwd, env, ["workspace", "list"], 0.5)
-                raw = result.get("workspaces")
-                if not isinstance(raw, list) or any(not isinstance(item, dict) for item in raw):
-                    raise ValueError("Herdr workspace list is invalid")
-                workspaces = raw
-                break
-            except _HerdrServerNotReady:
-                time.sleep(0.25)
-        if workspaces is None:
-            raise ValueError("Herdr project session did not become ready")
-
-        label = "Tether " + (cwd.name or "workspace")
-        create_env = [item for key, value in sorted(agent_env.items()) for item in ("--env", key + "=" + value)]
-        created_tab: str | None = None
-        try:
-            if workspaces:
-                workspace_id = workspaces[0].get("workspace_id")
-                if not isinstance(workspace_id, str) or not workspace_id:
-                    raise ValueError("Herdr workspace list is invalid")
-                created = self._herdr_cli(session, cwd, env,
-                    ["tab", "create", "--workspace", workspace_id, "--cwd", str(cwd),
-                     "--label", label, "--focus", *create_env], 1.5)
-                root_pane = created.get("root_pane")
-                tab = created.get("tab")
-                pane_id = root_pane.get("pane_id") if isinstance(root_pane, dict) else None
-                tab_id = tab.get("tab_id") if isinstance(tab, dict) else None
-                if isinstance(tab_id, str) and tab_id.startswith(workspace_id + ":t"):
-                    created_tab = tab_id
-                if (not isinstance(pane_id, str) or not pane_id.startswith(workspace_id + ":p")
-                        or not created_tab or root_pane.get("workspace_id") != workspace_id
-                        or root_pane.get("tab_id") != tab_id):
-                    raise ValueError("Herdr tab creation returned invalid pane identity")
-            else:
-                created = self._herdr_cli(session, cwd, env,
-                    ["workspace", "create", "--cwd", str(cwd), "--label", label,
-                     "--focus", *create_env], 1.5)
-                root_pane = created.get("root_pane")
-                workspace = created.get("workspace")
-                tab = created.get("tab")
-                pane_id = root_pane.get("pane_id") if isinstance(root_pane, dict) else None
-                workspace_id = workspace.get("workspace_id") if isinstance(workspace, dict) else None
-                tab_id = tab.get("tab_id") if isinstance(tab, dict) else None
-                if isinstance(workspace_id, str) and isinstance(tab_id, str) and tab_id.startswith(workspace_id + ":t"):
-                    created_tab = tab_id
-                if (not isinstance(workspace_id, str) or not isinstance(tab_id, str)
-                        or not isinstance(pane_id, str) or not pane_id.startswith(workspace_id + ":p")
-                        or not created_tab or root_pane.get("workspace_id") != workspace_id
-                        or root_pane.get("tab_id") != tab_id):
-                    raise ValueError("Herdr workspace creation returned invalid pane identity")
-
-            try:
-                self._herdr_cli(session, cwd, env,
-                    ["agent", "start", agent_type, "--kind", agent_kind, "--pane", pane_id,
-                     "--timeout", "6000"], 7.0)
-            except _HerdrAgentNotReady as not_ready:
-                return pane_id, created_tab, not_ready.state
-            return pane_id, created_tab, "ready"
-        except Exception:
-            if created_tab:
+        parent = args.get("herdr_session_id")
+        pending_id = args.get("pending_pane_id")
+        if parent:
+            if prepare is None:
+                raise ValueError("Choose an Agent before starting a Herdr pane")
+            session = self._find({"session_id": parent})
+            workspace = session.herdr
+            if workspace is None or session.closed or Path(session.cwd) != cwd:
+                raise ValueError("Herdr project workspace is unavailable")
+            if pending_id:
+                with workspace.lock:
+                    if pending_id in workspace.starting:
+                        raise ValueError("Herdr pane is already starting an Agent")
+                    self._check_pending_pane(workspace, cwd, pending_id)
+                    workspace.starting.add(pending_id)
                 try:
-                    self._herdr_cli(session, cwd, env, ["tab", "close", created_tab], 0.8)
-                except Exception:
-                    pass
+                    with (
+                        self._herdr_launcher(workspace.directory.name, prepare(), windows=os.name == "nt") as command,
+                        workspace.lock,
+                    ):
+                        if session.closed:
+                            raise ValueError("Herdr project workspace is unavailable")
+                        self._check_pending_pane(workspace, cwd, pending_id)
+                        # Native line editing for the managed PowerShell and /bin/sh prompts.
+                        # Clear before submitting; don't signal the foreground process.
+                        clear_keys = ("Escape",) if os.name == "nt" else ("ctrl+e", "ctrl+u")
+                        self._herdr_cli(workspace, cwd, "pane", "send-keys", pending_id,
+                                        *clear_keys, allow_empty=True)
+                        pane_id = self._run_herdr_pane(workspace, cwd, {"pane_id": pending_id}, command,
+                                                       close_on_failure=False)
+                finally:
+                    with workspace.lock:
+                        workspace.starting.discard(pending_id)
+                return {"session_id": session.id, "pane_id": pane_id, "pty": True}
+            with (
+                self._herdr_launcher(workspace.directory.name, prepare(), windows=os.name == "nt") as command,
+                workspace.lock,
+            ):
+                if session.closed:
+                    raise ValueError("Herdr project workspace is unavailable")
+                panes = self._herdr_cli(workspace, cwd, "pane", "list").get("panes")
+                focused_pane = next((pane.get("pane_id") for pane in panes
+                                     if isinstance(pane, dict) and pane.get("focused") is True), None) \
+                    if isinstance(panes, list) else None
+                if not isinstance(focused_pane, str) or not focused_pane:
+                    raise ValueError("Herdr has no focused pane")
+                result = self._herdr_cli(workspace, cwd, "pane", "split", "--pane", focused_pane,
+                                         "--direction", "right", "--cwd", str(cwd), "--focus")
+                pane_id = self._run_herdr_pane(workspace, cwd, result.get("pane"), command)
+            return {"session_id": session.id, "pane_id": pane_id, "pty": True}
+
+        theme = args.get("herdr_theme")
+        theme_config = _herdr_theme_config(theme) if "herdr_theme" in args else ""
+        capabilities = herdr_capabilities()
+        if prepare is None and not capabilities["herdr_empty_workspace"]:
+            raise ValueError("Update the target Herdr runtime to use empty workspaces.")
+        if theme_config and not capabilities["herdr_theme_reload"]:
+            raise ValueError("This Node's Herdr does not support theme configuration")
+        directory = tempfile.TemporaryDirectory(prefix="herdr-codeg-", dir=data_dir, ignore_cleanup_errors=True)
+        try:
+            with ExitStack() as stack:
+                command = (stack.enter_context(self._herdr_launcher(directory.name, prepare(), windows=os.name == "nt"))
+                           if prepare is not None else None)
+                return self._start_herdr_workspace(args, cwd, binary, directory, command, capabilities, theme_config)
+        except Exception:
+            directory.cleanup()
             raise
+
+    def _start_herdr_workspace(self, args: dict[str, Any], cwd: Path, binary: str,
+                               directory: tempfile.TemporaryDirectory, command: str | None,
+                               capabilities: dict[str, Any], theme_config: str) -> dict[str, Any]:
+        config = Path(directory.name) / "config.toml"
+        config.write_text(
+            'onboarding = false\n[update]\nmanifest_check = false\n'
+            '[session]\nresume_agents_on_restore = false\n'
+            + ('[terminal]\ndefault_shell = "powershell.exe"\n' if os.name == "nt"
+               else '[terminal]\ndefault_shell = "/bin/sh"\n')
+            + theme_config,
+            encoding="utf-8",
+        )
+        env = {**self.env, "HERDR_HOME": directory.name, "HERDR_CONFIG_PATH": str(config)}
+        name = "tether-codeg-" + secrets.token_hex(8)
+        client_command = [binary, "--session", name]
+        try:
+            server = subprocess.Popen(
+                [*client_command, "server"], cwd=cwd, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=NO_WINDOW if os.name == "nt" else 0,
+            )
+        except OSError:
+            raise ValueError("Herdr workspace could not start") from None
+        workspace = _HerdrWorkspace(name, env, server, directory)
+        session = None
+        try:
+            deadline = time.monotonic() + 4
+            while True:
+                try:
+                    result = self._herdr_cli(workspace, cwd, "workspace", "create",
+                                             "--cwd", str(cwd), "--label", cwd.name or str(cwd), "--focus")
+                    break
+                except ValueError:
+                    if time.monotonic() >= deadline or server.poll() is not None:
+                        raise ValueError("Herdr workspace did not become ready") from None
+                    time.sleep(0.1)
+            if theme_config:
+                self._reload_herdr_config(workspace, cwd)
+            root_pane = result.get("root_pane")
+            if command is None:
+                pane_id = root_pane.get("pane_id") if isinstance(root_pane, dict) else None
+                if not isinstance(pane_id, str) or not pane_id:
+                    raise ValueError("Herdr did not return a pane ID")
+                # The initial pane list in the watcher enrolls the root just like a new split.
+            else:
+                pane_id = self._run_herdr_pane(workspace, cwd, root_pane, command)
+            cols, rows = self._size(args)
+            session = self._start_pty(client_command, "herdr-codeg", cwd, cols, rows, env)
+            if session is None:
+                raise ValueError("Herdr requires an interactive PTY on the target Node")
+            session.herdr = workspace
+            self._register_session(session)
+            if capabilities["herdr_pending_panes"]:
+                threading.Thread(target=self._watch_herdr_panes, args=(workspace, cwd), daemon=True).start()
+        except Exception:
+            self._stop_herdr(workspace, cwd)
+            raise
+        response = {**self._session_response(session, binary), "pane_id": pane_id}
+        if theme_config:
+            response["herdr_theme"] = args["herdr_theme"]
+        return response
+
+    @staticmethod
+    @contextmanager
+    def _herdr_launcher(workspace_dir: str, launch: dict[str, Any], *, windows: bool) -> Iterator[str]:
+        env: dict[str, str] = {}
+        for key, value in launch["env"].items():
+            if not _ENV_NAME_RE.fullmatch(key) or "\0" in value:
+                raise ValueError("Invalid Herdr launch environment")
+            if key.upper() == "CODEG_TOKEN":
+                continue
+            if windows:
+                key = key.upper()
+                if key == "PATH":
+                    value = _path_join(env.get(key, ""), value)
+            env[key] = value
+
+        launches = Path(workspace_dir) / "launches"
+        launches.mkdir(mode=0o700, exist_ok=True)
+        if windows:
+            from .mesh_runtime import MeshRuntimeError, secure_private_directory
+            try:
+                secure_private_directory(launches)
+            except (MeshRuntimeError, OSError, subprocess.SubprocessError):
+                raise ValueError("Herdr could not secure the launch directory") from None
+        name = secrets.token_hex(16)
+        script = launches / (name + (".ps1" if windows else ".sh"))
+        claim = launches / (name + ".claimed")
+        cwd, cli = launch["cwd"], launch["command"]
+        if windows:
+            def quote(value: str) -> str:
+                return "'" + re.sub(r"['‘’‚‛]", lambda match: match.group() * 2, value) + "'"
+
+            lines = [f"try {{ [IO.File]::Open({quote(str(claim))}, [IO.FileMode]::CreateNew).Dispose() }} catch {{ exit 1 }}",
+                     "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
+                     "Remove-Item Env:CODEG_TOKEN -ErrorAction SilentlyContinue"]
+            for key, value in env.items():
+                encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+                decoded = f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))"
+                if key == "PATH":
+                    lines.extend([
+                        "$seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)",
+                        f"$env:Path = (({decoded} + ';' + $env:Path) -split ';' | "
+                        "Where-Object { $_ -and $seen.Add($_) }) -join ';'",
+                    ])
+                else:
+                    assignment = f"[Environment]::SetEnvironmentVariable('{key}', {decoded})"
+                    if key in _WINDOWS_INHERITED_ENV:
+                        assignment = f"if (-not [Environment]::GetEnvironmentVariable('{key}')) {{ {assignment} }}"
+                    lines.append(assignment)
+            lines.extend((f"Set-Location -LiteralPath {quote(cwd)} -ErrorAction Stop",
+                          f"& {quote(cli)}", "exit $LASTEXITCODE"))
+            command = f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File {quote(str(script))}"
+        else:
+            def quote(value: str) -> str:
+                return "'" + value.replace("'", "'\"'\"'") + "'"
+
+            lines = ["{", f"mkdir -- {quote(str(claim))} 2>/dev/null || exit 1",
+                     'rm -f -- "$0" || exit 1', "unset CODEG_TOKEN"]
+            lines.extend(f"export {key}={quote(value)}" for key, value in env.items())
+            lines.extend((f"cd -- {quote(cwd)} || exit 1", f"exec {quote(cli)}", "}"))
+            command = f"/bin/sh {quote(str(script))}"
+
+        fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8-sig" if windows else "utf-8", newline="\n") as stream:
+                stream.write("\n".join(lines) + "\n")
+            yield command
+        except Exception:
+            with suppress(OSError):
+                script.unlink(missing_ok=True)
+            if windows:
+                with suppress(OSError):
+                    claim.unlink(missing_ok=True)
+            else:
+                with suppress(OSError):
+                    claim.rmdir()
+            raise
+
+    def _run_herdr_pane(self, workspace: _HerdrWorkspace, cwd: Path, pane: Any, command: str,
+                       *, close_on_failure: bool = True) -> str:
+        pane_id = pane.get("pane_id") if isinstance(pane, dict) else None
+        if not isinstance(pane_id, str) or not pane_id:
+            raise ValueError("Herdr did not return a pane ID")
+        workspace.handled.add(pane_id)
+        workspace.pending.pop(pane_id, None)
+        try:
+            self._herdr_cli(workspace, cwd, "pane", "run", pane_id, command, allow_empty=True)
+        except ValueError:
+            if close_on_failure:
+                self._herdr_cli(workspace, cwd, "pane", "close", pane_id, allow_empty=True)
+            raise
+        return pane_id
+
+    @staticmethod
+    def _size(args: dict[str, Any]) -> tuple[int, int]:
+        try:
+            return (max(2, min(500, int(args.get("cols") or DEFAULT_COLS))),
+                    max(1, min(300, int(args.get("rows") or DEFAULT_ROWS))))
+        except (TypeError, ValueError):
+            return DEFAULT_COLS, DEFAULT_ROWS
+
+    def _register_session(self, session: _Session) -> None:
+        target = (self._read_pty_win if os.name == "nt" else self._read_pty_posix) if session.pty_mode else self._read_pipe
+        session.reader = threading.Thread(target=target, args=(session,), daemon=True)
+        self.sessions[session.id] = session
+        session.reader.start()
+
+    @staticmethod
+    def _session_response(session: _Session, command: str) -> dict[str, Any]:
+        return {"session_id": session.id, "shell": session.shell, "command": command,
+                "cwd": session.cwd, "pid": session.pid, "pty": session.pty_mode,
+                "cols": session.cols, "rows": session.rows, "user": _current_user(),
+                "privileged": _is_privileged()}
 
     def start(self, args: dict[str, Any]) -> dict[str, Any]:
         requested_cwd = args.get("cwd")
@@ -653,11 +970,8 @@ class TerminalService:
         runtime_agent_type = args.get("runtime_agent_type")
         runtime_agent_env = args.get("_runtime_agent_env")
         runtime_agent_start = runtime_agent_type is not None or "_runtime_agent_env" in args
-        herdr_agent_request = args.get("herdr_agent_type") is not None or "_herdr_agent_env" in args
         if runtime_agent_start and (not requested_cwd or not cwd.is_dir()):
             raise ValueError("Agent project directory is unavailable")
-        if herdr_agent_request and (not requested_cwd or not cwd.is_dir()):
-            raise ValueError("Herdr project directory is unavailable")
         if args.get("herdr_project") is True and args.get("shell") == "herdr" and (not requested_cwd or not cwd.is_dir()):
             raise ValueError("Herdr project directory is unavailable")
         if not cwd.is_dir():
@@ -665,9 +979,6 @@ class TerminalService:
             cwd = fallback if fallback.is_dir() else Path.home()
         if not cwd.is_dir():
             raise ValueError("terminal cwd is not a directory")
-        herdr_agent_type = args.get("herdr_agent_type")
-        herdr_agent_env = args.get("_herdr_agent_env")
-        herdr_agent_start = herdr_agent_type is not None or "_herdr_agent_env" in args
         raw_command = args.get("command")
         if runtime_agent_start:
             if (not isinstance(runtime_agent_type, str) or runtime_agent_type not in RUNTIME_AGENT_CLI_ALIASES
@@ -679,24 +990,11 @@ class TerminalService:
                     or any(key in args for key in ("agent", "env", "herdr_agent_type", "herdr_project",
                                                    "_herdr_agent_env"))):
                 raise ValueError("invalid runtime agent start request")
-        if herdr_agent_start:
-            if (args.get("shell") != "herdr" or args.get("herdr_project") is not True
-                    or "command" in args or "agent" in args or "env" in args
-                    or not isinstance(herdr_agent_type, str) or not herdr_agent_type
-                    or herdr_agent_kind(herdr_agent_type) is None
-                    or not isinstance(herdr_agent_env, dict)
-                    or any(not isinstance(key, str) or not _ENV_NAME_RE.fullmatch(key)
-                           or not isinstance(value, str) for key, value in herdr_agent_env.items())):
-                raise ValueError("invalid Herdr agent start request")
         if isinstance(raw_command, list) and raw_command and all(isinstance(item, str) for item in raw_command):
             shell_id, command = "agent", list(raw_command)
         else:
             shell_id, command = self._resolve_shell(args.get("shell"))
-        try:
-            cols = max(2, min(500, int(args.get("cols") or DEFAULT_COLS)))
-            rows = max(1, min(300, int(args.get("rows") or DEFAULT_ROWS)))
-        except (TypeError, ValueError):
-            cols, rows = DEFAULT_COLS, DEFAULT_ROWS
+        cols, rows = self._size(args)
         raw_env = args.get("env")
         extra_env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else None
         if runtime_agent_start:
@@ -721,36 +1019,13 @@ class TerminalService:
             process = subprocess.Popen(command, **kwargs)
             session = _Session(secrets.token_hex(12), str(cwd), shell_id,
                                process=process, cols=cols, rows=rows)
-            reader = threading.Thread(target=self._read_pipe, args=(session,), daemon=True)
-        else:
-            target = self._read_pty_win if os.name == "nt" else self._read_pty_posix
-            reader = threading.Thread(target=target, args=(session,), daemon=True)
-        reader.start()
-        session.reader = reader
-        self.sessions[session.id] = session
-        agent_state = None
-        if herdr_agent_start:
-            project_session = (extra_env or {}).get("TETHER_HERDR_SESSION", "")
-            try:
-                if not project_session:
-                    raise ValueError("Herdr project session is unavailable")
-                _, _, agent_state = self._herdr_project_pane(project_session, cwd,
-                    self._session_env("herdr", extra_env), herdr_agent_type,
-                    herdr_agent_kind(herdr_agent_type),
-                    self._herdr_agent_environment(herdr_agent_env))
-            except Exception:
-                self.stop({"session_id": session.id})
-                raise
-        result = {"session_id": session.id, "shell": shell_id, "command": command[0],
-                  "cwd": str(cwd), "pid": session.pid, "pty": session.pty_mode,
-                  "cols": cols, "rows": rows, "user": _current_user(),
-                  "privileged": _is_privileged()}
-        if agent_state is not None:
-            result["agent_state"] = agent_state
-        return result
+        self._register_session(session)
+        return self._session_response(session, command[0])
 
     def _find(self, args: dict[str, Any]) -> _Session:
         session = self.sessions.get(str(args.get("session_id") or ""))
+        if args.get("herdr_only") and (session is None or session.herdr is None):
+            raise ValueError("Herdr session not found")
         if session is None:
             raise ValueError("terminal session not found")
         return session
@@ -849,7 +1124,7 @@ class TerminalService:
         closed = session.closed or not self._is_alive(session)
         if closed:
             session.closed = True
-        return {
+        frame = {
             "session_id": session.id,
             "data": base64.b64encode(data).decode("ascii"),
             "next": next_offset,
@@ -858,9 +1133,27 @@ class TerminalService:
             "closed": closed,
             "exit_code": exit_code,
         }
+        if session.herdr:
+            with session.herdr.lock:
+                frame["pending_panes"] = list(session.herdr.pending.values()) \
+                    if session.herdr.events_ready and not closed else []
+        return frame
 
     def stop(self, args: dict[str, Any]) -> dict[str, Any]:
         session = self._find(args)
+        if session.herdr and "pane_id" in args:
+            pane_id = args.get("pane_id")
+            if not isinstance(pane_id, str) or not pane_id:
+                raise ValueError("invalid Herdr pane ID")
+            with session.herdr.lock:
+                if args.get("cancel_pending") is True:
+                    if pane_id in session.herdr.pending:
+                        session.herdr.handled.add(pane_id)
+                        session.herdr.pending.pop(pane_id)
+                    return {"session_id": session.id, "pane_id": pane_id, "cancelled": True}
+                self._herdr_cli(session.herdr, Path(session.cwd), "pane", "close", pane_id, allow_empty=True)
+                session.herdr.pending.pop(pane_id, None)
+            return {"session_id": session.id, "pane_id": pane_id, "stopped": True}
         self.sessions.pop(session.id, None)
         session.closed = True
         if session.pty is not None:
@@ -876,6 +1169,9 @@ class TerminalService:
             except OSError:
                 pass
         self._kill(session.process, session.pid)
+        if session.herdr:
+            with session.herdr.lock:
+                self._stop_herdr(session.herdr, Path(session.cwd))
         return {"session_id": session.id, "stopped": True}
 
     @staticmethod
@@ -914,10 +1210,10 @@ class TerminalService:
         if action == "shells":
             shells = self.shells()
             return {"shells": shells, "default": self.default_shell_id(),
-                    "herdr_agent_start": any(item["id"] == "herdr" and item["available"]
-                                              for item in shells),
-                    "runtime_agent_start": True}
+                    "herdr_codeg_panes": int(any(item["id"] == "herdr" and item["available"]
+                                                 for item in shells)),
+                    "runtime_agent_start": True, "herdr_native_agent_start": 1, **herdr_capabilities()}
         handler = getattr(self, action, None)
-        if action not in {"start", "write", "poll", "resize", "stop"} or not callable(handler):
+        if action not in {"start", "write", "poll", "resize", "stop", "theme"} or not callable(handler):
             raise ValueError("unsupported terminal action")
         return handler(args)

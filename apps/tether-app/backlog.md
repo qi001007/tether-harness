@@ -1,5 +1,7 @@
 # tether-app backlog
 
+- 2026-12-01 · 登录挑战经主进程专用 IPC。通用 Hub 请求保留脱敏状态和普通 Agent 命令，隔离 DSH/Codex 授权内容。
+
 - 2026-11-27 · 后台下载复用手动准备操作，退出或确认重启时安装。
 
 - 2026-11-24 Codeg 回归：0.5.15 本机 Codeg 打不开。managed mesh `--no-tun` 下节点没有 10.144 OS 接口，`_agents_runtime_surface` 的 `url` 为空；本地 Codeg 路径又要求严格 token URL，于是误判“旧节点 Codeg 运行状态不一致”。资源与进程本身正常（Codeg 0.42.0，`/api/health` 200）。已安装包是冻结的 `tether-python.exe`，改 `tether-source` 不生效，因此在 APP 侧增加仅本机的回退：从 `<managedNode.database>/agents-runtime/runtime.json` 读端口/token，构造 `http://127.0.0.1:<port>/token.html`；源码同时保留节点的 `loopback_url` 修复供下次重建。本机与 LAPTOP-01 页面实测通过；0.5.15 安装包仍不可发布。
@@ -195,3 +197,6 @@
 - 2026-11-24：跨节点远程 Agent 稳定性——服务会话改回持久磁盘缓存（`fromPartition(partition, {cache:true})`），分区按 actor+target+service 稳定（DSH Surface 不再每次随机），关面板/失败只清凭据不删缓存；分区预算收紧为 12h/16 个，GC 路径不变。实测 DSH 首屏前端 18.0MB（3 个插件包 9.14MB/7.21MB/46KB + 核心 JS 1.68MB + 样式 0.10MB），mesh 0.5–1MB/s 下单次重下约 29s，缓存后重开不再走字节。主进程对活动授权保活：60s `/__tether/view` 心跳不因面板隐藏而停，租约剩余 <20min 且 UI 30min 内还在用时调 `service_renew`。webview 挂载前 `about:blank` 不再被 guest 授权守卫销毁（此前 app.log 25 次 `blocked unmatched workbench guest` 对应空白表面与 Hub 回退）。
 
 - 2026-11-27 Hub 暂时不可达时 OIDC 刷新退避。本机 DSH 通过回环入口在工作台自己的隔离会话内完成引导。
+- 2026-11-30：设置、连接管理、自动中转三个独立窗口统一先隐藏，等 `ready-to-show` 后再显示，避免白屏或未完成布局提前露出；设置仍保持原父窗口关系。
+
+- 2026-12-01 · 受管 CodeG guest 授权自动恢复一次，同 runtime 重开会为新 guest 重新 bootstrap，失败遮罩可直接重开当前工作台。随设置批次集成后待实窗复测。

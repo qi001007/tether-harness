@@ -16,6 +16,7 @@ from contextvars import ContextVar
 import hashlib
 import io
 import ipaddress
+import http.client
 import json
 import mimetypes
 import os
@@ -38,11 +39,10 @@ from typing import Any
 from .dsh_desktop import DshDesktop, DshError
 from .dsh_plugin import DshPluginError, install as install_dsh_plugin
 from .agent_registry import AgentRegistry
-from .agent_accounts import AgentAccounts
+from .agent_accounts import AgentAccounts, CodexCallbackPortBusy
 from .web_apps import OpenCodeWeb
-from .agents_runtime import AgentsRuntime
-from .terminal import (RUNTIME_AGENT_CLI_ALIASES, herdr_agent_environment,
-                       herdr_agent_kind, runtime_agent_command_path,
+from .agents_runtime import AgentsRuntime, HerdrAgentCliUnavailable
+from .terminal import (RUNTIME_AGENT_CLI_ALIASES, runtime_agent_command_path,
                        runtime_agent_environment)
 from .transfer_jobs import RcloneJobs, TransferJobError
 from .sftpgo_grants import SftpGoGrants, GrantError
@@ -260,11 +260,14 @@ class FsError(Exception):
 
 
 class Policy:
-    def __init__(self, path: Path, *, device: str, node_workspace: Path, workspaces_root: Path) -> None:
+    def __init__(self, path: Path, *, device: str, node_workspace: Path, workspaces_root: Path,
+                 dsh_home: Path | None = None, deleted_keys_provider: Any = None) -> None:
         self.path = path
         self.device = device
         self.node_workspace = node_workspace.resolve()
         self.workspaces_root = workspaces_root
+        self.dsh_home = (Path(dsh_home).expanduser() if dsh_home is not None else (Path.home() / ".dsh"))
+        self.deleted_keys_provider = deleted_keys_provider
         self.data = self._load()
         self.data.setdefault("allowed_roots", [str(self.workspaces_root), str(self.node_workspace)])
         self.data.setdefault("mode", "default")
@@ -303,34 +306,66 @@ class Policy:
         self._save()
         return self.public()
 
-    def dsh_workspaces(self) -> list[dict[str, Any]]:
-        home = Path.home()
-        out: list[dict[str, Any]] = []
-        registry = home / ".dsh" / "storages" / "workspace.json"
+    @staticmethod
+    def _canonical_ws_key(raw_path: str | Path) -> str:
         try:
-            raw = json.loads(registry.read_text(encoding="utf-8"))
-            for wid, item in (raw.get("tables", {}).get("workspaces", {}) or {}).items():
-                p = item.get("path")
-                if p:
-                    out.append({"id": wid, "name": item.get("title") or Path(p).name,
-                                "path": str(Path(p)), "kind": "dsh", "exists": Path(p).exists()})
+            resolved = os.path.realpath(str(raw_path))
+        except OSError:
+            resolved = str(raw_path)
+        return _norm(Path(resolved))
+
+    def _deleted_keys(self) -> set[str]:
+        provider = self.deleted_keys_provider
+        if callable(provider):
+            try:
+                return {_norm(Path(k)) for k in (provider() or set()) if k}
+            except Exception:
+                return set()
+        return set()
+
+    def dsh_workspaces(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        registry = self.dsh_home / "storages" / "workspace.json"
+        registry_loaded = False
+        try:
+            if registry.is_file():
+                raw = json.loads(registry.read_text(encoding="utf-8"))
+                workspaces_map = (raw.get("tables") or {}).get("workspaces")
+                if isinstance(workspaces_map, dict):
+                    registry_loaded = True
+                    order = list((raw.get("global") or {}).get("workspaceIds") or [])
+                    ordered_ids = [wid for wid in order if wid in workspaces_map] + [
+                        wid for wid in workspaces_map if wid not in order
+                    ]
+                    for wid in ordered_ids:
+                        item = workspaces_map.get(wid) or {}
+                        p = item.get("path")
+                        if p:
+                            out.append({"id": wid, "name": item.get("title") or Path(p).name,
+                                        "path": str(Path(p)), "kind": "dsh", "exists": Path(p).exists()})
         except (OSError, ValueError):
             pass
-        docs = home / "Documents" / "deepseek-harness"
-        try:
-            for child in docs.iterdir():
-                if child.is_dir() and not any(_norm(child) == _norm(Path(w["path"])) for w in out):
-                    out.append({"id": "dir:" + child.name, "name": child.name,
-                                "path": str(child), "kind": "dsh", "exists": True})
-        except OSError:
-            pass
+        if not registry_loaded:
+            docs = self.dsh_home.parent / "Documents" / "deepseek-harness"
+            deleted = self._deleted_keys()
+            try:
+                for child in docs.iterdir():
+                    ckey = self._canonical_ws_key(child)
+                    if child.is_dir() and ckey not in deleted and not any(self._canonical_ws_key(w["path"]) == ckey for w in out):
+                        out.append({"id": "dir:" + child.name, "name": child.name,
+                                    "path": str(child), "kind": "dsh", "exists": True})
+            except OSError:
+                pass
         return out
 
     def tether_workspaces(self) -> list[dict[str, Any]]:
         out = []
+        deleted = self._deleted_keys()
         try:
             for child in sorted(self.workspaces_root.iterdir(), key=lambda p: p.name.lower()):
                 if child.is_dir() and not child.name.startswith("."):
+                    if self._canonical_ws_key(child) in deleted:
+                        continue
                     out.append({"id": "tether:" + child.name, "name": child.name,
                                 "path": str(child), "kind": "tether", "exists": True})
         except OSError:
@@ -341,11 +376,12 @@ class Policy:
         seen: set[str] = set()
         result = []
         items = self.dsh_workspaces() + self.tether_workspaces()
-        if not any(_norm(Path(w["path"])) == _norm(self.node_workspace) for w in items):
+        node_key = self._canonical_ws_key(self.node_workspace)
+        if not any(self._canonical_ws_key(w["path"]) == node_key for w in items):
             items.append({"id": "node", "name": "Tether 工作目录", "path": str(self.node_workspace),
                           "kind": "node", "exists": True})
         for w in items:
-            key = _norm(Path(w["path"]))
+            key = self._canonical_ws_key(w["path"])
             if key in seen:
                 continue
             seen.add(key)
@@ -608,13 +644,16 @@ class FsService:
         self.data_dir = data_dir
         self.workspaces_root = workspaces_root
         self.workspaces_root.mkdir(parents=True, exist_ok=True)
+        self.dsh_desktop = DshDesktop(data_dir, dsh_home=dsh_home)
+        self.project_sync = None
         self.policy = Policy(data_dir / "policy.json", device=device,
-                             node_workspace=workspace, workspaces_root=workspaces_root)
+                             node_workspace=workspace, workspaces_root=workspaces_root,
+                             dsh_home=self.dsh_desktop.dsh_home,
+                             deleted_keys_provider=lambda: self.project_sync.deleted_keys() if self.project_sync else set())
         self._hub_file_scope: ContextVar[dict[str, Any] | None] = ContextVar(
             f"hub-file-scope-{device}", default=None)
         self.audit = Audit(data_dir / "audit.jsonl", device=device,
                            context_provider=self._hub_file_scope.get)
-        self.dsh_desktop = DshDesktop(data_dir, dsh_home=dsh_home)
         self.dsh_web = DshWeb(data_dir, workspace=workspace) if DshWeb is not None else None
         self.preview_cache_dir = data_dir / "preview-cache"
         self.preview_cache_dir.mkdir(parents=True, exist_ok=True)
@@ -629,6 +668,8 @@ class FsService:
         self.accounts = AgentAccounts(data_dir)
         self.opencode = OpenCodeWeb(data_dir, workspace)
         self.agents_runtime = AgentsRuntime(data_dir, workspace)
+        from .project_sync import get_coordinator
+        self.project_sync = get_coordinator(self.agents_runtime, fs_service=self)
         self.transfer_jobs = RcloneJobs(data_dir, target_id=device, resolver=self._resolve,
                                         read_guard=self._read_guard, write_guard=self._write_guard)
         self.sftpgo_grants = SftpGoGrants(data_dir, device_id=device, resolve=self._resolve,
@@ -1584,6 +1625,47 @@ class FsService:
             raise FsError(str(exc), "terminal_error") from None
 
     def _op_terminal_start(self, args: dict[str, Any]) -> Any:
+        if "herdr_agent_type" in args or "herdr_codeg" in args:
+            if set(args) - {"herdr_codeg", "herdr_agent_type", "herdr_session_id", "pending_pane_id",
+                           "cwd", "cols", "rows", "herdr_theme"}:
+                # Legacy structured callers included shell/project selectors.
+                if (args.get("shell") == "herdr" and args.get("herdr_project") is True
+                        and set(args) <= {"shell", "herdr_project", "herdr_agent_type", "cwd", "cols", "rows"}):
+                    raise FsError("Update Tether to use CodeG-managed Herdr panes.", "upgrade_required")
+                raise FsError("invalid Herdr agent start request", "bad_args")
+            if args.get("herdr_codeg") != 1:
+                raise FsError("Update Tether to use CodeG-managed Herdr panes.", "upgrade_required")
+            agent_type, project = args.get("herdr_agent_type"), args.get("cwd")
+            parent = args.get("herdr_session_id")
+            pane = args.get("pending_pane_id")
+            if (not isinstance(project, str) or not project
+                    or ("herdr_agent_type" in args and (not isinstance(agent_type, str) or not agent_type))
+                    or (parent is not None and not agent_type)
+                    or (parent is not None and (not isinstance(parent, str) or not parent))
+                    or ("pending_pane_id" in args and (not parent or not isinstance(pane, str) or not pane))):
+                raise FsError("invalid Herdr agent start request", "bad_args")
+            cwd = Path(project)
+            if not cwd.is_absolute() or not cwd.is_dir():
+                raise FsError("Herdr project directory is unavailable", "bad_args")
+            cwd = cwd.resolve()
+            prepare = None
+            if agent_type is not None:
+                runtime = getattr(self, "agents_runtime", None)
+                if runtime is None:
+                    raise FsError("Update the target CodeG runtime to use Herdr.", "upgrade_required")
+                def prepare():
+                    node_env = self._terminal_node_env()
+                    try:
+                        return runtime.prepare_herdr_launch(agent_type, cwd, node_env)
+                    except HerdrAgentCliUnavailable:
+                        records = self._terminal_agent_catalog()
+                        if not records:
+                            raise
+                        return runtime.prepare_herdr_launch(agent_type, cwd, node_env, records)
+            try:
+                return self.terminal.start_herdr(args, cwd, prepare, self.data_dir)
+            except ValueError as exc:
+                raise FsError(str(exc), "terminal_error") from None
         if "runtime_agent_type" in args:
             agent_type = args.get("runtime_agent_type")
             if (not isinstance(agent_type, str) or agent_type not in RUNTIME_AGENT_CLI_ALIASES
@@ -1601,15 +1683,11 @@ class FsService:
                 record = runtime.agent_record(agent_type)
             except ValueError as exc:
                 raise FsError(str(exc), "terminal_error") from None
-            node_env = getattr(self.terminal, "env", os.environ)
-            if not isinstance(node_env, dict):
-                node_env = os.environ
+            node_env = self._terminal_node_env()
             agent_env = runtime_agent_environment(agent_type, record["env"], node_env)
             command = runtime_agent_command_path(agent_type, agent_env or {}, [])
             if not command:
-                catalog = self.agents.catalog() if getattr(self, "agents", None) is not None else {}
-                records = catalog.get("agents") if isinstance(catalog, dict) else None
-                records = records if isinstance(records, list) else []
+                records = self._terminal_agent_catalog()
                 agent_env = runtime_agent_environment(agent_type, record["env"], node_env, records)
                 command = runtime_agent_command_path(agent_type, agent_env or {}, records)
             if agent_env is None or not command:
@@ -1617,35 +1695,6 @@ class FsService:
                               "agent_unavailable")
             args = {**args, "shell": "agent", "command": [command],
                     "_runtime_agent_env": agent_env}
-        if "herdr_agent_type" in args:
-            agent_type = args.get("herdr_agent_type")
-            if (not isinstance(agent_type, str) or herdr_agent_kind(agent_type) is None
-                    or args.get("shell") != "herdr" or args.get("herdr_project") is not True
-                    or any(key in args for key in ("agent", "command", "env", "_herdr_agent_env",
-                                                    "runtime_agent_type", "_runtime_agent_env"))):
-                raise FsError("invalid Herdr agent start request", "bad_args")
-            runtime = getattr(self, "agents_runtime", None)
-            if runtime is None:
-                raise FsError("Agents Runtime is unavailable", "unavailable")
-            try:
-                record = runtime.agent_record(agent_type)
-            except ValueError as exc:
-                raise FsError(str(exc), "terminal_error") from None
-            node_env = getattr(self.terminal, "env", os.environ)
-            if not isinstance(node_env, dict):
-                node_env = os.environ
-            agent_env = herdr_agent_environment(agent_type, record["env"], node_env)
-            if agent_env is None:
-                registry = getattr(self, "agents", None)
-                catalog = registry.catalog() if registry is not None else {}
-                records = catalog.get("agents") if isinstance(catalog, dict) else None
-                agent_env = herdr_agent_environment(
-                    agent_type, record["env"], node_env,
-                    records if isinstance(records, list) else [])
-            if agent_env is None:
-                raise FsError("The selected agent CLI is not installed on this node.",
-                              "agent_unavailable")
-            args = {**args, "_herdr_agent_env": agent_env}
         agent_id = str(args.get("agent") or "").strip()
         if agent_id:
             record = self.agents.get(agent_id)
@@ -1659,6 +1708,15 @@ class FsService:
                 args["env"] = record["env"]
         return self._terminal_dispatch("start", args)
 
+    def _terminal_node_env(self) -> dict[str, str]:
+        env = getattr(self.terminal, "env", None)
+        return env if isinstance(env, dict) else dict(os.environ)
+
+    def _terminal_agent_catalog(self) -> list[dict[str, Any]]:
+        catalog = self.agents.catalog() if getattr(self, "agents", None) is not None else {}
+        records = catalog.get("agents") if isinstance(catalog, dict) else None
+        return records if isinstance(records, list) else []
+
     def _op_terminal_shells(self, args: dict[str, Any]) -> Any:
         return self._terminal_dispatch("shells", args)
 
@@ -1670,6 +1728,11 @@ class FsService:
 
     def _op_terminal_resize(self, args: dict[str, Any]) -> Any:
         return self._terminal_dispatch("resize", args)
+
+    def _op_terminal_theme(self, args: dict[str, Any]) -> Any:
+        if args.keys() - {"herdr_only"} != {"session_id", "herdr_theme"}:
+            raise FsError("invalid Herdr theme request", "bad_args")
+        return self._terminal_dispatch("theme", args)
 
     def _op_terminal_stop(self, args: dict[str, Any]) -> Any:
         return self._terminal_dispatch("stop", args)
@@ -1853,7 +1916,11 @@ class FsService:
 
     def _op_agents_account_switch(self, args: dict[str, Any]) -> Any:
         try:
-            result = self.accounts.switch(str(args.get("id") or ""), str(args.get("profile") or ""))
+            agent_id = str(args.get("id") or "")
+            profile_id = str(args.get("profile") or "")
+            result = self.accounts.switch(agent_id, profile_id)
+            if agent_id == "codex":
+                result["liveAccount"] = self.accounts.read_switched_codex(profile_id)
         except ValueError as exc:
             raise FsError(str(exc), "accounts_error") from None
         self.audit.add(op="agents_account_switch", path=str(self.accounts.root), mode=self.policy.data.get("mode"),
@@ -1876,11 +1943,13 @@ class FsService:
             agent_id = str(args.get("id") or "")
             record = self.agents.get(agent_id) or {}
             result = self.accounts.login_start(agent_id, str(args.get("profile") or ""),
-                                               str(record.get("command") or ""))
+                                               str(record.get("command") or ""), loopback=args.get("mode") == "loopback")
+        except CodexCallbackPortBusy:
+            raise FsError("目标 Codex 回调端口正在使用", "codex_callback_busy") from None
         except ValueError as exc:
             raise FsError(str(exc), "accounts_error") from None
-        except RuntimeError as exc:
-            raise FsError(str(exc), "accounts_login") from None
+        except RuntimeError:
+            raise FsError("目标 Codex 未能发起设备码登录，请检查版本和登录策略", "accounts_login") from None
         self.audit.add(op="agents_account_login_start", path=str(self.accounts.root),
                        mode=self.policy.data.get("mode"), phase="result", result="ok",
                        agent=str(args.get("id") or ""), profile=str(args.get("profile") or ""))
@@ -1891,6 +1960,13 @@ class FsService:
 
     def _op_agents_account_login_cancel(self, args: dict[str, Any]) -> Any:
         return self.accounts.login_cancel(str(args.get("login_id") or ""))
+
+    def _op_agents_account_login_callback(self, args: dict[str, Any]) -> Any:
+        try:
+            return self.accounts.login_callback(str(args.get("login_id") or ""),
+                                                str(args.get("code") or ""), str(args.get("state") or ""))
+        except (ValueError, RuntimeError, OSError, http.client.HTTPException):
+            raise FsError("目标 Codex 未确认浏览器授权", "accounts_login") from None
 
     def _op_agents_account_logout(self, args: dict[str, Any]) -> Any:
         try:
@@ -2785,8 +2861,84 @@ class FsService:
         return {"drives": roots}
 
     def _op_workspaces(self, _args: dict[str, Any]) -> dict[str, Any]:
+        if self.project_sync is not None:
+            try:
+                self.project_sync.sync_if_stale()
+            except Exception:
+                pass
         return {"root": str(self.workspaces_root), "node_workspace": str(self.workspace),
                 "workspaces": self.policy.workspaces()}
+
+    def _op_workspace_sync(self, _args: dict[str, Any]) -> dict[str, Any]:
+        if self.project_sync is not None:
+            self.project_sync.sync_once(force=True)
+        return self._op_workspaces({})
+
+    def _op_workspace_create(self, args: dict[str, Any]) -> dict[str, Any]:
+        raw_path = str(args.get("path") or "").strip()
+        raw_name = str(args.get("name") or args.get("title") or "").strip()
+        if raw_path:
+            target = self._resolve(raw_path)
+            if not target.exists():
+                self._write_guard(target, "mkdir")
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                self._read_guard(target)
+        elif raw_name:
+            if "/" in raw_name or "\\" in raw_name or raw_name in {".", ".."}:
+                raise FsError("invalid workspace name", "bad_args")
+            target = (self.workspaces_root / raw_name).resolve()
+            self._write_guard(target, "mkdir")
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            raise FsError("workspace path or name is required", "bad_args")
+        created = (
+            self.project_sync.create_workspace(str(target), raw_name or target.name)
+            if self.project_sync is not None
+            else {"id": "tether:" + target.name, "name": raw_name or target.name, "path": str(target)}
+        )
+        self.audit.add(op="workspace_create", path=str(target), mode=self.policy.data.get("mode"),
+                       phase="result", result="created")
+        return {"workspace": created, **self._op_workspaces({})}
+
+    def _op_workspace_delete(self, args: dict[str, Any]) -> dict[str, Any]:
+        target = self._resolve(args.get("path"))
+        if _norm(target) == _norm(self.workspace):
+            raise FsError("默认节点工作目录不可移除", "denied")
+        delete_files = args.get("delete_files")
+        if delete_files is True or (self.project_sync is not None and self.project_sync.is_managed_path(str(target))):
+            if target.exists():
+                self._write_guard(target, "delete")
+        wid = str(args.get("workspace_id") or args.get("id") or "")
+        info = (
+            self.project_sync.delete_workspace(
+                str(target),
+                workspace_id=wid,
+                delete_files=bool(delete_files) if isinstance(delete_files, bool) else None,
+            )
+            if self.project_sync is not None
+            else {"deleted": True, "path": str(target)}
+        )
+        self.audit.add(op="workspace_delete", path=str(target), mode=self.policy.data.get("mode"),
+                       phase="result", result="deleted", trash=info.get("trash") or "")
+        return {**info, **self._op_workspaces({})}
+
+    def _op_workspace_rename(self, args: dict[str, Any]) -> dict[str, Any]:
+        target = self._resolve(args.get("path"))
+        new_name = str(args.get("name") or args.get("title") or "").strip()
+        if not new_name:
+            raise FsError("workspace name is required", "bad_args")
+        rename_dir = bool(args.get("rename_dir", True))
+        if rename_dir and self.project_sync is not None and self.project_sync.is_managed_path(str(target)):
+            self._write_guard(target, "rename")
+        updated = (
+            self.project_sync.rename_workspace(str(target), new_name, rename_dir=rename_dir)
+            if self.project_sync is not None
+            else {"name": new_name, "path": str(target)}
+        )
+        self.audit.add(op="workspace_rename", path=str(target), mode=self.policy.data.get("mode"),
+                       phase="result", result="renamed", dest=updated.get("path") or "")
+        return {"workspace": updated, **self._op_workspaces({})}
 
     def _op_policy_get(self, _args: dict[str, Any]) -> dict[str, Any]:
         return self.policy.public()
@@ -2862,12 +3014,119 @@ class FsService:
                        phase="intent", result="started" if result.get("installing") else "skipped")
         return result
 
-    def _op_dsh_account_status(self, _args: dict[str, Any]) -> dict[str, Any]:
-        client = getattr(self, "dsh_rpc", None)
-        account_status = getattr(client, "account_status", None)
-        if not callable(account_status):
-            return {"device_id": self.policy.device, "state": "unknown", "reason": "account_rpc_unavailable"}
-        result = account_status()
+    def _op_dsh_upgrade(self, args: dict[str, Any]) -> dict[str, Any]:
+        from .dsh_rpc import DshRpcError
+
+        action = args.get("action")
+        if action not in ("check", "prepare", "apply"):
+            raise FsError("无效的 DSH 更新操作", "bad_args")
+        surface = getattr(self, "dsh_account_surface", None)
+        if surface is None:
+            raise FsError("目标 Node 缺少 DSH 版本更新接口", "node_update_required")
+        initial = surface.descriptor_info()
+        expected_instance = args.get("instance")
+        if not isinstance(expected_instance, dict) or not all(
+                expected_instance.get(key) and expected_instance[key] == initial.get(key)
+                for key in ("profile", "pid", "port")):
+            raise FsError("目标 DSH 实例已变化，请重新打开工作区", "host_changed")
+        if expected_instance.get("pid_started_at") and initial.get("pid_started_at") != expected_instance["pid_started_at"]:
+            raise FsError("目标 DSH 进程已变化，请重新打开工作区", "host_changed")
+        if initial.get("instance_kind") == "node-bundled-web":
+            if action == "check":
+                return {"update_owner": "node", "current_version": self.dsh_web.status()["version"]}
+            raise FsError("此 DSH Web 随目标 Node 更新", "node_update_required")
+
+        def check_target(*, require_idle: bool, after_restart: bool = False):
+            descriptor = surface.descriptor_info()
+            tags = ("profile", "pid", "port", "pid_started_at")
+            instance = {key: descriptor.get(key) for key in tags}
+            if not after_restart and any(initial.get(key) != instance[key] for key in tags):
+                raise DshError("目标 DSH 实例已变化，请重新打开工作区", "host_changed")
+            if (descriptor.get("instance_kind") != "desktop" or descriptor.get("profile") != "desktop"
+                    or descriptor.get("dsh_home") != str(self.dsh_desktop.dsh_home) or not descriptor.get("pid")):
+                raise DshError("无法确认选中的 Desktop DSH，请先打开目标实例", "dsh_host_unverified")
+            if require_idle or action == "apply":
+                try:
+                    sessions = self.dsh_rpc.list_sessions()
+                    if require_idle and any(item.get("running") is True or item.get("status") == "running"
+                                            for item in sessions):
+                        raise DshError("目标 DSH 有运行中的会话，请等待任务结束再升级", "dsh_busy")
+                    if require_idle and (busy := self.dsh_upgrade_busy()):
+                        raise DshError("目标 DSH 尚未确认空闲，请等待任务结束再升级", "dsh_busy")
+                except (AttributeError, DshRpcError) as exc:
+                    raise DshError("无法核对目标 DSH 的会话能力或空闲状态", "dsh_host_unverified") from exc
+                current = surface.descriptor_info()
+                if any(instance[key] != current.get(key) for key in tags):
+                    raise DshError("目标 DSH 实例已变化，请重新打开工作区", "host_changed")
+            instance["exe"] = self.dsh_desktop.upgrade_executable(instance["pid"])
+            return instance
+
+        return self.dsh_desktop.upgrade(action, str(args.get("candidate_version") or ""), check_target)
+
+    def _dsh_account_call(self, args: dict[str, Any], action: str) -> dict[str, Any]:
+        from .dsh_rpc import DshRpcClient, DshRpcError
+
+        surface = getattr(self, "dsh_account_surface", None)
+        if surface is None:
+            raise FsError("目标节点缺少 DSH 账号接口，请更新目标 Node", "account_rpc_unavailable")
+
+        tags = ("profile", "pid", "port", "pid_started_at")
+        def identity():
+            descriptor = surface.descriptor_info()
+            return {key: descriptor[key] for key in tags if key in descriptor}
+        before = identity()
+        expected = args.get("instance")
+        if not isinstance(expected, dict) or not all(expected.get(key) for key in ("profile", "pid", "port")):
+            raise FsError("请先打开目标 DSH 工作区以确认实例", "host_unverified")
+        if any(before.get(key) != expected[key] for key in tags if key in expected):
+            raise FsError("目标 DSH 实例已变化，请重新打开工作区", "host_changed")
+        auth_url, instance_token = surface.account_binding()
+        if not before or not auth_url:
+            raise FsError("目标 DSH Host 未响应，请先启动目标工作区", "host_unreachable")
+        if action != "get" and not instance_token:
+            raise FsError("目标 DSH 缺少实例绑定，请更新目标工作区插件", "account_login_unavailable")
+        client = DshRpcClient(surface_url=lambda: auth_url, timeout=27 if action == "callback" else 6)
+        try:
+            origin, auth = client.surface()
+            cookie = client._authorized_cookie(origin, auth)
+            payload = ({key: args.get(key) for key in ("request_id", "callback_origin", "code", "state")}
+                       if action != "get" else {})
+            if action != "get":
+                payload["instance_token"] = instance_token
+            body = json.dumps({"type": "client-request", "rpcId": str(uuid.uuid4()),
+                               "method": action, "payload": payload}).encode("utf-8")
+            status, _, response = client._http_transport(
+                "POST", f"{origin}/tether-dsh-account-status/{action}",
+                {"Content-Type": "application/json", "Accept": "application/json", "Cookie": cookie}, body)
+            if status != 200:
+                raise DshRpcError("target Host rejected the account request",
+                                  "account_rpc_unavailable" if status == 404 else "account_host_rejected")
+            result = client._value(response)
+        except DshRpcError as exc:
+            if action == "get" and exc.code == "account_rpc_unavailable":
+                result = {"state": "unknown", "reason": exc.code}
+            else:
+                raise FsError("目标 DSH 未完成官方账号操作", exc.code) from None
+        if identity() != before or surface.account_binding() != (auth_url, instance_token):
+            raise FsError("目标 DSH 实例已变化，请重新打开工作区", "host_changed")
+        if not isinstance(result, dict):
+            raise FsError("目标 DSH 账号接口响应无效", "account_rpc_unavailable")
+        if action == "get" and result.get("state") == "logged_in" and result.get("reason") == "credential-stored" \
+                and result.get("attempt_phase") != "succeeded":
+            result = {**result, "state": "unknown", "reason": "credential_unverified"}
+        return {**result, "instance": before, "device_id": self.policy.device}
+
+    def _op_dsh_account_login(self, args: dict[str, Any]) -> dict[str, Any]:
+        action = args.get("action")
+        if action not in ("start", "challenge", "cancel", "callback"):
+            raise FsError("无效的 DSH 登录操作", "bad_args")
+        return self._dsh_account_call(args, action)
+
+    def _op_dsh_account_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            result = self._dsh_account_call(args, "get")
+        except FsError as exc:
+            result = {"device_id": self.policy.device, "state": "unknown", "reason": exc.code}
         self.audit.add(op="dsh_account_status", path=str(result.get("reason") or "checked"),
                        mode=self.policy.data.get("mode"), phase="result",
                        result=str(result.get("state") or "unknown"))

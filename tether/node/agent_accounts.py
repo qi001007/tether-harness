@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import http.client
 import json
 import os
 import re
 import shutil
+import socket
+import stat
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import codex_accounts
 
@@ -62,10 +68,33 @@ def _secure_file(path: Path) -> None:
         pass
 
 
+def _discard_login_home(home: Path) -> None:
+    def remove_readonly(operation, name, _error):
+        try:
+            os.chmod(name, stat.S_IREAD | stat.S_IWRITE)
+            operation(name)
+        except OSError:
+            pass
+
+    # Codex's Git cache can contain read-only files on Windows.
+    for delay in (0, 0.2, 0.5, 1):
+        if delay:
+            time.sleep(delay)
+        if home.exists():
+            shutil.rmtree(home, onerror=remove_readonly)
+        if not home.exists():
+            return
+
+
+class CodexCallbackPortBusy(RuntimeError):
+    pass
+
+
 class AgentAccounts:
     def __init__(self, data_dir: Path, home: Path | None = None) -> None:
         self.root = Path(data_dir) / "agent-accounts"
         self.home = Path(home or Path.home())
+        self.codex_home = Path(os.environ.get("CODEX_HOME") or self.home / ".codex") if home is None else self.home / ".codex"
         self.lock = threading.Lock()
         self.logins: dict[str, dict[str, Any]] = {}
         self.usages: dict[str, dict[str, Any]] = {}
@@ -114,7 +143,9 @@ class AgentAccounts:
 
     def _fingerprint(self, agent: str) -> dict[str, str]:
         result = {}
-        for rel, path in self._present(agent):
+        present = self._present(agent) if agent != "codex" else [
+            (f".codex/{name}", self.codex_home / name) for name in ("auth.json", "config.toml")]
+        for rel, path in present:
             try:
                 result[rel] = _sha(path)
             except OSError:
@@ -149,7 +180,7 @@ class AgentAccounts:
         return entries
 
     def _copy_codex_live_to(self, target: Path) -> list[dict[str, Any]]:
-        source = self.home / ".codex"
+        source = self.codex_home
         _secure_dir(target)
         entries = []
         for name, rel in (("auth.json", ".codex/auth.json"), ("config.toml", ".codex/config.toml")):
@@ -165,7 +196,7 @@ class AgentAccounts:
         return entries
 
     def _copy_codex_profile_to_live(self, home: Path) -> None:
-        target = self.home / ".codex"
+        target = self.codex_home
         _secure_dir(target)
         for name in ("auth.json", "config.toml"):
             src = home / name
@@ -176,9 +207,9 @@ class AgentAccounts:
     def _import_live_codex(self, data: dict[str, Any]) -> None:
         if data["profiles"]:
             return
-        if not (self.home / ".codex" / "auth.json").is_file():
+        if not (self.codex_home / "auth.json").is_file():
             return
-        info = codex_accounts.identity(self.home / ".codex")
+        info = codex_accounts.identity(self.codex_home)
         label = info.get("email") or "默认账号"
         profile_id, home = self._make_profile("codex", label)
         entries = self._copy_codex_live_to(home)
@@ -266,7 +297,7 @@ class AgentAccounts:
             self._import_live_generic(agent, data)
             data = self._load(agent)
         live_fp = self._fingerprint(agent)
-        live_info = codex_accounts.identity(self.home / ".codex") if agent == "codex" else {}
+        live_info = codex_accounts.identity(self.codex_home) if agent == "codex" else {}
         items = [item for item in data["profiles"] if isinstance(item, dict)]
         probes: dict[int, dict[str, Any]] = {}
         if agent == "codex":
@@ -321,7 +352,7 @@ class AgentAccounts:
         label = str(name or "").strip()[:60]
         if not label:
             if agent == "codex":
-                label = str(codex_accounts.identity(self.home / ".codex").get("email") or "")
+                label = str(codex_accounts.identity(self.codex_home).get("email") or "")
                 if not label:
                     raise ValueError("account name is required")
             else:
@@ -333,7 +364,7 @@ class AgentAccounts:
             data = self._load(agent)
             data["profiles"] = [item for item in data["profiles"] if isinstance(item, dict)]
             if agent == "codex":
-                info = codex_accounts.identity(self.home / ".codex")
+                info = codex_accounts.identity(self.codex_home)
                 duplicate = any(info.get("account_id") and item.get("email") == info.get("email")
                                 for item in data["profiles"])
                 if not duplicate:
@@ -398,6 +429,31 @@ class AgentAccounts:
             self._save(agent, data)
         return self.list(agent)
 
+    def read_switched_codex(self, profile_id: str) -> dict[str, Any]:
+        with self.lock:
+            expected = codex_accounts.identity(self._profile_home(self.root, "codex", profile_id))
+            server = None
+            account = None
+            routing = None
+            try:
+                server = codex_accounts.CodexAppServer(self.codex_home)
+                server.initialize()
+                read = server.account_read()
+                account = read.get("account")
+                routing = read.get("workspaceRouting")
+            except Exception:
+                pass
+            finally:
+                if server is not None:
+                    server.close()
+            email = account.get("email") if isinstance(account, dict) and account.get("type") == "chatgpt" else ""
+            native_id = routing.get("chatgptAccountId") if isinstance(routing, dict) else None
+            expected_id = expected.get("account_id")
+            verified = bool(email and expected.get("email") == email
+                            and (not native_id or not expected_id or native_id == expected_id))
+            return {"state": "verified" if verified else "unknown", "profileId": profile_id,
+                    **({"email": email} if verified else {})}
+
     def delete(self, agent: str, profile_id: str) -> dict[str, Any]:
         if agent not in GROUPS:
             raise ValueError("this agent has no account files")
@@ -413,7 +469,7 @@ class AgentAccounts:
             shutil.rmtree(self.root / agent / profile_id, ignore_errors=True)
         return self.list(agent)
 
-    def login_start(self, agent: str, profile_id: str = "", executable: str = "") -> dict[str, Any]:
+    def login_start(self, agent: str, profile_id: str = "", executable: str = "", *, loopback: bool = False) -> dict[str, Any]:
         if agent != "codex":
             command = self.login_command(agent)
             if command and executable:
@@ -434,44 +490,85 @@ class AgentAccounts:
             if target is None and profile_id:
                 raise ValueError("account profile not found")
             if target is None:
-                profile_id, home = self._make_profile("codex", "新账号")
-                config = self.home / ".codex" / "config.toml"
-                if config.is_file():
-                    shutil.copy2(config, home / "config.toml")
-                    _secure_file(home / "config.toml")
-            else:
-                home = self._profile_home(self.root, agent, profile_id)
-        server = codex_accounts.CodexAppServer(home)
+                profile_id, _ = self._make_profile("codex", "新账号")
+            profile_home = self._profile_home(self.root, agent, profile_id)
+            config = profile_home / "config.toml" if target else self.codex_home / "config.toml"
+        _secure_dir(self.root / "codex")
+        home = Path(tempfile.mkdtemp(prefix=".login-", dir=self.root / "codex"))
+        server = None
         try:
+            _secure_dir(home)
+            if config.is_file():
+                shutil.copy2(config, home / "config.toml")
+                _secure_file(home / "config.toml")
+            server = codex_accounts.CodexAppServer(home, file_credentials=True)
             server.initialize()
-            result = server.login_start()
+            if loopback:
+                # Leave an existing native sign-in on the target's fixed port alone.
+                with socket.socket() as check:
+                    if check.connect_ex(("127.0.0.1", 1455)) == 0:
+                        raise CodexCallbackPortBusy("Codex callback port is busy")
+            result = server.login_start(loopback=loopback)
+            login_id = str(result.get("loginId") or "")
+            if not login_id:
+                raise RuntimeError("Codex did not return a login id")
+            state = ""
+            if loopback:
+                authorization = urlsplit(str(result.get("authUrl") or ""))
+                query = parse_qs(authorization.query)
+                state = (query.get("state") or [""])[0]
+                if (not server.owns_callback_listener() or authorization.scheme != "https" or authorization.netloc != "auth.openai.com"
+                        or authorization.path != "/oauth/authorize" or authorization.fragment or not state
+                        or query.get("redirect_uri") not in (["http://127.0.0.1:1455/auth/callback"],
+                                                              ["http://localhost:1455/auth/callback"])):
+                    raise RuntimeError("Codex did not bind the expected loopback callback")
         except Exception:
-            server.close()
+            if server is not None:
+                server.close()
+            _discard_login_home(home)
             raise
-        login_id = str(result.get("loginId") or "")
-        if not login_id:
-            server.close()
-            raise RuntimeError("Codex did not return a login id")
         session = {
-            "loginId": login_id, "status": "pending", "url": result.get("verificationUrl") or "",
-            "code": result.get("userCode") or "", "profileId": profile_id,
-            "created": time.time(), "server": server,
+            "loginId": login_id, "status": "pending", "profileId": profile_id,
+            "server": server, "callback_state": state, "staging_home": home,
         }
-        self.logins[login_id] = session
+        with self.lock:
+            self.logins[login_id] = session
         threading.Thread(target=self._wait_login, args=(login_id, profile_id, home, server), daemon=True).start()
-        return {"mode": "device", **{key: session[key] for key in ("loginId", "status", "url", "code", "profileId")}}
+        return {"mode": "loopback" if loopback else "device", "loginId": login_id, "status": "pending",
+                "profileId": profile_id, "url": result.get("authUrl" if loopback else "verificationUrl") or "",
+                "code": result.get("userCode") or ""}
+
+    def login_callback(self, login_id: str, code: str, state: str) -> dict[str, Any]:
+        if not code or len(code) > 2048 or not state or len(state) > 512:
+            raise ValueError("invalid Codex callback")
+        with self.lock:
+            session = self.logins.get(login_id)
+            expected = session.get("callback_state") if session and session["status"] == "pending" else ""
+            if not expected or not hmac.compare_digest(state.encode(), expected.encode()):
+                raise ValueError("invalid Codex callback")
+            if not session["server"].owns_callback_listener():
+                raise ValueError("the target Codex no longer owns its callback listener")
+            session["callback_state"] = ""
+        relay = http.client.HTTPConnection("127.0.0.1", 1455, timeout=20)
+        try:
+            relay.request("GET", "/auth/callback?" + urlencode({"code": code, "state": state}))
+            response = relay.getresponse()
+            if response.status not in (200, 302, 303):
+                raise RuntimeError("Codex rejected the callback")
+        finally:
+            relay.close()
+        return self.login_status(login_id)
 
     def _wait_login(self, login_id: str, profile_id: str, home: Path, server: codex_accounts.CodexAppServer) -> None:
         session = self.logins.get(login_id)
         try:
             event = server.wait_notification("account/login/completed", 300)
-            if not event or not event.get("success"):
-                if session is not None:
-                    session["status"] = "error"
-                    session["error"] = str((event or {}).get("error") or "登录未完成")
-                return
+            if not event or event.get("loginId") != login_id or not event.get("success"):
+                raise RuntimeError("Codex login did not complete")
             read = server.account_read()
-            account = read.get("account") if isinstance(read.get("account"), dict) else {}
+            account = read.get("account")
+            if not isinstance(account, dict) or account.get("type") != "chatgpt":
+                raise RuntimeError("Codex did not confirm the new account")
             usage = {}
             try:
                 usage = codex_accounts.normalize_usage(server.rate_limits())
@@ -481,10 +578,19 @@ class AgentAccounts:
             email = str(account.get("email") or info.get("email") or "")
             plan = str(account.get("planType") or info.get("plan") or "")
             entries = self._entries_codex(home)
+            if not any(item["rel"] == ".codex/auth.json" for item in entries):
+                raise RuntimeError("Codex did not save native credentials")
             with self.lock:
+                if session is None or session["status"] != "pending":
+                    return
                 data = self._load("codex")
                 item = next((entry for entry in data["profiles"]
                              if isinstance(entry, dict) and entry.get("id") == profile_id), None)
+                profile_home = self._profile_home(self.root, "codex", profile_id)
+                _secure_dir(profile_home)
+                for entry in entries:
+                    name = Path(entry["rel"]).name
+                    os.replace(home / name, profile_home / name)
                 if item is None:
                     data["profiles"].append({
                         "id": profile_id, "name": email or "新账号", "email": email, "plan": plan,
@@ -493,41 +599,57 @@ class AgentAccounts:
                 else:
                     item.update({"name": email or item.get("name") or "新账号", "email": email,
                                  "plan": plan, "updated": time.time(), "files": entries, "usage": usage})
-                data["active"] = profile_id
                 self._save("codex", data)
-            if session is not None:
-                session["status"] = "success"
-                session["email"] = email
-                session["plan"] = plan
-        except Exception as exc:
-            if session is not None:
-                session["status"] = "error"
-                session["error"] = str(exc)[:200]
+                session.update(status="success", email=email, plan=plan)
+        except Exception:
+            with self.lock:
+                if session is not None and session["status"] == "pending":
+                    session.update(status="error", error="Codex 未确认登录完成")
         finally:
             server.close()
+            _discard_login_home(home)
+            with self.lock:
+                if session is not None:
+                    for field in ("server", "callback_state", "staging_home"):
+                        session.pop(field, None)
+            # Allow the last status poll to collect a terminal result.
+            def forget():
+                with self.lock:
+                    if self.logins.get(login_id) is session:
+                        self.logins.pop(login_id, None)
+
+            expiry = threading.Timer(60, forget)
+            expiry.daemon = True
+            expiry.start()
 
     def login_status(self, login_id: str) -> dict[str, Any]:
         session = self.logins.get(str(login_id or ""))
         if not session:
             return {"status": "unknown"}
-        return {key: session[key] for key in ("loginId", "status", "url", "code", "profileId", "email", "plan", "error")
+        return {key: session[key] for key in ("loginId", "status", "profileId", "email", "plan", "error")
                 if key in session}
 
     def login_cancel(self, login_id: str) -> dict[str, Any]:
         session = self.logins.get(str(login_id or ""))
-        if not session:
-            return {"status": "unknown"}
-        server = session.get("server")
-        if isinstance(server, codex_accounts.CodexAppServer):
-            server.login_cancel(str(session.get("loginId") or ""))
-            server.close()
-        session["status"] = "cancelled"
+        with self.lock:
+            if not session or session["status"] != "pending":
+                return self.login_status(login_id)
+            session["status"] = "cancelled"
+            server = session["server"]
+        server.login_cancel(login_id)
+        server.close()
+        home = session.get("staging_home")
+        if home is not None:
+            try:
+                (home / "auth.json").unlink(missing_ok=True)
+            except OSError:
+                pass
         return self.login_status(login_id)
 
     def logout(self, agent: str) -> dict[str, Any]:
         if agent != "codex":
             raise ValueError("native logout is only available for Codex")
-        server = codex_accounts.CodexAppServer(self.home / ".codex")
+        server = codex_accounts.CodexAppServer(self.codex_home)
         try:
             server.initialize()
             server.logout()
@@ -542,7 +664,7 @@ class AgentAccounts:
     def probe(self, agent: str, profile_id: str = "") -> dict[str, Any]:
         if agent != "codex":
             return {"loggedIn": bool(self._fingerprint(agent))}
-        home = self._profile_home(self.root, agent, profile_id) if profile_id else self.home / ".codex"
+        home = self._profile_home(self.root, agent, profile_id) if profile_id else self.codex_home
         result = codex_accounts.probe(home)
         if profile_id:
             with self.lock:

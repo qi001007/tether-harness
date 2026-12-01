@@ -9,15 +9,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: APP/Node version, for example 0.5.15
+        description: APP, Node and plugin version
         required: true
         type: string
       channel:
         description: preview or stable
         required: true
-        default: preview
+        default: stable
         type: choice
-        options: [preview, stable]
+        options: [stable, preview]
       sign:
         description: Sign installers with the platform certificates (requires secrets)
         required: true
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.11'
-      - name: Check version.json, pyproject.toml, package.json and package-lock.json
+      - name: Check APP, Node and plugin version alignment
         run: python scripts/release_pipeline.py status --expect "$VERSION"
       - name: Check the tag shape
         shell: bash
@@ -363,7 +363,7 @@ jobs:
               return value.hexdigest()
 
           status = 'unsigned'
-          detail = 'SIGN=0: unsigned preview artifacts.'
+          detail = 'SIGN=0: unsigned installer artifacts.'
           if platform == 'linux':
               detail = 'Linux artifacts are unsigned; Linux has no Authenticode or notarization path.'
           elif sign and platform == 'windows':
@@ -452,7 +452,7 @@ jobs:
         with:
           name: tether-pinned-codeg-web
           path: .release-codeg-web
-      - name: Build component ZIPs with the signed frozen plugin and sign the combined manifest
+      - name: Build APP, Node and plugin ZIPs and sign the combined manifest
         env:
           TETHER_RELEASE_PRIVATE_KEY: ${{ secrets.TETHER_RELEASE_PRIVATE_KEY }}
           TETHER_REQUIRE_SIGNED_RELEASE: '1'
@@ -460,20 +460,16 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install 'PyYAML==6.0.2'
-          plugin="$(python -c "import json; print(json.load(open('version.json'))['components']['plugin'])")"
-          plugin_base="https://github.com/qi001007/tether-harness/releases/download/v$plugin"
-          frozen="$RUNNER_TEMP/frozen"
-          mkdir -p "$frozen" release-assets
-          for file in tether-update.json "tether-plugin-$plugin.zip"; do
-            curl --fail --location --retry 3 "$plugin_base/$file" -o "$frozen/$file"
-          done
+          mkdir -p release-assets
           python scripts/hydrate_herdr_runtime.py
           x64_deb="$(find .release-inputs -type f -name "Tether-node-runtime-$VERSION-linux-x64.deb" -print -quit)"
           python scripts/build_release.py --channel "$CHANNEL" --release-tag "$TAG" \
             --node-deb "$x64_deb" --codeg-web .release-codeg-web \
-            --frozen-plugin-manifest "$frozen/tether-update.json" --frozen-plugin-archive "$frozen/tether-plugin-$plugin.zip" \
             --output-dir "$RUNNER_TEMP/component-zips"
-          mv "$RUNNER_TEMP/component-zips"/{*.zip,*.sh,tether-update.json} release-assets/
+          for component in app node plugin; do
+            mv "$RUNNER_TEMP/component-zips/tether-$component-$VERSION.zip" release-assets/
+          done
+          mv "$RUNNER_TEMP/component-zips"/{*.sh,tether-update.json} release-assets/
           python scripts/assemble_release_manifest.py matrix --inputs .release-inputs --dist release-assets \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" --version "$VERSION" --channel "$CHANNEL"
       - name: Upload the draft release (never publishes)

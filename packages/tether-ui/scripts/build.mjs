@@ -19,7 +19,21 @@ const cytoscapeBundle = await build({
   write: false,
   logLevel: 'silent'
 })
-const sharedPath = path.join(root, 'packages/tether-ui/src/app.js')
+const fileTabMotionBundle = await build({
+  absWorkingDir: uiRoot,
+  stdin: {
+    contents: "export { Reorder, useReducedMotion } from 'motion/react'",
+    resolveDir: uiRoot
+  },
+  bundle: true,
+  format: 'cjs',
+  target: ['chrome120'],
+  define: { 'process.env.NODE_ENV': '"production"' },
+  // The DSH loader provides React, React DOM and React's JSX runtime.
+  external: ['react', 'react-dom'],
+  minify: true,
+  write: false
+})
 const pluginPath = path.join(root, 'packages/dsh-plugin-tether-client/lib/client.js')
 const pluginVersion = JSON.parse(fs.readFileSync(path.join(root, 'packages/dsh-plugin-tether-client/package.json'), 'utf8')).version
 // 与 tether/node/native_surface.py 在途注入共用同一段源码，保证两条投递路径行为一致。
@@ -39,7 +53,11 @@ const spreadsheetEditor = strip('spreadsheet-editor.js')
 const connectionPanel = strip('connection-panel.js')
 const settingsPanel = strip('settings-panel.js')
 const teamManagement = strip('team-management.js')
+const tabMotion = strip('../../../third_party/codeg/src/lib/tether-tab-motion.mjs')
+const menuSurface = strip('../../../third_party/codeg/src/lib/tether-menu-surface.mjs')
 const designTokens = strip('design-tokens.js')
+const uiOverlays = strip('ui-overlays.js')
+const clientNotices = strip('client-notices.js')
 const tetherGlyph = strip('tether-glyph.js')
 const imageViewer = strip('image-viewer.js')
 const tetherFolderPickDialog = strip('tether-folder-pick-dialog.js')
@@ -62,14 +80,29 @@ const plugin = `window.__ModuleLoader__.load({
   id: 'tether-dsh-client',
   factory: (require) => {
     const React = require('react')
+    const FileTabMotion = (() => {
+      const module = { exports: {} }
+;${fileTabMotionBundle.outputFiles[0].text}
+      return module.exports
+    })()
     const Native = require('tether-dsh-native-ui')
+    // Portal target for overlays; the source import is stripped by the concat build.
+    let __tetherReactDOM = null
+    try { __tetherReactDOM = require('react-dom') } catch (_) { /* portal falls back to inline render */ }
+    if (__tetherReactDOM && typeof __tetherReactDOM.createPortal === 'function') {
+      globalThis.__tetherCreatePortal = __tetherReactDOM.createPortal
+    }
 ;${cytoscapeBundle.outputFiles[0].text}
     const cytoscape = window.__tetherCytoscape
 ${monacoRuntime}
     const EditorRuntime = TetherMonacoRuntime
     const PANEL_ID = 'tether'
     const PLUGIN_VERSION = ${JSON.stringify(pluginVersion)}
+${tabMotion}
+${menuSurface}
 ${designTokens}
+${uiOverlays}
+${clientNotices}
 ${tetherGlyph}
 ${imageViewer}
 ${uiControls}

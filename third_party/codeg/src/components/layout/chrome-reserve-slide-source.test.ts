@@ -18,26 +18,17 @@ const RESERVE_SELECTOR =
   '.panel-slide-animating[data-panel-group-direction="horizontal"] .chrome-reserve'
 
 describe("corner reserve slide", () => {
-  // Three copies of one timing: the JS hold on the class, the panels' own
-  // transition, and the reserves'. Tabs only change width monotonically while
-  // the reserve and its column move on the same curve.
-  it("slides the reserves on the side panels' own duration and easing", () => {
-    const panelRule = flatCss.match(
-      /\.panel-slide-animating > \[data-panel\] \{ transition: flex-grow (\d+)ms ([\w-]+), flex-basis (\d+)ms ([\w-]+); \}/
+  it("uses the shared fast timing for the panels and reserves", () => {
+    const timing = "var(--tether-motion-fast) var(--tether-ease)"
+    expect(flatCss).toContain(`transition: flex-grow ${timing}, flex-basis ${timing}`)
+    expect(flatCss).toContain(`${RESERVE_SELECTOR} { transition: width ${timing}; }`)
+    expect(layout).toContain('getPropertyValue("--tether-motion-fast")')
+  })
+
+  it("cuts layout interpolation as soon as a splitter is grabbed", () => {
+    expect(flatCss).toContain(
+      '.panel-slide-animating:has([data-resize-handle-state="drag"]) > [data-panel]'
     )
-    const reserveRule = flatCss.match(
-      /\.panel-slide-animating\[data-panel-group-direction="horizontal"\] \.chrome-reserve \{ transition: width (\d+)ms ([\w-]+); \}/
-    )
-    const panelSlideMs = layout.match(/const PANEL_SLIDE_MS = (\d+)/)
-    expect(panelRule).not.toBeNull()
-    expect(reserveRule).not.toBeNull()
-    expect(panelSlideMs).not.toBeNull()
-    const [, growMs, growEase, basisMs, basisEase] = panelRule!
-    expect(growMs).toBe(basisMs)
-    expect(growEase).toBe(basisEase)
-    expect(reserveRule![1]).toBe(basisMs)
-    expect(reserveRule![2]).toBe(basisEase)
-    expect(panelSlideMs![1]).toBe(basisMs)
   })
 
   // The nested vertical (terminal) group carries the same class while the

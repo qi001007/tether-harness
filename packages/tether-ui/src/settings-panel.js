@@ -3,10 +3,17 @@ import { createUiControls } from './ui-controls.js'
 
 const CROP_VIEW = 240
 const AVATAR_OUTPUT = 256
+// Herdr 0.9.5's runtime diagnostics list the presets and their light variants.
+const HERDR_THEMES = [
+  'catppuccin', 'catppuccin-latte', 'terminal', 'tokyo-night', 'tokyo-night-day',
+  'dracula', 'nord', 'gruvbox', 'gruvbox-light', 'one-dark', 'one-light',
+  'solarized', 'solarized-light', 'kanagawa', 'kanagawa-lotus', 'rose-pine',
+  'rose-pine-dawn', 'vesper'
+]
 
 export function createSettingsPanel(React) {
   const h = React.createElement
-  const { FloatingWindow } = createFloatingWindow(React)
+  const { FloatingWindow, MotionDialog } = createFloatingWindow(React)
   const { StyledSelect, SegmentedControl, updateSlidingHighlight } = createUiControls(React)
   const ink = 'var(--dsw-alias-label-primary, #101828)'
   const sub = 'var(--dsw-alias-label-secondary, #475467)'
@@ -17,9 +24,9 @@ export function createSettingsPanel(React) {
   const blue = 'var(--dsw-alias-state-business-primary, #1570ef)'
   const danger = 'var(--dsw-alias-state-error-primary, #b42318)'
   const success = 'var(--dsw-alias-state-success-primary, #15803d)'
-  const field = { width: '100%', height: 32, boxSizing: 'border-box', border: '1px solid ' + line, borderRadius: 7, padding: '0 9px', background: bg, color: ink, fontSize: 12.5, font: 'inherit', outline: 'none' }
-  const primary = { height: 30, padding: '0 12px', border: 0, borderRadius: 7, color: 'var(--dsw-alias-label-primary-inverted, #ffffff)', background: 'var(--dsw-alias-button-primary-fill, #101828)', cursor: 'pointer', fontSize: 12, font: 'inherit' }
-  const secondary = { height: 30, padding: '0 12px', border: '1px solid ' + line, borderRadius: 7, color: sub, background: 'transparent', cursor: 'pointer', fontSize: 12, font: 'inherit' }
+  const field = { width: '100%', height: 32, boxSizing: 'border-box', border: '1px solid ' + line, borderRadius: 6, padding: '0 9px', background: bg, color: ink, fontSize: 12.5, font: 'inherit', outline: 'none' }
+  const primary = { height: 30, padding: '0 12px', border: 0, borderRadius: 6, color: 'var(--dsw-alias-label-primary-inverted, #ffffff)', background: 'var(--dsw-alias-button-primary-fill, #101828)', cursor: 'pointer', fontSize: 12, font: 'inherit' }
+  const secondary = { height: 30, padding: '0 12px', border: '1px solid ' + line, borderRadius: 6, color: sub, background: 'transparent', cursor: 'pointer', fontSize: 12, font: 'inherit' }
   const timeText = (value) => {
     if (!value) return '—'
     try { const date = new Date(value); return [date.getHours(), date.getMinutes(), date.getSeconds()].map((part) => String(part).padStart(2, '0')).join(':') } catch (_) { return '—' }
@@ -45,15 +52,13 @@ export function createSettingsPanel(React) {
   }))
 
   function SettingsPanel({ open, onClose, Glyph, accountEmail = '', accountRole = '', accountName = '',
-    accountAvatar = '', accountStats = null, onAvatarChange, onAccountNameChange, initialSection = 'general',
+    accountAvatar = '', accountStats = null, onAvatarChange, onAccountNameChange, section = 'general', onSectionChange,
     server = '', adminPortalUrl = '', onOpenAdminConsole, connection = {}, device = {}, versions = {}, update = null, dsh = null, dshBusy = '',
     onDshStart, onDshInstall, extraSections = [],
-    onRefreshConnection, onConfigureConnection, onOpenNetworkLinks, onOpenRelay,
+    onRefreshConnection, onConfigureConnection, onOpenNetworkLinks, onOpenRelay, onOpenDelegationSettings, onOpenEditorSettings,
     onRestartNode, onLogout, onPasswordChanged, passwordChangeAvailable = true,
-    accountSignedIn = true, uninstallAvailable = false, onOpenInstalledApps, onOpenPermissions,
-    renderDevicePermissions = null, standalone = false, windowControls = null, windowMaximized = false }) {
-    const normalizeSection = (id) => (id === 'teams' ? 'permissions' : (id || 'general'))
-    const [section, setSection] = React.useState(() => normalizeSection(initialSection))
+    accountSignedIn = true, uninstallAvailable = false, onOpenInstalledApps, permissionsDevicePicker,
+    renderDevicePermissions = null, standalone = false, closeRequested = false, windowControls = null, windowMaximized = false }) {
     const [currentPassword, setCurrentPassword] = React.useState('')
     const [newPassword, setNewPassword] = React.useState('')
     const [confirmPassword, setConfirmPassword] = React.useState('')
@@ -84,11 +89,24 @@ export function createSettingsPanel(React) {
     const [themeMode, setThemeMode] = React.useState(() => {
       try { return localStorage.getItem('tether.theme') || 'system' } catch (_) { return 'system' }
     })
+    React.useEffect(() => {
+      const onStoredTheme = (event) => {
+        if (event.key === 'tether.theme' || event.key === null) setThemeMode(event.newValue || 'system')
+      }
+      window.addEventListener('storage', onStoredTheme)
+      return () => window.removeEventListener('storage', onStoredTheme)
+    }, [])
     const [localePref, setLocalePref] = React.useState(() => {
       try { return localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) { return 'zh_cn' }
     })
     const [accentPref, setAccentPref] = React.useState(() => {
       try { return localStorage.getItem('tether.accent') || 'neutral' } catch (_) { return 'neutral' }
+    })
+    const [herdrTheme, setHerdrTheme] = React.useState(() => {
+      try {
+        const value = localStorage.getItem('tether.herdrTheme')
+        return HERDR_THEMES.includes(value) ? value : 'catppuccin'
+      } catch (_) { return 'catppuccin' }
     })
     const [zoomPref, setZoomPref] = React.useState(() => {
       try { const v = Number(localStorage.getItem('tether.zoom')); return Number.isFinite(v) && v >= 80 ? v : 100 } catch (_) { return 100 }
@@ -98,9 +116,6 @@ export function createSettingsPanel(React) {
     })
     const [chatWidthPref, setChatWidthPref] = React.useState(() => {
       try { const v = Number(localStorage.getItem('tether.chatWidth')); return Number.isFinite(v) && v >= 480 ? v : 768 } catch (_) { return 768 }
-    })
-    const [densityPref, setDensityPref] = React.useState(() => {
-      try { return localStorage.getItem('tether.density') || 'comfortable' } catch (_) { return 'comfortable' }
     })
     const [fontScalePref, setFontScalePref] = React.useState(() => {
       try { const v = Number(localStorage.getItem('tether.fontScale')); return Number.isFinite(v) && v >= 80 ? v : 100 } catch (_) { return 100 }
@@ -122,21 +137,6 @@ export function createSettingsPanel(React) {
     })
     const [colorizeCommandOutput, setColorizeCommandOutput] = React.useState(() => {
       try { return localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) { return true }
-    })
-    const [autoCheckUpdates, setAutoCheckUpdates] = React.useState(() => {
-      try { return localStorage.getItem('tether.autoCheckUpdates') !== '0' } catch (_) { return true }
-    })
-    const [showReasoning, setShowReasoning] = React.useState(() => {
-      try { return localStorage.getItem('tether.showReasoning') !== '0' } catch (_) { return true }
-    })
-    const [delegationEnabled, setDelegationEnabled] = React.useState(() => {
-      try { return localStorage.getItem('tether.delegationEnabled') !== '0' } catch (_) { return true }
-    })
-    const [delegationDepthLimit, setDelegationDepthLimit] = React.useState(() => {
-      try { const v = Number(localStorage.getItem('tether.delegationDepthLimit')); return Number.isFinite(v) && v >= 1 ? v : 3 } catch (_) { return 3 }
-    })
-    const [delegationCacheMb, setDelegationCacheMb] = React.useState(() => {
-      try { const v = Number(localStorage.getItem('tether.delegationCacheMb')); return Number.isFinite(v) && v >= 16 ? v : 128 } catch (_) { return 128 }
     })
     const [adminOpening, setAdminOpening] = React.useState(false)
     const [adminError, setAdminError] = React.useState('')
@@ -172,14 +172,13 @@ export function createSettingsPanel(React) {
     }, [open])
     React.useEffect(() => {
       if (!open) return
-      setSection(normalizeSection(initialSection))
       setEditModal('')
       setMessage('')
       setCurrentPassword(''); setNewPassword(''); setConfirmPassword('')
       setPasswordTouched({ current: false, next: false, confirm: false })
       setUninstallBusy(false)
       setUninstallNotice(null)
-    }, [open, initialSection])
+    }, [open, section])
     React.useEffect(() => { setAvatar(accountAvatar || '') }, [accountAvatar])
     React.useEffect(() => {
       if (editModal !== 'name') setNameDraft(accountName || '')
@@ -210,13 +209,22 @@ export function createSettingsPanel(React) {
     React.useEffect(() => {
       if (!crop) return undefined
       const onKey = (event) => {
-        if (event.key !== 'Escape') return
-        setCrop(null); setCropError('')
-        if (cropUrlRef.current) { URL.revokeObjectURL(cropUrlRef.current); cropUrlRef.current = '' }
+        if (event.key === 'Escape') closeCrop()
       }
       window.addEventListener('keydown', onKey)
       return () => window.removeEventListener('keydown', onKey)
     }, [crop])
+    const releaseCropUrl = React.useCallback(() => {
+      if (cropUrlRef.current) { URL.revokeObjectURL(cropUrlRef.current); cropUrlRef.current = '' }
+    }, [])
+    React.useEffect(() => {
+      if (editModal !== 'password' || message !== '密码已更新') return undefined
+      const timer = setTimeout(() => {
+        setEditModal('')
+        setMessage('')
+      }, 900)
+      return () => clearTimeout(timer)
+    }, [editModal, message])
     const useIsoLayoutEffect = React.useLayoutEffect || React.useEffect
     useIsoLayoutEffect(() => {
       const el = navRef.current
@@ -241,7 +249,6 @@ export function createSettingsPanel(React) {
     const statusLabel = status === 'online' ? '已连接' : status === 'offline' ? '不可达' : status === 'checking' ? '检测中' : '未知'
 
     const closeCrop = () => {
-      if (cropUrlRef.current) { URL.revokeObjectURL(cropUrlRef.current); cropUrlRef.current = '' }
       setCrop(null)
       setCropError('')
     }
@@ -396,10 +403,6 @@ export function createSettingsPanel(React) {
         setPasswordTouched({ current: false, next: false, confirm: false })
         if (typeof onPasswordChanged === 'function') onPasswordChanged(data)
         setMessage('密码已更新')
-        setTimeout(() => {
-          setEditModal('')
-          setMessage('')
-        }, 900)
       } catch (error) {
         setMessage(String(error && error.message || error))
       } finally {
@@ -558,11 +561,12 @@ export function createSettingsPanel(React) {
           : h('span', { style: { color: mute, fontSize: 12 } }, '尚未登录')))
     const cropModal = crop ? h('div', {
       onPointerDown: (event) => { if (event.target === event.currentTarget) closeCrop() },
-      style: { position: 'absolute', inset: 0, zIndex: 80, display: 'grid', placeItems: 'center', padding: 24, background: 'rgba(16,24,40,.45)' }
+      style: { position: 'absolute', inset: 0, zIndex: 80, display: 'grid', placeItems: 'center', padding: 24, background: 'rgba(16,24,40,.42)' }
     },
       h('section', {
-        role: 'dialog', 'aria-label': '更换头像', onPointerDown: (event) => event.stopPropagation(),
-        style: { width: 'min(440px, 100%)', maxHeight: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', background: bg, borderRadius: 12, boxShadow: 'var(--dsw-elevation-panel, 0 18px 50px rgba(16,24,40,.22))' }
+        role: 'dialog', 'aria-modal': 'true', 'aria-label': '更换头像', onPointerDown: (event) => event.stopPropagation(),
+        onKeyDown: (event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeCrop() } },
+        style: { width: 'min(440px, 100%)', maxHeight: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', background: bg, color: ink, borderRadius: 16, boxShadow: 'var(--dsw-elevation-panel, 0 18px 50px rgba(16,24,40,.22))' }
       },
         h('header', { style: { height: 44, padding: '0 14px', display: 'flex', alignItems: 'center', borderBottom: '1px solid ' + line, flex: '0 0 auto' } },
           h('strong', { style: { fontSize: 14 } }, '更换头像'),
@@ -607,11 +611,11 @@ export function createSettingsPanel(React) {
       : null
     const nameModal = editModal === 'name' ? h('div', {
       onPointerDown: (event) => { if (event.target === event.currentTarget) cancelName() },
-      style: { position: 'absolute', inset: 0, zIndex: 86, display: 'grid', placeItems: 'center', padding: 24, background: 'rgba(16,24,40,.45)' }
+      style: { position: 'absolute', inset: 0, zIndex: 86, display: 'grid', placeItems: 'center', padding: 24, background: 'rgba(16,24,40,.42)' }
     },
       h('section', {
-        role: 'dialog', 'aria-label': '修改昵称', onPointerDown: (event) => event.stopPropagation(),
-        style: { width: 'min(360px, 100%)', background: bg, borderRadius: 12, boxShadow: 'var(--dsw-elevation-panel, 0 18px 50px rgba(16,24,40,.22))', overflow: 'hidden' }
+        role: 'dialog', 'aria-modal': 'true', 'aria-label': '修改昵称', onPointerDown: (event) => event.stopPropagation(),
+        style: { width: 'min(360px, 100%)', background: bg, color: ink, borderRadius: 16, boxShadow: 'var(--dsw-elevation-panel, 0 18px 50px rgba(16,24,40,.22))', overflow: 'hidden' }
       },
         h('header', { style: { height: 44, padding: '0 14px', display: 'flex', alignItems: 'center', borderBottom: '1px solid ' + line } },
           h('strong', { style: { fontSize: 14 } }, '修改昵称'),
@@ -638,17 +642,17 @@ export function createSettingsPanel(React) {
       : null
     const passwordModal = editModal === 'password' ? h('div', {
       onPointerDown: (event) => { if (event.target === event.currentTarget) closePassword() },
-      style: { position: 'absolute', inset: 0, zIndex: 86, display: 'grid', placeItems: 'center', padding: 24, background: 'rgba(16,24,40,.45)' }
+      style: { position: 'absolute', inset: 0, zIndex: 86, display: 'grid', placeItems: 'center', padding: 24, background: 'rgba(16,24,40,.42)' }
     },
       h('section', {
-        role: 'dialog', 'aria-label': '修改密码', onPointerDown: (event) => event.stopPropagation(),
+        role: 'dialog', 'aria-modal': 'true', 'aria-label': '修改密码', onPointerDown: (event) => event.stopPropagation(),
         onKeyDown: (event) => {
           if (event.key !== 'Escape') return
           event.preventDefault()
           event.stopPropagation()
           closePassword()
         },
-        style: { width: 'min(380px, 100%)', maxHeight: 'calc(100vh - 48px)', background: bg, borderRadius: 12, boxShadow: 'var(--dsw-elevation-panel, 0 18px 50px rgba(16,24,40,.22))', overflow: 'hidden', display: 'flex', flexDirection: 'column' }
+        style: { width: 'min(380px, 100%)', maxHeight: 'calc(100vh - 48px)', background: bg, color: ink, borderRadius: 16, boxShadow: 'var(--dsw-elevation-panel, 0 18px 50px rgba(16,24,40,.22))', overflow: 'hidden', display: 'flex', flexDirection: 'column' }
       },
         h('header', { style: { height: 44, padding: '0 14px', display: 'flex', alignItems: 'center', borderBottom: '1px solid ' + line, flex: '0 0 auto' } },
           h('strong', { style: { fontSize: 14 } }, '修改密码'),
@@ -764,6 +768,18 @@ export function createSettingsPanel(React) {
                 h('span', { style: { fontSize: 12, fontWeight: selected ? 600 : 400, color: selected ? blue : sub, textAlign: 'center' } }, cardItem.label))
             }))),
         h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, 'Herdr 主题'),
+          h(StyledSelect, {
+            value: herdrTheme,
+            ariaLabel: 'Herdr 主题',
+            options: HERDR_THEMES.map((value) => ({ value, label: value })),
+            onChange: (next) => {
+              setHerdrTheme(next)
+              try { localStorage.setItem('tether.herdrTheme', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ herdrTheme: next })
+            }
+          })),
+        h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '界面语言'),
           h(SegmentedControl, {
             value: localePref,
@@ -815,22 +831,6 @@ export function createSettingsPanel(React) {
               setZoomPref(num)
               try { localStorage.setItem('tether.zoom', String(num)) } catch (_) { /* storage unavailable */ }
               emitSettingsSync({ zoomLevel: num })
-            }
-          })),
-        h('div', { style: settingRowStyle },
-          h('span', { style: { fontSize: 13, color: ink } }, '字体密度'),
-          h(SegmentedControl, {
-            value: densityPref,
-            ariaLabel: '字体密度',
-            options: [
-              { value: 'compact', label: '紧凑' },
-              { value: 'comfortable', label: '标准' },
-              { value: 'spacious', label: '宽松' }
-            ],
-            onChange: (next) => {
-              setDensityPref(next)
-              try { localStorage.setItem('tether.density', next) } catch (_) { /* storage unavailable */ }
-              emitSettingsSync({ density: next })
             }
           })),
         h('div', { style: settingRowStyle },
@@ -902,12 +902,11 @@ export function createSettingsPanel(React) {
             emitSettingsSync({ colorizeCommandOutput: next })
           }, '命令输出着色')),
         h('div', { style: settingRowStyle },
-          h('span', { style: { fontSize: 13, color: ink } }, '自动检查更新'),
-          toggle(autoCheckUpdates, (next) => {
-            setAutoCheckUpdates(next)
-            try { localStorage.setItem('tether.autoCheckUpdates', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
-            emitSettingsSync({ autoCheckUpdates: next })
-          }, '自动检查更新'))))
+          h('span', { style: { fontSize: 13, color: ink } }, '终端与编辑器 · 本机显示偏好'),
+          h('button', {
+            type: 'button', onClick: onOpenEditorSettings, disabled: !onOpenEditorSettings,
+            style: secondary
+          }, '字体与排版'))))
     const connectionSection = h('div', { style: { display: 'grid', gap: 12, maxWidth: 560 } },
       scopeHeader('连接与网络'),
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 24 } },
@@ -970,59 +969,14 @@ export function createSettingsPanel(React) {
               try { localStorage.setItem('tether.chatWidth', String(num)) } catch (_) { /* storage unavailable */ }
               emitSettingsSync({ chatContentWidth: num })
             }
-          })),
-        h('div', { style: settingRowStyle },
-          h('span', { style: { fontSize: 13, color: ink } }, '显示推理过程'),
-          toggle(showReasoning, (next) => {
-            setShowReasoning(next)
-            try { localStorage.setItem('tether.showReasoning', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
-            emitSettingsSync({ showReasoning: next })
-          }, '显示推理过程'))),
-      groupTitle('智能体委派设置'),
+          }))),
       h('div', { style: settingGroupStyle },
         h('div', { style: settingRowStyle },
-          h('span', { style: { fontSize: 13, color: ink } }, '允许 Agent 委派子任务'),
-          toggle(delegationEnabled, (next) => {
-            setDelegationEnabled(next)
-            try { localStorage.setItem('tether.delegationEnabled', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
-            emitSettingsSync({ delegation: { enabled: next, depth_limit: delegationDepthLimit, completed_cache_max_mb: delegationCacheMb } })
-          }, '允许 Agent 委派子任务')),
-        h('div', { style: settingRowStyle },
-          h('span', { style: { fontSize: 13, color: ink } }, '委派深度上限'),
-          h(SegmentedControl, {
-            value: String(delegationDepthLimit),
-            ariaLabel: '委派深度上限',
-            options: [
-              { value: '1', label: '1' },
-              { value: '2', label: '2' },
-              { value: '3', label: '3' },
-              { value: '5', label: '5' }
-            ],
-            onChange: (next) => {
-              const num = Number(next) || 3
-              setDelegationDepthLimit(num)
-              try { localStorage.setItem('tether.delegationDepthLimit', String(num)) } catch (_) { /* storage unavailable */ }
-              emitSettingsSync({ delegation: { enabled: delegationEnabled, depth_limit: num, completed_cache_max_mb: delegationCacheMb } })
-            }
-          })),
-        h('div', { style: settingRowStyle },
-          h('span', { style: { fontSize: 13, color: ink } }, '完成态缓存上限'),
-          h(SegmentedControl, {
-            value: String(delegationCacheMb),
-            ariaLabel: '完成态缓存上限',
-            options: [
-              { value: '64', label: '64 MB' },
-              { value: '128', label: '128 MB' },
-              { value: '256', label: '256 MB' },
-              { value: '512', label: '512 MB' }
-            ],
-            onChange: (next) => {
-              const num = Number(next) || 128
-              setDelegationCacheMb(num)
-              try { localStorage.setItem('tether.delegationCacheMb', String(num)) } catch (_) { /* storage unavailable */ }
-              emitSettingsSync({ delegation: { enabled: delegationEnabled, depth_limit: delegationDepthLimit, completed_cache_max_mb: num } })
-            }
-          }))))
+          h('span', { style: { fontSize: 13, color: ink } }, '智能体委派 · 当前目标'),
+          h('button', {
+            type: 'button', onClick: onOpenDelegationSettings, disabled: !onOpenDelegationSettings,
+            style: secondary
+          }, '打开 CodeG 设置'))))
     const dshKnown = !!(dsh && typeof dsh.installed === 'boolean')
     const dshStatus = dshKnown
       ? (dsh.installing ? '安装中 ' + (Number(dsh.progress) || 0) + '%' : dsh.running ? '运行中' : dsh.installed ? '未启动' : '未安装')
@@ -1154,10 +1108,7 @@ export function createSettingsPanel(React) {
     const permissionsSection = h('div', { style: { display: 'grid', gap: 16, maxWidth: 620 } },
       h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 } },
         h('strong', { style: { fontSize: 15, color: ink, fontWeight: 'var(--tether-strong, 600)' } }, '权限与共享'),
-        typeof onOpenPermissions === 'function' ? h('button', {
-          type: 'button', onClick: onOpenPermissions, title: '在独立窗口打开',
-          style: { ...secondary, height: 28, padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 6 }
-        }, Glyph ? h(Glyph, { name: 'shield', size: 13 }) : null, '独立窗口') : null),
+        permissionsDevicePicker),
       typeof renderDevicePermissions === 'function' ? renderDevicePermissions() : null,
       teamSectionEntry ? teamSectionEntry.render() : null)
     const sectionScopes = {
@@ -1195,7 +1146,7 @@ export function createSettingsPanel(React) {
         : { position: 'relative', width: 164, flex: '0 0 auto', padding: '12px 8px', background: panel, display: 'flex', flexDirection: 'column', gap: 4 }
     },
       sections.map((item) => h('button', {
-        key: item.id, type: 'button', onClick: () => { setMessage(''); setSection(item.id) },
+        key: item.id, type: 'button', onClick: () => { if (item.id !== current.id) onSectionChange(item.id) },
         className: 'tether-hover',
         'data-nav-item': 'true',
         'aria-current': current.id === item.id ? 'page' : undefined,
@@ -1211,6 +1162,8 @@ export function createSettingsPanel(React) {
         title: '设置',
         onClose,
         standalone,
+        closeRequested,
+        closeResetKey: standalone ? section : undefined,
         windowControls,
         windowMaximized,
         width: 'min(820px, calc(100% - 32px))',
@@ -1220,9 +1173,9 @@ export function createSettingsPanel(React) {
         h('div', { ref: layoutRef, style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: narrowLayout ? 'column' : 'row', background: panel } },
           nav,
           h('div', { key: 'pane:' + current.id, className: 'tether-scroll tether-pane-enter', style: { flex: '1 1 auto', minWidth: 0, overflowY: 'auto', padding: narrowLayout ? '16px' : '20px 24px', background: bg, borderTopLeftRadius: narrowLayout ? 0 : 12 } }, current.render()))),
-      cropModal,
-      nameModal,
-      passwordModal)
+      h(MotionDialog, { onExited: releaseCropUrl }, cropModal),
+      h(MotionDialog, null, nameModal),
+      h(MotionDialog, null, passwordModal))
   }
   return { SettingsPanel }
 }

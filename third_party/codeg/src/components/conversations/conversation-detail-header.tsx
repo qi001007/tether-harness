@@ -416,7 +416,10 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDeleteConfirm}>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={handleDeleteConfirm}
+            >
               {t("delete")}
             </AlertDialogAction>
           </AlertDialogFooter>

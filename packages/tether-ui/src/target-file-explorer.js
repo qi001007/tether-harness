@@ -1,3 +1,6 @@
+import { FEEDBACK_DURATIONS, MOTION_TOKENS } from './design-tokens.js'
+import { createUiOverlays, UI_OVERLAY_MOTION_CSS } from './ui-overlays.js'
+
 async function copyText(text) {
   const value = String(text || '')
   if (!value) return false
@@ -94,15 +97,25 @@ export function TargetFileExplorer({
   sort = { key: 'name', dir: 'asc' }, onSort, search = '', onSearch = () => {},
   treeChildren = null, expanded = {}, onToggleTree, layoutKey = 'default',
   compact = false, selectionMode = 'single', selectedPaths = [], onSelectionChange,
-  onContextMenu, onBlankContextMenu, onDragItem, onRowPointerDown, onDismissError, deviceName = ''
+  onContextMenu, onTreeContextMenu, onBlankContextMenu, onDragItem, onRowPointerDown, onDismissError, deviceName = ''
 }) {
   const ReactRuntime = React
   const h = ReactRuntime.createElement
+  const { TetherMenu } = ReactRuntime.useMemo(() => createUiOverlays(ReactRuntime, {
+    createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
+      ? globalThis.__tetherCreatePortal
+      : (typeof globalThis !== 'undefined' && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === 'function'
+        ? globalThis.ReactDOM.createPortal
+        : null)
+  }), [ReactRuntime])
   const C = colors || {}
   // No per-file size ceiling here: the explorer only browses/selections paths,
   // and every consumer (DSH attachments, agent workspace picks) accepts any
   // file size, so rows are never disabled or greyed by size.
   const [innerMenu, setInnerMenu] = React.useState(null)
+  const [dismissedError, setDismissedError] = React.useState('')
+  const dismissErrorRef = React.useRef(onDismissError)
+  dismissErrorRef.current = onDismissError
   const [band, setBand] = React.useState(null)
   const defaultTreeWidth = compact ? 148 : 224
   const treeWidth = treePaneWidths.has(layoutKey) ? treePaneWidths.get(layoutKey) : defaultTreeWidth
@@ -134,13 +147,16 @@ export function TargetFileExplorer({
     observer.observe(node)
     return () => observer.disconnect()
   }, [layoutKey, treeWidth])
+  const dismissError = () => {
+    setDismissedError(error)
+    if (dismissErrorRef.current) dismissErrorRef.current()
+  }
+  React.useEffect(() => { setDismissedError('') }, [error, path])
   React.useEffect(() => {
-    if (!innerMenu) return undefined
-    const close = () => setInnerMenu(null)
-    window.addEventListener('mousedown', close)
-    window.addEventListener('keydown', close)
-    return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', close) }
-  }, [innerMenu])
+    if (!error || loading || dismissedError === error || (entries === null && !path)) return undefined
+    const timer = setTimeout(dismissError, FEEDBACK_DURATIONS.error)
+    return () => clearTimeout(timer)
+  }, [error, loading, path, dismissedError])
   const openInnerMenu = (event, item) => {
     event.preventDefault()
     event.stopPropagation()
@@ -216,7 +232,7 @@ export function TargetFileExplorer({
     strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
     className: 'tether-tree-chevron', style: { transform: open ? 'rotate(90deg)' : 'rotate(0deg)' }
   }, h('path', { d: 'm9 18 6-6-6-6' }))
-  const treeRow = (item, group, depth = 0) => {
+  const treeRow = (item, group, depth = 0, parentPath = '') => {
     const key = group + ':' + item.path
     const children = treeChildren && treeChildren[item.path]
     const isOpen = !!(expanded && expanded[item.path])
@@ -233,6 +249,12 @@ export function TargetFileExplorer({
           type: 'button', title: item.path, disabled,
           'aria-expanded': item.dir ? isOpen : undefined,
           onClick: openRow,
+          onContextMenu: onTreeContextMenu && ((event) => {
+            if (disabled) return
+            event.preventDefault()
+            event.stopPropagation()
+            onTreeContextMenu(item, event, parentPath)
+          }),
           className: 'tether-hover',
           style: {
             display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: '1 1 auto',
@@ -249,7 +271,7 @@ export function TargetFileExplorer({
           fileIcon ? fileIcon(item) : null,
           h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } },
             item.name))),
-      isOpen && children ? children.map((child) => treeRow(child, group, depth + 1)) : null)
+      isOpen && children ? children.map((child) => treeRow(child, group, depth + 1, item.path)) : null)
   }
   const rootGroup = (label, items, empty) => {
     const groupTitle = formatRootGroupTitle(
@@ -438,23 +460,28 @@ export function TargetFileExplorer({
           h('animateTransform', { attributeName: 'transform', type: 'rotate', from: '0 8 8', to: '360 8 8', dur: '0.8s', repeatCount: 'indefinite' }),
           h('path', { d: 'M13 8a5 5 0 1 1-1.5-3.56' }), h('path', { d: 'M13.2 2.3v3.1h-3.1' }))))
   ) : null
-  const errorToast = error && !loading && (entries !== null || !!path) ? h('div', {
+  const errorToast = error && dismissedError !== error && !loading && (entries !== null || !!path) ? h('div', {
     role: 'alert',
+    className: 'tether-feedback-card',
     style: {
-      position: 'absolute', left: 12, right: 12, bottom: 12, zIndex: 5, display: 'flex', alignItems: 'center', gap: 8,
-      padding: '8px 10px', borderRadius: 8, background: C.bg, color: C.red || C.danger,
-      boxShadow: '0 4px 16px rgba(16,24,40,.16)', fontSize: 12
+      position: 'absolute', right: 12, bottom: 12, zIndex: 5,
+      width: 'min(380px, calc(100% - 24px))', boxSizing: 'border-box',
+      display: 'flex', alignItems: 'flex-start', gap: 8,
+      padding: 12, borderRadius: 10, background: C.bg, color: C.red || C.danger,
+      border: '1px solid var(--tether-glass-border, rgba(148, 163, 184, 0.20))',
+      boxShadow: '0 12px 32px rgba(16,24,40,.18), 0 2px 8px rgba(16,24,40,.10)', fontSize: 12,
+      animation: 'tether-feedback-card-enter ' + MOTION_TOKENS.normal + ' var(--tether-ease, ' + MOTION_TOKENS.ease + ') both'
     }
   },
-    h('span', { style: { flex: '1 1 auto', minWidth: 0 } }, error),
+    h('span', { style: { flex: '1 1 auto', minWidth: 0, overflowWrap: 'anywhere' } }, error),
     path && onRefresh ? h('button', {
       type: 'button', onClick: () => onRefresh(path), className: 'tether-hover',
       style: { border: 0, borderRadius: 6, padding: '4px 8px', background: C.soft, color: C.ink, fontSize: 11.5, cursor: 'pointer', flex: '0 0 auto' }
     }, '重试') : null,
-    onDismissError ? h('button', {
-      type: 'button', title: '关闭', 'aria-label': '关闭', onClick: onDismissError, className: 'tether-hover',
+    h('button', {
+      type: 'button', title: '关闭', 'aria-label': '关闭', onClick: dismissError, className: 'tether-hover',
       style: { width: 22, height: 22, flex: '0 0 auto', border: 0, borderRadius: 6, background: 'transparent', color: C.mute, fontSize: 15, lineHeight: '22px', padding: 0, cursor: 'pointer' }
-    }, '×') : null
+    }, '×')
   ) : null
   const resizeTreePane = (event) => {
     if (event.button !== 0) return
@@ -509,21 +536,26 @@ export function TargetFileExplorer({
     treePaneWidths.delete(layoutKey)
     const pane = event.currentTarget.parentElement
     if (!pane) return
-    pane.style.transition = 'width 160ms cubic-bezier(0.22, 1, 0.36, 1), flex-basis 160ms cubic-bezier(0.22, 1, 0.36, 1)'
+    const motion = MOTION_TOKENS.fast + ' ' + MOTION_TOKENS.ease
+    pane.style.transition = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? 'none'
+      : 'width ' + motion + ', flex-basis ' + motion
     pane.style.width = defaultTreeWidth + 'px'
     pane.style.flexBasis = defaultTreeWidth + 'px'
     setCompactSidebarHeader(defaultTreeWidth < SIDEBAR_COMPACT_THRESHOLD)
-    setTimeout(() => { if (pane) pane.style.transition = '' }, 180)
+    setTimeout(() => {
+      if (pane.style.transition !== 'none') pane.style.transition = ''
+    }, Number.parseFloat(MOTION_TOKENS.fast))
   }
   return h(ReactRuntime.Fragment, null,
-    h('style', null, `
-      .tether-tree-chevron { transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1); }
+    h('style', null, UI_OVERLAY_MOTION_CSS + `
+      .tether-tree-chevron { transition: transform ${MOTION_TOKENS.fast} ${MOTION_TOKENS.ease}; }
       .tether-tree-split.tether-side-split::after { content: none; }
-      .tether-tree-split > span { opacity: .24; transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1); }
+      .tether-tree-split > span { opacity: .24; transition: opacity ${MOTION_TOKENS.fast} ${MOTION_TOKENS.ease}; }
       .tether-tree-split:hover > span, .tether-tree-split[data-active="true"] > span { opacity: .72; }
       .tether-search-box {
         border: 1px solid var(--dsw-alias-border-l2, rgba(9, 30, 66, 0.14));
-        transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
+        transition: border-color ${MOTION_TOKENS.fast} ${MOTION_TOKENS.ease}, box-shadow ${MOTION_TOKENS.fast} ${MOTION_TOKENS.ease};
       }
       .tether-search-box:focus-within {
         border-color: var(--dsw-alias-state-business-primary, #1570ef);
@@ -641,24 +673,20 @@ export function TargetFileExplorer({
         borderRadius: 3, pointerEvents: 'none', zIndex: 2147482000
       }
     }) : null,
-    innerMenu ? h('div', {
-      role: 'menu', className: 'tether-glass', onMouseDown: (event) => event.stopPropagation(),
-      style: {
-        position: 'fixed', left: Math.max(8, Math.min(innerMenu.x, window.innerWidth - 180)),
-        top: Math.max(8, Math.min(innerMenu.y, window.innerHeight - 110)),
-        zIndex: 2147483000, minWidth: 150, padding: 4,
-        borderRadius: 8, boxShadow: 'var(--tether-glass-shadow, 0 8px 24px rgba(16,24,40,.18))'
-      }
-    }, (innerMenu.item
-      ? [['复制路径', () => copyText(innerMenu.item.path)], ['刷新', () => { if (path && onRefresh) onRefresh(path) }]]
+    h(TetherMenu, {
+      menu: innerMenu,
+      onClose: () => setInnerMenu(null),
+      label: '资源操作'
+    }, (menu) => (menu.item
+      ? [['复制路径', () => copyText(menu.item.path)], ['刷新', () => { if (path && onRefresh) onRefresh(path) }]]
       : [['复制当前路径', () => copyText(path)], ['刷新', () => { if (path && onRefresh) onRefresh(path) }]]
-    ).map(([label, action]) => h('button', {
-      key: label, type: 'button',
+    ).map(([itemLabel, action]) => h('button', {
+      key: itemLabel, type: 'button', role: 'menuitem',
       onClick: () => { setInnerMenu(null); action() },
       className: 'tether-hover',
       style: {
         display: 'block', width: '100%', padding: '6px 10px', border: 0, borderRadius: 6,
         background: 'transparent', color: C.ink, fontSize: 12, textAlign: 'left', cursor: 'pointer'
       }
-    }, label))) : null)
+    }, itemLabel))))
 }

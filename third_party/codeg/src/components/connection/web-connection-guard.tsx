@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { Loader2, ShieldAlert } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import {
   AlertDialog,
   AlertDialogContent,
@@ -40,6 +40,7 @@ const RECONNECT_DIALOG_GRACE_MS = 4_000
  */
 export function WebConnectionGuard() {
   const t = useTranslations("WebConnection")
+  const locale = useLocale()
   const state = useSyncExternalStore(
     subscribeWebConnection,
     getWebConnectionSnapshot,
@@ -52,8 +53,10 @@ export function WebConnectionGuard() {
   // `state` changes (recovered, or escalated to unauthorized), so the next
   // outage starts a fresh grace window rather than flashing instantly.
   const [graceElapsed, setGraceElapsed] = useState(false)
+  const recoveringWorkbench = state === "recoveringWorkbench"
+  const workbenchAuthUnavailable = state === "workbenchAuthUnavailable"
   useEffect(() => {
-    if (state !== "reconnecting") return
+    if (state !== "reconnecting" && !recoveringWorkbench) return
     const id = setTimeout(
       () => setGraceElapsed(true),
       RECONNECT_DIALOG_GRACE_MS
@@ -62,7 +65,7 @@ export function WebConnectionGuard() {
       clearTimeout(id)
       setGraceElapsed(false)
     }
-  }, [state])
+  }, [state, recoveringWorkbench])
 
   // Fast recovery on network restore / tab wake. Backoff caps at 32s, but the
   // browser signals the instant connectivity returns (`online`) or the tab
@@ -85,14 +88,14 @@ export function WebConnectionGuard() {
     }
   }, [])
 
-  const showReconnecting = state === "reconnecting" && graceElapsed
+  const showReconnecting = (state === "reconnecting" || recoveringWorkbench) && graceElapsed
   const showUnauthorized = state === "unauthorized"
   // A proxy in front of Codeg (e.g. Cloudflare Access) rejected the request:
   // its session expired, not the Codeg token. A top-level reload lets the
   // proxy run its own login flow and keeps the token; "Go to login" stays as
   // the way out should the proxy keep refusing after the reload.
   const showProxyUnauthorized = state === "proxyUnauthorized"
-  const open = showReconnecting || showUnauthorized || showProxyUnauthorized
+  const open = showReconnecting || showUnauthorized || showProxyUnauthorized || workbenchAuthUnavailable
 
   if (!open) return null
 
@@ -106,29 +109,45 @@ export function WebConnectionGuard() {
       >
         <AlertDialogHeader>
           <AlertDialogMedia>
-            {showUnauthorized || showProxyUnauthorized ? (
+            {showUnauthorized || showProxyUnauthorized || workbenchAuthUnavailable ? (
               <ShieldAlert className="text-destructive" />
             ) : (
               <Loader2 className="animate-spin" />
             )}
           </AlertDialogMedia>
           <AlertDialogTitle>
-            {showProxyUnauthorized
+            {workbenchAuthUnavailable
+              ? (locale.startsWith("zh") ? "工作台授权暂不可用" : "Workbench authorization unavailable")
+              : showProxyUnauthorized
               ? t("proxySignInTitle")
               : showUnauthorized
                 ? t("sessionExpiredTitle")
                 : t("disconnectedTitle")}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {showProxyUnauthorized
+            {workbenchAuthUnavailable
+              ? (locale.startsWith("zh")
+                  ? "可重新打开当前 CodeG 工作台。"
+                  : "You can reopen the current CodeG workbench.")
+              : showProxyUnauthorized
               ? t("proxySignInDescription")
               : showUnauthorized
                 ? t("sessionExpiredDescription")
                 : t("reconnectingDescription")}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
-          {showProxyUnauthorized ? (
+        {!recoveringWorkbench && <AlertDialogFooter>
+          {workbenchAuthUnavailable ? (
+            <Button onClick={() => {
+              const action = "#tether_action=reopen_codeg_workbench"
+              const { hash, pathname, search } = window.location
+              // Emit a fresh same-document navigation if the last reopen failed.
+              if (hash === action) window.history.replaceState(window.history.state, "", pathname + search)
+              window.location.hash = action
+            }}>
+              {locale.startsWith("zh") ? "重新打开工作台" : "Reopen workbench"}
+            </Button>
+          ) : showProxyUnauthorized ? (
             <>
               <Button variant="outline" onClick={() => redirectToCodegLogin()}>
                 {t("goToLogin")}
@@ -146,7 +165,7 @@ export function WebConnectionGuard() {
               {t("reconnectNow")}
             </Button>
           )}
-        </AlertDialogFooter>
+        </AlertDialogFooter>}
       </AlertDialogContent>
     </AlertDialog>
   )

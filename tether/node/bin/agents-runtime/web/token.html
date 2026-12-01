@@ -4,8 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agents</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #ffffff; color: #101828; }
+  html[data-dark="1"], html[data-dark="1"] body { background: #121418; color: #e6e8ec; color-scheme: dark; }
+</style>
 <script>
 (function () {
+  var t = 'system'
+  try { t = localStorage.getItem('theme') || 'system' } catch (_) {}
+  var dark = t === 'dark' || (t !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  if (dark) document.documentElement.setAttribute('data-dark', '1')
   var params = new URLSearchParams(location.search)
   var token = params.get('token')
   var next = params.get('next') || '/workspace?tether_home=1'

@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +20,12 @@ pipeline = importlib.util.module_from_spec(SPEC)
 assert SPEC and SPEC.loader
 SPEC.loader.exec_module(pipeline)
 
+STAGE_BUILD = pipeline.stage_build
+COMMIT = "a" * 40
+TAG = "v0.5.16-preview.1"
+RELEASE = {"id": 7, "tag_name": TAG, "draft": True, "target_commitish": COMMIT,
+           "html_url": f"https://github.com/o/r/releases/tag/{TAG}"}
+
 
 @pytest.fixture
 def calls(monkeypatch, tmp_path):
@@ -27,6 +34,7 @@ def calls(monkeypatch, tmp_path):
 
     monkeypatch.setattr(pipeline, "ROOT", tmp_path)
     monkeypatch.setattr(pipeline, "_repo", lambda: "o/r")
+    monkeypatch.setattr(pipeline.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=COMMIT))
     monkeypatch.setattr(pipeline, "bump", lambda root, version, write: 0)
     monkeypatch.setattr(pipeline, "stage_build",
                         lambda version, channel, ref, sign, poll, timeout, approve=True:
@@ -38,9 +46,11 @@ def calls(monkeypatch, tmp_path):
 
     def fake_github(method, path, body=None):
         log.append(("github", method, path))
-        if method == "GET":
-            return 200, {"id": 7, "draft": True, "html_url": "https://github.com/o/r/releases/tag/v1"}
-        return 200, {"html_url": "https://github.com/o/r/releases/tag/v1"}
+        if method == "GET" and path == "/repos/o/r/releases?per_page=100":
+            return 200, [{"id": 6, "tag_name": "v0.5.16"}, dict(RELEASE)]
+        if method == "PATCH" and path == "/repos/o/r/releases/7":
+            return 200, {"html_url": RELEASE["html_url"]}
+        pytest.fail(f"unexpected GitHub request {method} {path}")
 
     def fake_hub(method, path, body=None):
         log.append(("hub", method, path, body))
@@ -101,13 +111,31 @@ def test_a_failing_gate_stops_the_chain(calls, monkeypatch) -> None:
 
 
 def test_an_already_public_release_is_not_republished(calls, monkeypatch) -> None:
-    monkeypatch.setattr(pipeline, "_github",
-                        lambda method, path, body=None: (200, {"id": 7, "draft": False}))
+    def request(method, path, body=None):
+        assert method == "GET" and path == "/repos/o/r/releases?per_page=100"
+        return 200, [dict(RELEASE, draft=False)]
 
+    monkeypatch.setattr(pipeline, "_github", request)
     assert pipeline.stage_publish("0.5.16", "preview", True) == 0
     state = json.loads((Path(pipeline.ROOT) / ".scratch/release-run/0.5.16/state.json")
                        .read_text(encoding="utf-8"))
     assert state["stages"]["publish"]["status"] == "already-public"
+
+
+@pytest.mark.parametrize("override", [{"target_commitish": "b" * 40}, {"id": None}])
+def test_publish_rejects_unverified_draft(calls, monkeypatch, override) -> None:
+    def request(method, path, body=None):
+        assert method == "GET" and path == "/repos/o/r/releases?per_page=100"
+        return 200, [RELEASE | override]
+
+    monkeypatch.setattr(pipeline, "_github", request)
+    assert pipeline.stage_publish("0.5.16", "preview", True, commit=COMMIT) == 1
+
+
+def test_build_reuses_existing_draft(calls, monkeypatch) -> None:
+    monkeypatch.setattr(pipeline, "stage_build", STAGE_BUILD)
+    assert pipeline.stage_build("0.5.16", "preview", "main", False, 0, 0) == 0
+    assert calls == [("github", "GET", "/repos/o/r/releases?per_page=100")]
 
 
 def test_state_file_flags_anomalies_only(calls) -> None:

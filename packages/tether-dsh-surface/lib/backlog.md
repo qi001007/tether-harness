@@ -1,4 +1,5 @@
 # tether-dsh-surface/lib 变更记录
+- 2026-12-01：现有 Host RPC 注册增加 owner-only 单条登记动作，检查旧会话的原目录、顶层非空状态及归档情况，通过 SDK 附上原会话 ID。
 - 2026-10-30：`UPDATER_FILES` 增加 `tether/node/dsh_restart.py`，本地插件 apply 可拉起 DSH 重启助手。
 
 - 2026-10-27：注册 owner-only `/tether-identity` RPC，只返回 `{device_id}` 业务值，不暴露 descriptor 路径、PID 或凭据。

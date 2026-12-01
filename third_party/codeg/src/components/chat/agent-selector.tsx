@@ -39,6 +39,8 @@ const SELECTED_PADDING_EXTRA = 8
 
 interface AgentSelectorProps {
   defaultAgentType?: AgentType
+  requireSelection?: boolean
+  filterAgent?: (agent: AcpAgentInfo) => boolean
   /** Fires on user click. The caller should treat this as confirmation. */
   onSelect: (agentType: AgentType) => void
   /**
@@ -70,6 +72,8 @@ function px(value: string): number {
 
 export function AgentSelector({
   defaultAgentType,
+  requireSelection = false,
+  filterAgent,
   onSelect,
   onFallback,
   onAgentsLoaded,
@@ -80,8 +84,8 @@ export function AgentSelector({
   const t = useTranslations("Folder.chat.agentSelector")
   const { agents: rawAgents } = useAcpAgents()
   const agents = useMemo<AcpAgentInfo[]>(
-    () => rawAgents.filter((a) => a.enabled && a.available),
-    [rawAgents]
+    () => rawAgents.filter((a) => a.enabled && a.available && (!filterAgent || filterAgent(a))),
+    [rawAgents, filterAgent]
   )
   const onSelectRef = useRef(onSelect)
   const onFallbackRef = useRef(onFallback)
@@ -96,9 +100,10 @@ export function AgentSelector({
       ? agents.find((a) => a.agent_type === defaultAgentType && a.available)
       : null
     if (found) return found.agent_type
+    if (requireSelection) return null
     const first = agents.find((a) => a.available)
     return first?.agent_type ?? null
-  }, [agents, defaultAgentType])
+  }, [agents, defaultAgentType, requireSelection])
 
   // Sliding indicator state
   const wrapperRef = useRef<HTMLDivElement>(null)
@@ -296,6 +301,7 @@ export function AgentSelector({
   // onSelect) so this prop stays optional.
   useEffect(() => {
     onAgentsLoadedRef.current?.(agents)
+    if (requireSelection) return
     const found = defaultAgentType
       ? agents.find((a) => a.agent_type === defaultAgentType && a.available)
       : null
@@ -308,7 +314,7 @@ export function AgentSelector({
     } else {
       onSelectRef.current(first.agent_type)
     }
-  }, [agents, defaultAgentType])
+  }, [agents, defaultAgentType, requireSelection])
 
   const handleSelect = (agentType: AgentType) => {
     onSelect(agentType)

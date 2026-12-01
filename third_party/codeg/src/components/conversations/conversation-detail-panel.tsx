@@ -2575,19 +2575,23 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
 const TerminalTabView = memo(function TerminalTabView({
   terminalId: initialTerminalId,
   workingDir,
+  herdr,
   shell,
   initialCommand,
   isActive,
   isVisible,
   onActivate,
+  onRestartHerdr,
 }: {
   terminalId: string
   workingDir: string
+  herdr?: boolean
   shell?: string
   initialCommand?: string
   isActive: boolean
   isVisible: boolean
   onActivate?: () => void
+  onRestartHerdr?: () => void
 }) {
   const [restartNonce, setRestartNonce] = useState(0)
   const [exited, setExited] = useState(false)
@@ -2608,16 +2612,16 @@ const TerminalTabView = memo(function TerminalTabView({
         if (!isActive) onActivate?.()
       }}
     >
-      {exited && (
+      {exited && (!herdr || onRestartHerdr) && (
         <div className="flex shrink-0 items-center justify-between gap-2 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
-          <span>终端进程已退出</span>
+          <span>{herdr ? "Herdr 会话已退出" : "终端进程已退出"}</span>
           <button
             type="button"
-            onClick={handleRestart}
+            onClick={herdr && onRestartHerdr ? onRestartHerdr : handleRestart}
             className="inline-flex items-center gap-1 rounded-md bg-background px-2 py-0.5 font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
           >
             <RotateCw className="size-3" />
-            重连
+            {herdr ? "重启" : "重连"}
           </button>
         </div>
       )}
@@ -2625,10 +2629,11 @@ const TerminalTabView = memo(function TerminalTabView({
         <TerminalView
           terminalId={activeTerminalId}
           workingDir={workingDir}
+          herdr={herdr}
           shell={shell}
           initialCommand={initialCommand}
           attach
-          spawnOnMissing
+          spawnOnMissing={!herdr}
           reuseCompleted
           isActive={isVisible}
           autoFocus={isActive}
@@ -2669,8 +2674,13 @@ export function ConversationDetailPanel() {
   // per-frame x/y writes during a drag never re-render the panel.
   const dragOverGroupId = useTabStore((s) => s.tabDrag?.overGroupId ?? null)
   const workbenchRoute = useOptionalWorkbenchRoute()
-  const { closeTab, switchTab, resizeGroupSplit, onPreviewTabReplaced } =
-    useTabActions()
+  const {
+    closeTab,
+    switchTab,
+    resizeGroupSplit,
+    onPreviewTabReplaced,
+    openHerdrTab,
+  } = useTabActions()
   const { disconnectIfIdle } = useAcpActions()
   const { addTask, updateTask } = useTaskContext()
   const [reloadByTabId, setReloadByTabId] = useState<Record<string, number>>({})
@@ -2996,11 +3006,24 @@ export function ConversationDetailPanel() {
         <TerminalTabView
           terminalId={tab.terminalId ?? tab.id}
           workingDir={tab.workingDir ?? folderPath ?? ""}
+          herdr={tab.terminalHerdr}
           shell={tab.terminalShell}
           initialCommand={tab.terminalInitialCommand}
           isActive={active}
           isVisible={visible}
           onActivate={() => switchTab(tab.id)}
+          onRestartHerdr={
+            tab.terminalHerdr
+              ? () => {
+                  void openHerdrTab(
+                    tab.folderId,
+                    tab.workingDir ?? folderPath ?? "",
+                    tab.agentType,
+                    groupId
+                  )
+                }
+              : undefined
+          }
         />
       ) : (
         <ConversationTabView

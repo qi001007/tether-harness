@@ -10,8 +10,7 @@ import {
 } from "react"
 import { Bot, Menu, SlidersHorizontal } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { usePathname } from "next/navigation"
-import { useRouter } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { AppToaster } from "@/components/ui/app-toaster"
@@ -70,13 +69,6 @@ function normalizePath(path: string): string {
   return noTrailingSlash || "/"
 }
 
-function isWindowsRuntime(): boolean {
-  if (typeof navigator === "undefined") return false
-  const platform = navigator.platform.toLowerCase()
-  const userAgent = navigator.userAgent.toLowerCase()
-  return platform.includes("win") || userAgent.includes("windows")
-}
-
 export function SettingsShell({ children }: SettingsShellProps) {
   const t = useTranslations("SettingsShell")
   const pathname = usePathname()
@@ -109,12 +101,7 @@ export function SettingsShell({ children }: SettingsShellProps) {
       const search = window.location.search
       const fullTarget = search ? `${target}${search}` : target
 
-      if (isWindowsRuntime()) {
-        window.location.assign(fullTarget)
-        return
-      }
-
-      router.push(fullTarget)
+      router.push(fullTarget, { scroll: false })
       setNavOpen(false)
     },
     [router, setNavOpen]

@@ -86,8 +86,28 @@ describe("FileTree row chrome", () => {
     const [, fileItem] = screen.getAllByRole("treeitem")
 
     expect(
-      fileItem.firstElementChild?.querySelector(".lucide-file")
+      fileItem.firstElementChild?.querySelector("svg")
     ).not.toBeNull()
+  })
+
+  it("keeps explorer filenames aligned with a separate folder glyph", () => {
+    render(
+      <FileTree variant="explorer" defaultExpanded={new Set(["dir"])}>
+        <FileTreeFolder path="dir" name="dir" depth={0} />
+        <FileTreeFile path="file.ts" name="file.ts" depth={0} />
+      </FileTree>
+    )
+
+    const folder = screen.getByRole("button", { name: "dir" })
+    const file = screen.getByRole("treeitem", { name: "file.ts" })
+    const openIcon = folder.querySelector(".tether-explorer-tree-icon")
+    expect(openIcon).toBeInTheDocument()
+    expect(file.firstElementChild).toHaveClass("tether-explorer-tree-chevron")
+    expect(folder.style.paddingLeft).toBe(file.style.paddingLeft)
+
+    fireEvent.click(folder)
+    expect(folder).toHaveAttribute("aria-expanded", "false")
+    expect(folder.querySelector(".tether-explorer-tree-icon")).not.toBe(openIcon)
   })
 
   it("indents one glyph width (1rem) per nesting level", () => {

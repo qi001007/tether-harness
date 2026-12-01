@@ -15,10 +15,9 @@ import type { DiffOnMount } from "@monaco-editor/react"
 import type { editor as MonacoEditorNs } from "monaco-editor"
 import {
   defineMonacoThemes,
-  MONACO_UNICODE_HIGHLIGHT_OPTIONS,
   useMonacoWorkspaceTheme,
 } from "@/lib/monaco-themes"
-import { useZoomLevel, useEditorFont } from "@/hooks/use-appearance"
+import { useMonacoEditorOptions } from "@/hooks/use-monaco-editor-options"
 import { cn } from "@/lib/utils"
 
 import "@/lib/monaco-local"
@@ -59,9 +58,7 @@ export function DiffViewer({
   // already lazy — Monaco is loading for this editor anyway.
   const monaco = useMonaco()
   const editorTheme = useMonacoWorkspaceTheme(monaco)
-  const { zoomLevel } = useZoomLevel()
-  const { editorFontStack, editorFontSize, editorLigatures, editorWordWrap } =
-    useEditorFont()
+  const { baseOptions } = useMonacoEditorOptions()
   const diffEditorRef = useRef<MonacoEditorNs.IStandaloneDiffEditor | null>(
     null
   )
@@ -165,29 +162,16 @@ export function DiffViewer({
   // prop, so an inline literal would re-push the whole option set each render.
   const diffOptions = useMemo<MonacoEditorNs.IDiffEditorConstructionOptions>(
     () => ({
+      ...baseOptions,
       readOnly: true,
       renderSideBySide: true,
       renderSideBySideInlineBreakpoint: 0,
-      automaticLayout: true,
-      fontSize: (editorFontSize * zoomLevel) / 100,
-      fontFamily: editorFontStack,
-      fontLigatures: editorLigatures,
-      wordWrap: editorWordWrap ? "on" : "off",
-      minimap: { enabled: false },
-      unicodeHighlight: MONACO_UNICODE_HIGHLIGHT_OPTIONS,
-      scrollBeyondLastLine: false,
       renderOverviewRuler: false,
       ignoreTrimWhitespace: true,
       renderIndicators: true,
       originalEditable: false,
     }),
-    [
-      zoomLevel,
-      editorFontStack,
-      editorFontSize,
-      editorLigatures,
-      editorWordWrap,
-    ]
+    [baseOptions]
   )
 
   const { additions, deletions } = useMemo(() => {

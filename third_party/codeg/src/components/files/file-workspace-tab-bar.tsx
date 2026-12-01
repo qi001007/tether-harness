@@ -1,7 +1,7 @@
 "use client"
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Reorder } from "motion/react"
+import { Reorder, useReducedMotion } from "motion/react"
 import {
   Bot,
   FileText,
@@ -31,6 +31,7 @@ import type { DetectedService } from "@/lib/browser/types"
 import { useBrowserCapabilities } from "@/lib/browser/use-browser-capabilities"
 import type { FileWorkspaceTab } from "@/contexts/workspace-context"
 import { useIsCoarsePointer } from "@/hooks/use-is-coarse-pointer"
+import { tabLayoutTransition } from "@/lib/tether-tab-motion.mjs"
 import { useLongPressDrag } from "@/hooks/use-long-press-drag"
 import { normalizeAbsPath } from "@/lib/file-open-target"
 import { extractHtmlTitle } from "@/lib/html-preview-inline"
@@ -102,95 +103,59 @@ export function FileWorkspaceTabBar() {
   const activeFileIndex = fileTabs.findIndex(
     (tab) => tab.id === activeFileTabId
   )
-  const lastTabActive =
-    activeFileIndex >= 0 && activeFileIndex === fileTabs.length - 1
 
   if (fileTabs.length === 0) return null
 
   return (
-    <Reorder.Group
-      as="div"
-      ref={scrollRef}
-      role="tablist"
-      axis="x"
-      values={fileTabs}
-      onReorder={handleReorder}
-      // Tabs shrink browser-style and sit flush (`gap-0`) so their hairline
-      // separators read as dividers (see FileWorkspaceTabItem); no scrollbar
-      // (`overflow-hidden` still scrolls programmatically) and no bottom padding
-      // so they reach the strip's bottom and the active (white) tab merges into
-      // the file detail header below. Like the conversation strip (tab-bar.tsx)
-      // it hosts the trailing drag spacer + maximize button as its own last
-      // children, so tabs and trailing area size in ONE flex line.
-      //
-      // `flex-1` + `pl-2` (NOT an auto width, NOT `px-2`) are load-bearing: an
-      // auto-width flex container is sized from its max-content, and WebKit
-      // derives a fixed-basis item's max-content contribution from the item's
-      // CONTENT rather than its `basis-48`. A long tab title (diff tabs, e.g.
-      // "差异 · some-long-name.tsx") therefore stretched the group tens of px
-      // wider than its tabs, and that leftover strip — owned by the group, which
-      // carries no `ws-strip-line` — punched a hole in the strip's bottom
-      // hairline right of the tab. Sizing by flex instead of by content, with the
-      // trailing wrapper owning every leftover pixel, keeps the line unbroken in
-      // both engines. `pl-2` keeps the first tab's left gutter (for the
-      // first-child seam patch) while leaving NO right padding, so the wrapper's
-      // `ws-strip-line` reaches the group's right edge.
-      className="pt-1.5 pl-2 flex h-full min-w-0 flex-1 items-stretch gap-0 overflow-hidden"
-    >
-      {fileTabs.map((tab, index) => (
-        <FileWorkspaceTabItem
-          key={tab.id}
-          tab={tab}
-          active={tab.id === activeFileTabId}
-          adjacentActive={
-            activeFileIndex < 0
-              ? undefined
-              : index === activeFileIndex - 1
-                ? "before"
-                : index === activeFileIndex + 1
-                  ? "after"
-                  : undefined
-          }
-          embedded
-          previewing={previewFileTabIds.has(tab.id)}
-          closeLabel={t("closeFileTab")}
-          closeText={t("close")}
-          closeOthersText={t("closeOthers")}
-          closeAllText={t("closeAll")}
-          isCoarsePointer={isCoarsePointer}
-          isTouchSorting={touchSortingTabId === tab.id}
-          onSwitch={switchFileTab}
-          onClose={closeFileTab}
-          onCloseOthers={closeOtherFileTabs}
-          onCloseAll={closeAllFileTabs}
-          onTouchSortingStart={setTouchSortingTabId}
-          onTouchSortingEnd={handleTouchSortingEnd}
-        />
-      ))}
-      {/* Trailing area: a drag spacer fills the leftover row (window-drag region)
-          and, in fusion, a maximize/restore button sits flush right (it used to
-          live in the file detail header). They are the group's own trailing
-          children but NOT Reorder.Items, so dragging a tab only ever permutes the
-          tabs. Wrapped in one `flex-1` box so the workspace-bg bottom hairline
-          (ws-strip-line) runs unbroken under both. NO `min-w-0`: the wrapper's
-          min-content (the spacer's `min-w-10` + the shrink-0 button) is its floor,
-          so under many-tab overflow the tabs shrink to reserve them instead of the
-          wrapper collapsing to 0. `relative` + `data-adjacent-active` anchor the
-          inset baseline (globals.css `.ws-strip-line::after`) used when the LAST
-          tab is active: its transparent reverse-corner foot flares 0.5rem over
-          this wrapper, and a full-width border-bottom would show through under
-          that foot. */}
-      <div
-        data-adjacent-active={lastTabActive ? "after" : undefined}
-        className="relative flex h-full flex-1 items-stretch ws-strip-line"
+    <div className="tether-tab-strip">
+      <Reorder.Group
+        as="div"
+        ref={scrollRef}
+        role="tablist"
+        axis="x"
+        values={fileTabs}
+        onReorder={handleReorder}
+        layoutScroll
+        className="tether-tab-strip-items"
+        style={{ flexBasis: `calc(${fileTabs.length} * var(--tether-tab-width) + 2 * var(--tether-tab-corner))` }}
       >
+        {fileTabs.map((tab, index) => (
+          <FileWorkspaceTabItem
+            key={tab.id}
+            tab={tab}
+            active={tab.id === activeFileTabId}
+            adjacentActive={
+              activeFileIndex < 0
+                ? undefined
+                : index === activeFileIndex - 1
+                  ? "before"
+                  : index === activeFileIndex + 1
+                    ? "after"
+                    : undefined
+            }
+            embedded
+            previewing={previewFileTabIds.has(tab.id)}
+            closeLabel={t("closeFileTab")}
+            closeText={t("close")}
+            closeOthersText={t("closeOthers")}
+            closeAllText={t("closeAll")}
+            isCoarsePointer={isCoarsePointer}
+            isTouchSorting={touchSortingTabId === tab.id}
+            onSwitch={switchFileTab}
+            onClose={closeFileTab}
+            onCloseOthers={closeOtherFileTabs}
+            onCloseAll={closeAllFileTabs}
+            onTouchSortingStart={setTouchSortingTabId}
+            onTouchSortingEnd={handleTouchSortingEnd}
+          />
+        ))}
+      </Reorder.Group>
+      <div className="tether-tab-strip-controls ws-strip-line">
         {/* "+" sits flush against the last tab (before the drag spacer), the
             way the conversation strip's new-tab button follows its tabs. */}
         <FileTabAddMenu />
-        {/* Drag spacer, floored at `min-w-10` (40px): even when many tabs overflow
-            and squeeze this region, a grabbable window-drag gap always remains
-            between the last tab and the maximize button. */}
-        <div data-tauri-drag-region className="h-full min-w-10 flex-1" />
+        {/* Prefer a 40px drag gap and let it yield in a narrow file pane. */}
+        <div data-tauri-drag-region className="h-full min-w-0 flex-[1_1_2.5rem]" />
         {mode === "fusion" && (
           <button
             type="button"
@@ -212,7 +177,7 @@ export function FileWorkspaceTabBar() {
           </button>
         )}
       </div>
-    </Reorder.Group>
+    </div>
   )
 }
 
@@ -480,7 +445,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
     onSwitch(tab.id)
   }, [onSwitch, tab.id])
 
-  const whileDrag = useMemo(() => ({ scale: 1.03 }), [])
+  const layoutTransition = tabLayoutTransition(useReducedMotion())
 
   return (
     <Reorder.Item
@@ -490,7 +455,8 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
       drag="x"
       dragControls={dragControls}
       dragListener={!isCoarsePointer}
-      whileDrag={whileDrag}
+      layout="position"
+      transition={layoutTransition}
       {...gestureHandlers}
       data-tab-item
       data-active={embedded && active ? "true" : undefined}
@@ -509,7 +475,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
         // reverse-corner seat is never covered by a hovered neighbour's flare.
         // Standalone: rounded pill, intrinsic width (scroll).
         embedded
-          ? "browser-tab-item min-w-0 grow-0 shrink basis-48 data-[active=true]:z-10"
+          ? "browser-tab-item data-[active=true]:z-10"
           : "rounded-full shrink-0",
         isTouchSorting && "z-50 opacity-90 shadow-md ring-1 ring-primary/25"
       )}
@@ -549,7 +515,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
                     // `browser-tab-content` anchors the label's state-driven fade
                     // (globals.css `.browser-tab-content:hover` widens the mask so
                     // the close button never covers the title).
-                    "browser-tab-content w-full min-w-0 overflow-hidden rounded-t-lg px-2 pb-1.5",
+                    "browser-tab-content",
                     active
                       ? "bg-background ws-transparent-bg text-foreground"
                       : "isolate browser-tab-hover text-muted-foreground hover:text-foreground ws-strip-line",
@@ -563,41 +529,45 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
             )}
             title={displayHint}
           >
-            {isBrowser && sharedWith ? (
-              // A shared tab says so from the strip, not only from inside
-              // itself: the page an agent is reading is often not the one the
-              // user is looking at. Replaces the globe rather than joining it
-              // — "an agent can read this" is the fact worth a glyph here,
-              // and the title and address already say it is a web page.
-              <Bot
-                className={cn("h-3.5 w-3.5 shrink-0", AGENT_MARK)}
-                data-agent-shared={sharedWith}
-              />
-            ) : isBrowser ? (
-              <Globe
-                className={cn("h-3.5 w-3.5", unloaded && "opacity-50")}
-                data-unloaded={unloaded ? "true" : undefined}
-              />
-            ) : isDiff ? (
-              <GitCompare className="h-3.5 w-3.5" />
-            ) : (
-              <FileText className="h-3.5 w-3.5" />
-            )}
-            <span
-              className={cn(
-                // Embedded: grow + shrink as the tab tightens, but instead of an
-                // ellipsis the overflowing title fades out on the right
-                // (browser-tab-label mask), dissolving toward the close button so
-                // the full width is used. Standalone: ellipsis cap in the scroll row.
-                embedded
-                  ? "min-w-0 flex-1 overflow-hidden whitespace-nowrap browser-tab-label"
-                  : "truncate max-w-[11.25rem]",
-                unloaded && "opacity-60"
-              )}
-            >
-              {displayTitle}
-              {isDirty ? " *" : ""}
-            </span>
+            <div className={embedded ? "browser-tab-follow-clip" : "contents"}>
+              <div className={embedded ? "browser-tab-follow" : "contents"}>
+                {isBrowser && sharedWith ? (
+                  // A shared tab says so from the strip, not only from inside
+                  // itself: the page an agent is reading is often not the one the
+                  // user is looking at. Replaces the globe rather than joining it
+                  // — "an agent can read this" is the fact worth a glyph here,
+                  // and the title and address already say it is a web page.
+                  <Bot
+                    className={cn("h-3.5 w-3.5 shrink-0", AGENT_MARK)}
+                    data-agent-shared={sharedWith}
+                  />
+                ) : isBrowser ? (
+                  <Globe
+                    className={cn("h-3.5 w-3.5", unloaded && "opacity-50")}
+                    data-unloaded={unloaded ? "true" : undefined}
+                  />
+                ) : isDiff ? (
+                  <GitCompare className="h-3.5 w-3.5" />
+                ) : (
+                  <FileText className="h-3.5 w-3.5" />
+                )}
+                <span
+                  className={cn(
+                    // Embedded: grow + shrink as the tab tightens, but instead of an
+                    // ellipsis the overflowing title fades out on the right
+                    // (browser-tab-label mask), dissolving toward the close button so
+                    // the full width is used. Standalone: ellipsis cap in the scroll row.
+                    embedded
+                      ? "browser-tab-label"
+                      : "truncate max-w-[11.25rem]",
+                    unloaded && "opacity-60"
+                  )}
+                >
+                  {displayTitle}
+                  {isDirty ? " *" : ""}
+                </span>
+              </div>
+            </div>
             <button
               type="button"
               className={cn(
@@ -611,7 +581,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
                 // the content's `pb-1.5`). Pointer events are gated off while
                 // hidden so it can't eat clicks. Standalone: an in-flow chip.
                 embedded
-                  ? "absolute right-2 top-0 bottom-1.5 my-auto flex h-4 w-4 items-center justify-center"
+                  ? "browser-tab-close"
                   : "shrink-0 p-0.5",
                 active
                   ? "opacity-100"

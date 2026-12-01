@@ -799,7 +799,7 @@ class UpdateManager:
             allow_unsigned = os.environ.get("TETHER_ALLOW_UNSIGNED_RELEASE", "") == "1"
         self._allow_unsigned = bool(allow_unsigned)
         self._public_key_hex = public_key_hex
-        self.channel = str(os.environ.get("TETHER_UPDATE_CHANNEL") or "preview").strip().lower()
+        self.channel = str(os.environ.get("TETHER_UPDATE_CHANNEL") or "stable").strip().lower()
         if self.channel not in {"stable", "beta", "preview"}:
             self.channel = "stable"
         self._manifest_key = (tuple(self._manifest_urls), self.channel, self._public_key_hex,

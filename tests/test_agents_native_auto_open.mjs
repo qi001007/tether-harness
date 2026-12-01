@@ -1,36 +1,48 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import test from 'node:test'
-import { createAgentsPage } from '../packages/tether-ui/src/agents-page.js'
+import { createAgentsPage, readCodegEditorPreferences } from '../packages/tether-ui/src/agents-page.js'
 
-function hookRenderer() {
+function hookRenderer(executeGuest = () => undefined) {
   const instances = new Map()
-  const webviews = new Map()
+  const guests = new Map()
   const pending = []
   let current = null
   const React = {
     createElement(type, props, ...children) {
-      if (type === 'webview' && props && props.ref && typeof props.ref === 'object') {
-        let guest = webviews.get(props.key)
+      if ((type === 'webview' || type === 'iframe') && props?.ref && typeof props.ref === 'object') {
+        let guest = guests.get(props.key)
         if (!guest) {
           const listeners = new Map()
           guest = {
             url: props.src,
+            sent: [],
             getURL() { return this.url },
             isLoadingMainFrame() { return false },
-            addEventListener(name, listener) { listeners.set(name, listener) },
-            removeEventListener(name) { listeners.delete(name) },
-            executeJavaScript() { return Promise.resolve() },
+            addEventListener(name, listener) {
+              if (!listeners.has(name)) listeners.set(name, new Set())
+              listeners.get(name).add(listener)
+            },
+            removeEventListener(name, listener) { listeners.get(name)?.delete(listener) },
+            emit(name, event) { for (const listener of listeners.get(name) || []) listener(event) },
+            async send(...args) { this.sent.push(args) },
+            executeJavaScript(script) { return Promise.resolve(executeGuest(script)) },
             navigate(url) {
               this.url = url
-              const listener = listeners.get('did-navigate-in-page')
-              if (listener) listener({ isMainFrame: true, url })
+              this.emit('did-navigate-in-page', { isMainFrame: true, url })
             }
           }
-          webviews.set(props.key, guest)
+          if (type === 'iframe') guest.contentWindow = { postMessage: (...args) => guest.sent.push(args) }
+          guests.set(props.key, guest)
         } else {
           guest.url = props.src
         }
         props.ref.current = guest
+      }
+      if (type === 'div' && props?.key === 'codeg:home' && props.ref) {
+        props.ref.current = {
+          querySelector: (selector) => findElement(children, selector)?.props?.ref?.current ?? null
+        }
       }
       return { type, props: props || {}, children }
     },
@@ -76,7 +88,10 @@ function hookRenderer() {
   }
   return {
     React,
-    navigateWebview(key, url) { const guest = webviews.get(key); if (guest) guest.navigate(url) },
+    navigateWebview(key, url) { guests.get(key)?.navigate(url) },
+    unmount() {
+      for (const { hooks } of instances.values()) for (const hook of hooks) hook?.cleanup?.()
+    },
     async render(props) {
       let tree
       for (let round = 0; round < 12; round += 1) {
@@ -129,7 +144,7 @@ function pageProps(React, open, calls, options = {}) {
     Glyph: () => null,
     C: new Proxy({}, { get: () => '#777' }),
     post: options.post || (async (url) => url.endsWith('/terminal_shells')
-      ? { shells: [{ id: 'herdr', available: true }] }
+      ? { shells: [{ id: 'herdr', available: true }], herdr_installed: true, herdr_pending_panes: 1, herdr_native_agent_start: 1 }
       : { harnesses: [] }),
     devices: [{ device_id: 'target-a', online: true, name: 'Target A' }],
     localDevice: 'target-a',
@@ -150,6 +165,132 @@ function pageProps(React, open, calls, options = {}) {
     } }
   }
 }
+
+const herdrRequest = 'tether:herdr-terminal'
+const herdrReply = 'tether:herdr-terminal-reply'
+const herdrCapabilities = {
+  herdr_installed: true, herdr_pending_panes: 1, herdr_empty_workspace: 1,
+  herdr_theme_reload: 1, herdr_native_agent_start: 1
+}
+const flushHerdr = () => new Promise((resolve) => setImmediate(resolve))
+
+test('CodeG webview bridges Device FS operations and drops the old target reply', async () => {
+  const previousWindow = globalThis.window
+  const events = new EventTarget()
+  globalThis.window = { innerHeight: 900, addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events) }
+  const renderer = hookRenderer()
+  try {
+    const base = 'https://controller.example.test'
+    const calls = { catalog: 0, open: 0, dsh: 0 }
+    const requests = []
+    let finishPoll
+    const props = pageProps(renderer.React, async (targetId) => ({
+      targetId, serviceId: 'codeg', endpoint: 'https://' + targetId + '.example.test/',
+      partition: 'persist:codeg-' + targetId, managedBootstrap: true
+    }), calls, { post: async (url, body, pinnedBase) => {
+      if (pinnedBase === undefined) return { harnesses: [], shells: [] }
+      requests.push([url, body, pinnedBase])
+      if (url.endsWith('/terminal_shells')) return herdrCapabilities
+      if (url.endsWith('/terminal_poll')) return new Promise((resolve) => { finishPoll = resolve })
+      if (url.endsWith('/terminal_write')) throw Object.assign(new Error('mesh timeout'), { code: 'network_error', status: 504 })
+      return { session_id: 'restored-session' }
+    } })
+    props.host.activeApiBase = () => base
+    props.devices.push({ device_id: 'target-b', online: true })
+    const guest = findElement(await renderer.render(props), 'webview').props.ref.current
+    const send = (id, action, args, channel = herdrRequest) => guest.emit('ipc-message', { channel, args: [{ id, action, args }] })
+    send('wrong-channel', 'poll', { capabilities: true }, 'ignored')
+    guest.url = 'https://untrusted.example.test/'
+    send('wrong-origin', 'poll', { capabilities: true })
+    assert.deepEqual(requests, [])
+    guest.url = 'https://target-a.example.test/workspace'
+
+    send('capabilities', 'poll', { capabilities: true, session_id: 'ignored' })
+    await flushHerdr()
+    assert.deepEqual(guest.sent[0], [herdrReply, { id: 'capabilities', ok: true, data: herdrCapabilities }])
+    send('split', 'start', {
+      cwd: '/project', cols: 100, rows: 30, herdr_agent_type: 'codex', herdr_session_id: 'restored-session',
+      pending_pane_id: 'pane-2', herdr_theme: 'nord', command: ['ignored'], shell: 'ignored', herdr_codeg: 0
+    })
+    send('input', 'write', { session_id: 'restored-session', data: 'YQ==', herdr_only: 0 })
+    await flushHerdr()
+    assert.deepEqual(requests, [
+      ['/api/devices/target-a/fs/terminal_shells', {}, base],
+      ['/api/devices/target-a/fs/terminal_start', { herdr_codeg: 1, cwd: '/project', cols: 100, rows: 30,
+        herdr_agent_type: 'codex', herdr_session_id: 'restored-session', pending_pane_id: 'pane-2', herdr_theme: 'nord' }, base],
+      ['/api/devices/target-a/fs/terminal_write', { herdr_only: 1, session_id: 'restored-session', data: 'YQ==' }, base]
+    ])
+    assert.deepEqual(guest.sent[1], [herdrReply, { id: 'split', ok: true, data: { session_id: 'restored-session' } }])
+    assert.deepEqual(guest.sent[2], [herdrReply, { id: 'input', ok: false,
+      error: { code: 'network_error', message: 'mesh timeout', status: 504 } }])
+
+    send('stale', 'poll', { session_id: 'restored-session', since: 0 })
+    assert.deepEqual(requests.at(-1), ['/api/devices/target-a/fs/terminal_poll', { herdr_only: 1, session_id: 'restored-session', since: 0 }, base])
+    await renderer.render({ ...props, activeDevice: 'target-b' })
+    finishPoll({ data: 'old-device output' })
+    await flushHerdr()
+    assert.equal(guest.sent.length, 3)
+  } finally {
+    renderer.unmount()
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+})
+
+test('CodeG iframe checks source and origin and discards a pre-navigation Herdr reply', async () => {
+  const previousWindow = globalThis.window
+  const events = new EventTarget()
+  globalThis.window = { innerHeight: 900, location: { href: 'https://controller.example.test/' },
+    addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events) }
+  const renderer = hookRenderer()
+  try {
+    const origin = 'https://codeg.example.test'
+    const base = 'https://controller.example.test'
+    const requests = []
+    let capabilities = { herdr_installed: true }
+    let finishTheme
+    const props = pageProps(renderer.React, null, {}, { post: async (url, body, pinnedBase) => {
+      if (url.endsWith('/agents_runtime_start')) return { running: true, url: origin + '/token.html' }
+      if (pinnedBase === undefined) return { harnesses: [], shells: [] }
+      requests.push([url, body, pinnedBase])
+      if (url.endsWith('/terminal_shells')) return capabilities
+      return new Promise((resolve) => { finishTheme = resolve })
+    } })
+    props.host = { kind: 'web', activeApiBase: () => base }
+    const frame = findElement(await renderer.render(props), 'iframe').props.ref.current
+    const send = (id, action, args, source = frame.contentWindow, eventOrigin = origin) => events.dispatchEvent(
+      Object.assign(new Event('message'), { data: { type: herdrRequest, id, action, args }, source, origin: eventOrigin })
+    )
+    send('wrong-source', 'poll', { capabilities: true }, {})
+    send('wrong-origin', 'poll', { capabilities: true }, frame.contentWindow, base)
+    assert.deepEqual(requests, [])
+
+    const args = { session_id: 'restored-session', herdr_theme: 'nord' }
+    send('old-node', 'theme', args)
+    await flushHerdr()
+    assert.equal(requests.length, 1)
+    assert.equal(frame.sent.at(-1)[0].error.code, 'upgrade_required')
+
+    capabilities = herdrCapabilities
+    send('capabilities', 'poll', { capabilities: true })
+    await flushHerdr()
+    assert.deepEqual(frame.sent.at(-1), [
+      { type: herdrReply, id: 'capabilities', ok: true, data: herdrCapabilities }, origin
+    ])
+    send('stale-theme', 'theme', args)
+    assert.deepEqual(requests.at(-1), ['/api/devices/target-a/fs/terminal_theme', { ...args, herdr_only: 1 }, base])
+    frame.emit('load', {})
+    finishTheme(args)
+    await flushHerdr()
+    const replies = frame.sent.filter((entry) => entry[0]?.type === herdrReply)
+    assert.equal(replies.at(-1)[0].id, 'capabilities')
+  } finally {
+    renderer.unmount()
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+})
 
 test('native Agents keeps hidden tabs dormant and auto-opens Codeg directly once visible', async () => {
   const previousWindow = globalThis.window
@@ -184,7 +325,174 @@ test('native Agents keeps hidden tabs dormant and auto-opens Codeg directly once
   }
 })
 
-test('native Agents does not steal an active Herdr pane and returning to Codeg does not reopen it', async () => {
+test('native Codeg editor settings reuse the guest handshake and retain local editor preferences', async () => {
+  const previousWindow = globalThis.window
+  const storage = new Map()
+  const changes = []
+  globalThis.window = {
+    innerHeight: 900,
+    localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: (event) => changes.push(event.detail.editorPreferences),
+  }
+  try {
+    const origin = 'https://codeg.example.test'
+    const scripts = []
+    const renderer = hookRenderer((script) => {
+      scripts.push(script)
+      return script.includes('tether:open-editor-settings')
+    })
+    const calls = { catalog: 0, open: 0, dsh: 0 }
+    const props = pageProps(renderer.React, async () => ({
+      targetId: 'target-a', serviceId: 'codeg', endpoint: origin, partition: 'persist:codeg'
+    }), calls)
+    const acknowledged = []
+    const tree = await renderer.render({
+      ...props,
+      codegSettingsRequest: { targetId: 'target-a', id: 'fonts-1', kind: 'editor' },
+      onCodegSettingsSettled: (id) => acknowledged.push(id)
+    })
+    const guest = findElement(tree, 'webview').props.key
+    assert.deepEqual(acknowledged, ['fonts-1'])
+    await renderer.render(props)
+
+    const preference = { fontId: 'fira-code', customFont: '', fontSize: 18, ligatures: true, wordWrap: true }
+    const notify = (from, editorPreference, binding = '', initial = true) => renderer.navigateWebview(
+      guest, from + '/workspace#' + new URLSearchParams({
+        tether_action: 'editor_preferences', binding, value: JSON.stringify(editorPreference), initial: initial ? '1' : '0'
+      })
+    )
+    notify(origin, preference)
+    assert.deepEqual(changes, [])
+    renderer.navigateWebview(guest, origin + '/workspace#tether_action=settings_ready')
+    assert.match(scripts.at(-1), /"editorBindingVersion":1/)
+    assert.doesNotMatch(scripts.at(-1), /"editorBinding":|editorPreferences/)
+    renderer.navigateWebview(guest, origin + '/workspace#tether_action=settings_ready&editor_binding=1')
+    const binding = scripts.at(-1).match(/"editorBinding":"([a-f0-9]{32})"/)[1]
+    notify('https://wrong.example.test', preference, binding)
+    notify(origin, { ...preference, fontSize: 9 }, binding)
+    assert.deepEqual(changes, [])
+    notify(origin, preference, binding)
+    notify(origin, { ...preference, fontSize: 13 }, binding)
+    assert.deepEqual(changes, [preference])
+    assert.deepEqual(readCodegEditorPreferences(), preference)
+    renderer.navigateWebview(guest, origin + '/workspace#tether_action=settings_ready&editor_binding=1')
+    assert.ok(scripts.at(-1).includes(JSON.stringify(preference)))
+    notify(origin, { ...preference, fontSize: 20 }, binding, false)
+    assert.deepEqual(readCodegEditorPreferences(), preference)
+    assert.equal(calls.dsh, 0)
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+})
+
+test('target switch rejects late settings acknowledgements and seeds from retained Codeg guests', async () => {
+  const previousWindow = globalThis.window
+  const events = new EventTarget()
+  const storage = new Map()
+  globalThis.window = {
+    innerHeight: 900,
+    localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    dispatchEvent: events.dispatchEvent.bind(events),
+  }
+  try {
+    const a = 'https://agent-a.example.test'
+    const b = 'https://agent-b.example.test'
+    let resolveOld
+    const scripts = []
+    const renderer = hookRenderer((script) => {
+      scripts.push(script)
+      if (script.includes('"id":"old-request"')) return new Promise((resolve) => { resolveOld = resolve })
+      return script.includes('"id":"new-request"')
+    })
+    const calls = { catalog: 0, open: 0, dsh: 0 }
+    const props = pageProps(renderer.React, async (targetId) => ({
+      targetId, serviceId: 'codeg', endpoint: targetId === 'target-a' ? a : b, partition: 'persist:codeg-' + targetId,
+      bootstrapRevision: targetId === 'target-a' ? 4 : 7
+    }), calls)
+    props.devices.push({ device_id: 'target-b', online: true, name: 'Target B' })
+    const ready = (key, origin) => {
+      renderer.navigateWebview(key, origin + '/workspace#tether_action=settings_ready&editor_binding=1')
+      return scripts.at(-1).match(/"editorBinding":"([a-f0-9]{32})"/)[1]
+    }
+    const preference = { fontId: 'fira-code', customFont: '', fontSize: 18, ligatures: true, wordWrap: true }
+    const notify = (key, origin, token, fontSize, initial) => renderer.navigateWebview(key, origin + '/workspace#' + new URLSearchParams({
+      tether_action: 'editor_preferences', binding: token, value: JSON.stringify({ ...preference, fontSize }), initial: initial ? '1' : '0'
+    }))
+    const aTree = await renderer.render(props)
+    const aKey = findElement(aTree, 'webview').props.key
+    const aBinding = ready(aKey, a)
+    const settled = []
+    const onCodegSettingsSettled = (id) => settled.push(id)
+    await renderer.render({
+      ...props, codegSettingsRequest: { targetId: 'target-a', id: 'old-request', kind: 'delegation' }, onCodegSettingsSettled
+    })
+    assert.equal(typeof resolveOld, 'function')
+
+    const bProps = { ...props, activeDevice: 'target-b' }
+    const bTree = await renderer.render({
+      ...bProps, codegSettingsRequest: { targetId: 'target-b', id: 'new-request', kind: 'editor' }, onCodegSettingsSettled
+    })
+    const bKey = findElement(bTree.children.find((node) => node.props.key === 'target-b'), 'webview').props.key
+    assert.equal(calls.open, 2)
+    assert.deepEqual(settled, ['new-request'])
+    const send = scripts.find((script) => script.includes('"id":"new-request"'))
+    assert.ok(send.includes(b) && send.includes('"targetId":"target-b","bootstrapRevision":7,"openRevision":1'))
+    resolveOld(true)
+    await renderer.render(bProps)
+    assert.deepEqual(settled, ['new-request'])
+
+    notify(aKey, a, aBinding, 13, true)
+    assert.equal(readCodegEditorPreferences(), null)
+    const bBinding = ready(bKey, b)
+    notify(bKey, b, aBinding, 13, true)
+    assert.equal(readCodegEditorPreferences(), null)
+    notify(bKey, b, bBinding, 18, true)
+    assert.deepEqual(readCodegEditorPreferences(), preference)
+    assert.ok(scripts.some((script) => script.includes(a) && script.includes(JSON.stringify(preference))))
+    notify(aKey, a, aBinding, 20, false)
+    assert.deepEqual(readCodegEditorPreferences(), preference)
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+})
+
+test('independent settings sends its frozen target and the main window rejects a stale target', () => {
+  const source = fs.readFileSync(new URL('../packages/tether-ui/src/app.js', import.meta.url), 'utf8')
+  const start = source.indexOf('      const openTargetCodegSettings =')
+  const end = source.indexOf('      const settingsPanelProps =', start)
+  const makeHandlers = new Function('scope', `
+    const {deviceIdRef, setNotice, setCodegSettingsRequest, setView, setActivePanel, setSidebarCollapsed,
+      setShowAppSettings, setSettingsCloseRequested, standaloneWindowKind, mainWindowTarget, standaloneDeviceId, syncChannelRef, closeSettingsPanel} = scope
+    ${source.slice(start, end)}
+    return {openTargetCodegSettings, openCodegSettings}
+  `)
+  const deviceIdRef = { current: 'target-b' }
+  const notices = [], messages = [], requests = []
+  const noop = () => {}
+  const fixture = {
+    deviceIdRef, setNotice: (message) => notices.push(message), setCodegSettingsRequest: (request) => requests.push(request),
+    setView: noop, setActivePanel: noop, setSidebarCollapsed: noop, setShowAppSettings: noop, setSettingsCloseRequested: noop,
+    standaloneWindowKind: 'settings', mainWindowTarget: 'target-a', standaloneDeviceId: 'target-a',
+    syncChannelRef: { current: { postMessage: (message) => messages.push(message) } }, closeSettingsPanel: noop
+  }
+  makeHandlers(fixture).openCodegSettings('editor')
+  assert.deepEqual(messages, [{ type: 'open-codeg-editor-settings', targetId: 'target-a' }])
+  const main = makeHandlers({ ...fixture, standaloneWindowKind: '' })
+  main.openTargetCodegSettings('editor', messages[0].targetId)
+  assert.equal(requests.length, 0)
+  assert.equal(notices.length, 1)
+  main.openCodegSettings('delegation')
+  assert.equal(requests[0].targetId, 'target-b')
+  assert.equal(requests[0].kind, 'delegation')
+})
+
+test('native Agents retains an active host CLI terminal pane and returning to Codeg does not reopen it', async () => {
   const previousWindow = globalThis.window
   globalThis.window = { innerHeight: 900, addEventListener() {}, removeEventListener() {} }
   try {
@@ -196,15 +504,15 @@ test('native Agents does not steal an active Herdr pane and returning to Codeg d
     assert.equal(calls.open, 1, 'Codeg opens directly once on first visible entry')
     const initialGuestKey = findElement(tree, 'webview').props.key
     renderer.navigateWebview(initialGuestKey,
-      'https://codeg.example.test/workspace#tether_action=open_herdr&request_id=12345678-1234-1234-1234-123456789abc&agent_type=codex&cwd=C%3A%5Cproject')
+      'https://codeg.example.test/workspace#tether_action=open_cli&request_id=12345678-1234-1234-1234-123456789abc&agent_type=codex&cwd=C%3A%5Cproject')
     tree = await renderer.render(props)
-    assert.equal(calls.open, 1, 'opening Herdr does not reopen Codeg')
-    assert.ok(findButton(tree, '返回 Codeg'), 'Herdr exposes the existing return-to-Codeg control')
+    assert.equal(calls.open, 1, 'opening a host CLI terminal does not reopen Codeg')
+    assert.ok(findButton(tree, '返回 Codeg'), 'the host CLI terminal exposes the existing return-to-Codeg control')
 
     await renderer.render({ ...props, isActive: false, devices: [...props.devices] })
     tree = await renderer.render(props)
-    assert.equal(calls.open, 1, 'returning to Agents while Herdr is active does not open or select Codeg')
-    assert.ok(findButton(tree, '返回 Codeg'), 'the existing Herdr pane remains active after returning to Agents')
+    assert.equal(calls.open, 1, 'returning to Agents while the host CLI terminal is active does not open or select Codeg')
+    assert.ok(findButton(tree, '返回 Codeg'), 'the existing host CLI terminal pane remains active after returning to Agents')
 
     findButton(tree, '返回 Codeg').props.onClick()
     tree = await renderer.render(props)

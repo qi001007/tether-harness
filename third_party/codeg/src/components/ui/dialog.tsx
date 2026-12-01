@@ -42,7 +42,7 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 bg-black/80 duration-100 supports-backdrop-filter:backdrop-blur-xs fixed inset-0 z-50",
+        "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 bg-black/24 dark:bg-black/44 data-open:duration-[180ms] data-closed:duration-[140ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none supports-backdrop-filter:backdrop-blur-[2px] fixed inset-0 z-50",
         className
       )}
       {...props}
@@ -95,7 +95,7 @@ function DialogContent({
             guardOutsidePress(event)
           }}
           className={cn(
-            "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 bg-background ring-border pointer-events-auto relative grid max-h-[calc(100dvh-2rem)] w-full max-w-md gap-6 overflow-y-auto overscroll-contain rounded-4xl p-6 shadow-2xl ring-1 duration-100 outline-none",
+            "tether-dialog-surface data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 pointer-events-auto relative grid max-h-[calc(100dvh-2rem)] w-full max-w-md gap-5 overflow-y-auto overscroll-contain rounded-2xl p-6 data-open:duration-[180ms] data-closed:duration-[140ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none outline-none",
             showCloseButton && "[&_[data-slot=dialog-header]]:pr-10",
             className
           )}
@@ -112,7 +112,7 @@ function DialogContent({
                 variant="ghost"
                 size="icon-sm"
                 className={cn(
-                  "absolute top-4 right-4 hover:text-destructive focus-visible:text-destructive",
+                  "absolute top-4 right-4 rounded-md hover:text-destructive focus-visible:text-destructive",
                   closeButtonClassName
                 )}
               >
@@ -142,7 +142,7 @@ function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="dialog-footer"
       className={cn(
-        "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
+        "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end [&_[data-slot=button]]:rounded-md",
         className
       )}
       {...props}
@@ -157,7 +157,7 @@ function DialogTitle({
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
-      className={cn("text-lg font-medium", className)}
+      className={cn("text-base font-semibold leading-snug tracking-[-0.01em]", className)}
       {...props}
     />
   )

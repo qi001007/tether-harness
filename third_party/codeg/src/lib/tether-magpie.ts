@@ -14,23 +14,6 @@ export type MagpieHostInfo = {
   models?: string[]
 }
 
-/** Herdr supports these registered agent kinds through its pane agent API. */
-export const HERDR_AGENT_KIND: Partial<Record<AgentType, string>> = {
-  codex: "codex",
-  claude_code: "claude",
-  gemini: "gemini",
-  open_code: "opencode",
-  cursor: "cursor",
-  kimi_code: "kimi",
-  qwen_code: "qwen",
-  qoder: "qodercli",
-}
-
-export function isHerdrSupportedAgent(agentType: AgentType | string | undefined): boolean {
-  if (!agentType) return false
-  return Boolean(HERDR_AGENT_KIND[agentType as AgentType])
-}
-
 export function readHostHerdrAvailable(): boolean | null {
   if (typeof window === "undefined") return null
   const val = (
@@ -63,6 +46,27 @@ export function launchHerdrViaHost(cwd: string, agentType: AgentType): boolean {
   })
   window.location.hash = params.toString()
   return true
+}
+
+export function requestTetherExtensionsOverviewRefresh(): boolean {
+  const mode = tetherPickMode()
+  if (!mode || typeof window === "undefined") return false
+  try {
+    if (mode === "iframe") {
+      window.parent.postMessage(
+        { type: "tether:refresh-extensions-overview", id: randomUUID() },
+        "*"
+      )
+      return true
+    }
+    window.location.hash = new URLSearchParams({
+      tether_action: "refresh_extensions_overview",
+      request_id: randomUUID(),
+    }).toString()
+    return true
+  } catch {
+    return false
+  }
 }
 
 const MAGPIE_RESULT_TYPE = "tether:magpie-control"

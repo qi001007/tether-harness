@@ -121,6 +121,7 @@ type AppearanceContextValue = {
   setThemeColor: (color: ThemeColor) => void
   zoomLevel: ZoomLevel
   setZoomLevel: (zoom: ZoomLevel) => void
+  setHostFontScale: (percent: number) => void
   /** 聊天区域动画总开关，默认开启；关闭时 <html> 带 data-chat-animations="off" */
   chatAnimations: boolean
   setChatAnimations: (on: boolean) => void
@@ -390,8 +391,10 @@ export function AppearanceProvider({
 
   const [zoomLevel, setZoomLevelState] = useState<ZoomLevel>(() => {
     if (typeof document === "undefined") return DEFAULT_ZOOM_LEVEL
-    const px = parseFloat(document.documentElement.style.fontSize || "16")
-    const level = Math.round((px / 16) * 100) as ZoomLevel
+    const { style } = document.documentElement
+    const px = parseFloat(style.fontSize || "16")
+    const hostScale = Number(style.getPropertyValue("--tether-font-scale")) || 1
+    const level = Math.round((px / (16 * hostScale)) * 100) as ZoomLevel
     return (ZOOM_LEVELS as readonly number[]).includes(level)
       ? level
       : DEFAULT_ZOOM_LEVEL
@@ -543,6 +546,18 @@ export function AppearanceProvider({
   // keeps that updater free of side effects, which StrictMode double-invokes.
   const zoomLevelRef = useRef(zoomLevel)
 
+  const applyZoomFontSize = useCallback((zoom: ZoomLevel) => {
+    const { style } = document.documentElement
+    const hostScale = Number(style.getPropertyValue("--tether-font-scale")) || 1
+    style.fontSize = `${(16 * zoom * hostScale) / 100}px`
+  }, [])
+
+  // The shell exposes font size and UI zoom as independent settings.
+  const setHostFontScale = useCallback((percent: number) => {
+    document.documentElement.style.setProperty("--tether-font-scale", String(percent / 100))
+    applyZoomFontSize(zoomLevelRef.current)
+  }, [applyZoomFontSize])
+
   const setZoomLevel = useCallback((zoom: ZoomLevel) => {
     // Re-applying the current level is not free: it reaches Tauri IPC and an
     // on-disk SQLite upsert. Holding the key at either end of the range, or
@@ -550,10 +565,10 @@ export function AppearanceProvider({
     if (zoomLevelRef.current === zoom) return
     zoomLevelRef.current = zoom
     setZoomLevelState(zoom)
-    document.documentElement.style.fontSize = `${(16 * zoom) / 100}px`
+    applyZoomFontSize(zoom)
     syncTrafficLightPosition(zoom)
     persist(STORAGE_KEY_ZOOM_LEVEL, String(zoom))
-  }, [])
+  }, [applyZoomFontSize])
 
   const stepZoomLevel = useCallback(
     (direction: 1 | -1) => {
@@ -1009,7 +1024,7 @@ export function AppearanceProvider({
           // next local step continues from there and the no-op guard is honest.
           zoomLevelRef.current = zoom
           setZoomLevelState(zoom)
-          document.documentElement.style.fontSize = `${(16 * zoom) / 100}px`
+          applyZoomFontSize(zoom)
           syncTrafficLightPosition(zoom)
         }
       }
@@ -1112,6 +1127,7 @@ export function AppearanceProvider({
     window.addEventListener("storage", onStorage)
     return () => window.removeEventListener("storage", onStorage)
   }, [
+    applyZoomFontSize,
     reloadWorkspaceBackgroundImage,
     resetCustomThemeBaseline,
     resetCustomCssBaseline,
@@ -1124,6 +1140,7 @@ export function AppearanceProvider({
         setThemeColor,
         zoomLevel,
         setZoomLevel,
+        setHostFontScale,
         chatAnimations,
         setChatAnimations,
         chatContentWidth,

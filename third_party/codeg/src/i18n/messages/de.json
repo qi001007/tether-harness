@@ -736,6 +736,8 @@
     },
     "market": {
       "selectMarketplace": "Marktplatz auswählen",
+      "search": "Suchen",
+      "retry": "Erneut versuchen",
       "searchPlaceholder": "MCP suchen...",
       "searchFailed": "Suche fehlgeschlagen: {message}",
       "loadingList": "MCP-Liste wird geladen...",
@@ -2275,6 +2277,10 @@
         "noConversationsWorkspace": "Keine Konversationen im Arbeitsbereich.",
         "noMatchingConversations": "Keine Konversationen entsprechen den Filtern.",
         "confirmDeleteTitle": "{count} Konversation(en) löschen?",
+        "archiveSelected": "Auswahl archivieren",
+        "archiveAndDeleteSelected": "Auswahl archivieren und löschen",
+        "confirmArchiveDescription": "Archivierte Konversationen lassen sich in DSH wiederherstellen.",
+        "confirmArchiveAndDeleteDescription": "Archivierte DSH-Konversationen lassen sich in DSH wiederherstellen. Andere Konversationen werden endgültig gelöscht.",
         "confirmDeleteDescription": "Diese Aktion kann nicht rückgängig gemacht werden.",
         "toastDeleted": "{count} Konversation(en) gelöscht",
         "toastStatusUpdated": "Status von {count} Konversation(en) aktualisiert",
@@ -2410,6 +2416,8 @@
       "importing": "Importiere...",
       "renameConversation": "Konversation umbenennen",
       "deleteConversationTitle": "Konversation löschen?",
+      "archiveDshConversationTitle": "Konversation archivieren",
+      "archiveDshConversationDescription": "„{title}“ archivieren? Du kannst sie in DSH wiederherstellen.",
       "deleteConversationDescription": "\"{title}\" wird gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.",
       "cancel": "Abbrechen",
       "save": "Speichern",
@@ -7769,10 +7777,13 @@
     "extensions": {
       "mcp": "MCP Servers",
       "skills": "Skills",
-      "overviewTitle": "Cross-Agent Read-Only Overview",
-      "readonly": "Read-only",
-      "mcpCount": "{count} MCP",
-      "skillsCount": "{count} Skills"
+      "overviewTitle": "Übersicht der Konfigurationsdateien",
+      "overviewScope": "Konfigurationsdateien auf diesem Gerät, ohne dynamisch in Sitzungen eingebundene Werkzeuge",
+      "overviewNotDetected": "Nicht gefunden",
+      "overviewMcpIncomplete": "MCP · Unvollständig gelesen",
+      "overviewSkillsIncomplete": "Skills · Unvollständig gelesen",
+      "mcpCount": "{count} MCP-Einträge",
+      "skillsCount": "{count} Skills-Einträge"
     }
   }
 }

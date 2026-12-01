@@ -5,6 +5,8 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -29,7 +31,6 @@ import {
   KeyRound,
   ListChecks,
   Loader2,
-  Lock,
   MessageSquare,
   Package,
   Plug,
@@ -62,12 +63,21 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/instant-collapsible"
 import { Switch } from "@/components/ui/switch"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
-import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useTabActions, useTabStore } from "@/contexts/tab-context"
 import {
   useWorkbenchRoute,
@@ -75,7 +85,7 @@ import {
 } from "@/contexts/workbench-route-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { useSlidingHighlight } from "@/hooks/use-sliding-highlight"
-import { isOpenCodeV1Release } from "@/lib/agent-version"
+
 import {
   acpDetectAgentLocalVersion,
   acpDownloadAgentBinary,
@@ -90,10 +100,9 @@ import {
 } from "@/lib/api"
 import { TetherAgentAccountsPanel } from "@/components/workspace/tether-agent-accounts-panel"
 import { tetherPickMode } from "@/lib/tether-folder-pick"
+import { herdrCapabilityMessage, useHerdrCapability } from "@/lib/terminal/herdr"
 import {
-  isHerdrSupportedAgent,
-  launchHerdrViaHost,
-  readHostHerdrAvailable,
+  requestTetherExtensionsOverviewRefresh,
   requestTetherMagpieControl,
   type MagpieHostInfo,
 } from "@/lib/tether-magpie"
@@ -107,7 +116,7 @@ import {
 } from "@/lib/types"
 import { cn, copyTextToClipboard } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { useShallow } from "zustand/react/shallow"
 
 const QoderConfigPanel = lazy(() =>
@@ -145,7 +154,7 @@ const AGENT_CLI: Record<string, string> = {
 const ZH_AGENT_DESCRIPTIONS: Partial<Record<string, string>> = {
   claude_code: "Anthropic Claude 原生智能体运行环境（ACP）",
   codex: "OpenAI Codex CLI 智能体运行环境（ACP）",
-  deepseek: "DeepSeek Harness 原生智能体（基于 deepseek-acp）",
+  deepseek: "DeepSeek ACP 智能体",
   gemini: "Google Gemini CLI 智能体运行环境（ACP）",
   qoder: "Qoder 智能体运行环境",
   antigravity: "Google Antigravity 智能体运行环境",
@@ -169,8 +178,10 @@ export type ExtensionsOverviewSource = {
   readonly?: boolean
   config_present?: boolean
   mcp_count?: number
+  mcp_scan_error?: boolean
   mcp_servers?: Array<{ name: string; transport?: string }>
   skills_count?: number
+  skills_scan_error?: boolean
   skills?: string[]
 }
 
@@ -230,12 +241,15 @@ function readPersistedSidebarWidth(): number {
 
 export function TetherAgentPage() {
   const t = useTranslations("TetherAgentHome")
-  const { activeFolder } = useActiveFolder()
   const allFolders = useAppWorkspaceStore(
     useShallow((state) => state.allFolders)
   )
-  const { openNewConversationTab, openTerminalTab, openSplitTerminals } =
-    useTabActions()
+  const {
+    openNewConversationTab,
+    openTerminalTab,
+    openSplitTerminals,
+    openHerdrTab,
+  } = useTabActions()
   const {
     openConversations,
     requestedAgentType,
@@ -249,18 +263,9 @@ export function TetherAgentPage() {
       state.tabs.find((tab) => tab.id === state.activeTabId)?.agentType ??
       undefined
   )
-  const selectedProject = useMemo(() => {
-    if (requestedProjectId != null) {
-      return (
-        allFolders.find(
-          (folder) =>
-            folder.id === requestedProjectId && folder.kind !== "chat"
-        ) ?? null
-      )
-    }
-    if (!activeFolder || activeFolder.kind === "chat") return null
-    return allFolders.find((folder) => folder.id === activeFolder.id) ?? null
-  }, [activeFolder, allFolders, requestedProjectId])
+  const selectedProject =
+    allFolders.find((folder) => folder.id === requestedProjectId && folder.kind !== "chat") ??
+    null
 
   const handleOpenStructured = useCallback(
     (agentType: AgentType, launchPreset = "") => {
@@ -289,8 +294,20 @@ export function TetherAgentPage() {
   )
 
   const handleOpenTerminalTab = useCallback(
-    (agent: AcpAgentInfo | null, options?: { blank?: boolean }) => {
+    (agent: AcpAgentInfo | null, options?: { blank?: boolean; herdr?: boolean }) => {
       if (!selectedProject) return
+      if (options?.herdr) {
+        if (!agent) return
+        void openHerdrTab(
+          selectedProject.id,
+          selectedProject.path,
+          agent.agent_type,
+          requestedTargetGroup ?? undefined
+        ).then((opened) => {
+          if (opened) openConversations()
+        })
+        return
+      }
       const isBlank = options?.blank === true
       const command =
         isBlank || !agent ? undefined : agentCliCommand(agent.agent_type)
@@ -305,7 +322,7 @@ export function TetherAgentPage() {
       })
       openConversations()
     },
-    [openConversations, openTerminalTab, requestedTargetGroup, selectedProject, t]
+    [openConversations, openHerdrTab, openTerminalTab, requestedTargetGroup, selectedProject, t]
   )
 
   const handleOpenSplitTerminals = useCallback(
@@ -400,14 +417,6 @@ const PANEL_TABS: Array<{
   { id: "extensions", labelKey: "tabs.extensions", icon: Blocks },
 ]
 
-function needsOpenCodeUpgrade(agent: AcpAgentInfo | null) {
-  return Boolean(
-    agent?.enabled &&
-      agent.available &&
-      agent.agent_type === "open_code" &&
-      isOpenCodeV1Release(agent.installed_version ?? "")
-  )
-}
 
 function distributionLabel(value: string, t: HomeTranslator) {
   switch (value) {
@@ -487,9 +496,67 @@ function mapRequestedTab(
 }
 
 function preflightFailureMessage(preflight: PreflightResult | null): string {
-  if (!preflight || preflight.passed) return ""
+  if (preflight?.passed !== false) return ""
   const failedCheck = preflight.checks?.find((item) => item.status !== "pass")
   return failedCheck?.message || ""
+}
+
+function agentReadiness(
+  agentType: AgentType,
+  preflight: PreflightResult | null | undefined,
+  configured: boolean
+) {
+  if (preflight?.passed === false) return "preflightFailed"
+  if (preflight?.passed === true) return agentType === "deepseek" && !configured ? "needsApiKey" : "ready"
+  return null
+}
+
+const MAX_CONCURRENT_PREFLIGHTS = 3
+
+type PreflightWaiter = (granted: boolean) => void
+type PreflightSubscriber = (result: PreflightResult | null) => void
+
+interface PreflightRecord {
+  forceRefresh: boolean
+  request: Promise<PreflightResult | null | undefined>
+  dispatched: boolean
+  waiter: PreflightWaiter | null
+  // Mounted instances currently interested in this probe. A queued probe is only
+  // abandoned once the last subscriber unmounts; a mounted one keeps it alive.
+  subscribers: Map<object, PreflightSubscriber>
+}
+
+// Shared across every mount of this page. Leaking these into per-mount refs
+// meant that leaving and re-entering created a second, unaware queue and
+// doubled the effective concurrency; a shared record also lets a re-entry
+// reuse a probe that is still in flight for the same agent.
+const preflightRequests = new Map<AgentType, PreflightRecord>()
+const preflightQueue: { active: number; waiting: PreflightWaiter[] } = {
+  active: 0,
+  waiting: [],
+}
+
+function releasePreflightSlot() {
+  const next = preflightQueue.waiting.shift()
+  if (next) next(true)
+  else preflightQueue.active -= 1
+}
+
+// A transport error (null) must not erase a real verdict; only a new explicit
+// result overwrites. The first attempt with no answer stays unknown.
+function mergePreflightResult(
+  prev: Record<string, PreflightResult | null>,
+  agentType: string,
+  result: PreflightResult | null
+): Record<string, PreflightResult | null> {
+  if (result !== null) return { ...prev, [agentType]: result }
+  return prev[agentType] === undefined ? { ...prev, [agentType]: null } : prev
+}
+
+export function __resetPreflightRuntime() {
+  preflightRequests.clear()
+  preflightQueue.active = 0
+  preflightQueue.waiting = []
 }
 
 export function TetherAgentHome({
@@ -510,20 +577,21 @@ export function TetherAgentHome({
   onOpenStructured: (agentType: AgentType, launchPreset?: string) => void
   onOpenTerminalTab: (
     agent: AcpAgentInfo | null,
-    options?: { blank?: boolean }
+    options?: { blank?: boolean; herdr?: boolean }
   ) => void
   onOpenSplitTerminals: (agent: AcpAgentInfo) => void
 }) {
   const rawT = useTranslations("TetherAgentHome")
   const t = useMemo(() => rawT as unknown as HomeTranslator, [rawT])
-  const { agents, refresh } = useAcpAgents()
+  const tLoadError = useTranslations("SystemSettings")
+  const { agents, refresh, refreshRoster } = useAcpAgents()
   const list = useMemo(() => agents.filter((agent) => agent.enabled), [agents])
   const [launchMode, setLaunchMode] = useState<LaunchModeId>("default")
   const [selectedType, setSelectedType] = useState<AgentType | null>(
     initialAgentType ?? null
   )
   const [requestedType, setRequestedType] = useState<AgentType | null>(null)
-  const [providers, setProviders] = useState<ModelProviderInfo[]>([])
+  const [providers, setProviders] = useState<ModelProviderInfo[] | null>(null)
   const [panelTab, setPanelTab] = useState<AgentPanelTab>("launch")
   const [extSubTab, setExtSubTab] = useState<ExtensionSubTab>("mcp")
   const [magpieInfo, setMagpieInfo] = useState<MagpieHostInfo | null>(
@@ -541,14 +609,18 @@ export function TetherAgentHome({
   )
   const resizeRafRef = useRef<number | null>(null)
   const agentListRef = useRef<HTMLDivElement | null>(null)
+  const panelContentRef = useRef<HTMLDivElement>(null)
   const embeddedHost = tetherPickMode() !== ""
-  const herdrAvailable = readHostHerdrAvailable()
+  const herdrCapability = useHerdrCapability(embeddedHost)
+  const isZh = useLocale().toLowerCase().startsWith("zh")
+  const herdrStatus = herdrCapabilityMessage(herdrCapability, isZh)
 
   const [preflightBusy, setPreflightBusy] = useState(false)
   const [preflightByAgent, setPreflightByAgent] = useState<
     Record<string, PreflightResult | null>
   >({})
-  const preflightCheckedRef = useRef<Set<string>>(new Set())
+  const preflightInstanceRef = useRef<object | null>(null)
+  const [refreshingList, setRefreshingList] = useState(false)
   const [installBusy, setInstallBusy] = useState(false)
   const [runtimeMessage, setRuntimeMessage] = useState<string>("")
 
@@ -576,15 +648,19 @@ export function TetherAgentHome({
     onConsumeRequestedConfigTab?.()
   }, [requestedConfigTab, onConsumeRequestedConfigTab])
 
+  useLayoutEffect(() => {
+    if (panelContentRef.current) panelContentRef.current.scrollTop = 0
+  }, [panelTab])
+
   const loadProviders = useCallback(() => {
     if (typeof listModelProviders !== "function") return
-    void listModelProviders()
+    return listModelProviders()
       .then((items) => setProviders(Array.isArray(items) ? items : []))
       .catch(() => {})
   }, [])
 
   useEffect(() => {
-    loadProviders()
+    void loadProviders()
   }, [loadProviders])
 
   useEffect(() => {
@@ -633,34 +709,150 @@ export function TetherAgentHome({
   )
   const cli = selected ? AGENT_CLI[selected.agent_type] : undefined
   const ready = Boolean(selected?.enabled && selected?.available)
-  const upgradeOpenCode = needsOpenCodeUpgrade(selected)
   const selectedPreflight = selected
     ? (preflightByAgent[selected.agent_type] ?? null)
     : null
-  const preflightOk = selectedPreflight ? selectedPreflight.passed : true
-  const structuredReady = ready && !upgradeOpenCode && preflightOk
+  const preflightOk = selectedPreflight?.passed === true
+  const structuredReady = ready && preflightOk
   const version = selected?.installed_version || selected?.registry_version || ""
 
-  // Probe real runtime readiness automatically on agent selection (cached per agent).
-  useEffect(() => {
-    const agentType = selected?.agent_type
-    if (!agentType || !selected?.enabled) return
-    if (typeof acpPreflight !== "function") return
-    if (preflightCheckedRef.current.has(agentType)) return
-    preflightCheckedRef.current.add(agentType)
-    let alive = true
-    void Promise.resolve(acpPreflight(agentType, false))
-      .then((res) => {
-        if (!alive || !res || typeof res !== "object") return
-        setPreflightByAgent((prev) => ({ ...prev, [agentType]: res }))
+  const runPreflight = useCallback(
+    (
+      instance: object | null,
+      agentType: AgentType,
+      forceRefresh = false,
+      afterInstall = false
+    ) => {
+      if (!instance || preflightInstanceRef.current !== instance) {
+        return Promise.resolve(undefined)
+      }
+
+      const pending = preflightRequests.get(agentType)
+      const subscribers = pending?.subscribers ?? new Map<object, PreflightSubscriber>()
+      subscribers.set(instance, (result) => {
+        if (preflightInstanceRef.current === instance) {
+          setPreflightByAgent((prev) => mergePreflightResult(prev, agentType, result))
+        }
       })
-      .catch(() => {
-        // Ignore transient probe errors during initial passive check.
-      })
+      if (
+        pending &&
+        (!pending.dispatched || (!afterInstall && (!forceRefresh || pending.forceRefresh)))
+      ) {
+        // A queued request can use the stronger refresh when its slot opens.
+        pending.forceRefresh ||= forceRefresh
+        return pending.request
+      }
+
+      // An install may have changed the binary while an earlier probe was using it.
+      const previousRequest = afterInstall ? pending?.request : undefined
+      let record!: PreflightRecord
+      const request: Promise<PreflightResult | null | undefined> =
+        Promise.resolve(previousRequest).then(async () => {
+          if (preflightRequests.get(agentType)?.request !== request) return
+          let granted = false
+          if (preflightQueue.active >= MAX_CONCURRENT_PREFLIGHTS) {
+            granted = await new Promise<boolean>((resolve) => {
+              record.waiter = resolve
+              preflightQueue.waiting.push(resolve)
+            })
+            record.waiter = null
+          } else {
+            preflightQueue.active += 1
+            granted = true
+          }
+          let result: PreflightResult | null = null
+          try {
+            const current = preflightRequests.get(agentType)
+            if (!granted || current?.request !== request) {
+              return
+            }
+            current.dispatched = true
+            const response = await acpPreflight(agentType, current.forceRefresh)
+            if (typeof response?.passed === "boolean") result = response
+          } catch {
+            // A missing response leaves runtime readiness unknown.
+          } finally {
+            if (granted) releasePreflightSlot()
+          }
+          if (preflightRequests.get(agentType)?.request !== request) return
+          preflightRequests.delete(agentType)
+          for (const publish of subscribers.values()) publish(result)
+          return result
+        })
+      record = {
+        forceRefresh,
+        request,
+        dispatched: false,
+        waiter: null,
+        subscribers,
+      }
+      preflightRequests.set(agentType, record)
+      return request
+    },
+    []
+  )
+
+  useLayoutEffect(() => {
+    const instance = {}
+    preflightInstanceRef.current = instance
     return () => {
-      alive = false
+      preflightInstanceRef.current = null
+      // Only unsubscribe this mount. Other mounted instances keep their probes
+      // alive; a queued probe is dropped only when the last subscriber leaves
+      // and it never started. Dispatched probes are left to finish for reuse.
+      for (const [agentType, record] of preflightRequests) {
+        record.subscribers.delete(instance)
+        if (record.subscribers.size > 0 || record.dispatched) continue
+        const waiter = record.waiter
+        if (waiter) {
+          const index = preflightQueue.waiting.indexOf(waiter)
+          if (index >= 0) preflightQueue.waiting.splice(index, 1)
+          waiter(false)
+        }
+        preflightRequests.delete(agentType)
+      }
     }
-  }, [selected?.agent_type, selected?.enabled])
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const syncPreflights = useEffectEvent((list: AcpAgentInfo[]) => {
+    for (const agent of list) {
+      if (agent.available && preflightByAgent[agent.agent_type] === undefined) {
+        void runPreflight(preflightInstanceRef.current, agent.agent_type)
+      }
+    }
+  })
+  useEffect(() => {
+    if (!refreshingList) syncPreflights(list)
+  }, [list, refreshingList])
+
+  const handleRefreshAgents = async () => {
+    requestTetherExtensionsOverviewRefresh()
+    const instance = preflightInstanceRef.current
+    setRefreshingList(true)
+    try {
+      const [refreshed] = await Promise.all([refreshRoster(), loadProviders()])
+      // The page may have been left while the roster was in flight; do not
+      // enqueue a fresh round of probes from a dead instance.
+      if (preflightInstanceRef.current !== instance) return
+      await Promise.all(
+        refreshed.filter((agent) => agent.enabled && agent.available).map(
+          (agent) => runPreflight(instance, agent.agent_type, true)
+        )
+      )
+    } catch (error) {
+      if (preflightInstanceRef.current === instance) {
+        toast.error(tLoadError("loadFailed", {
+          message: error instanceof Error ? error.message : String(error),
+        }))
+      }
+    } finally {
+      if (preflightInstanceRef.current === instance) setRefreshingList(false)
+    }
+  }
 
   const [envRows, setEnvRows] = useState<EnvRow[]>([])
   const [configText, setConfigText] = useState("")
@@ -799,21 +991,13 @@ export function TetherAgentHome({
         typeof acpDetectAgentLocalVersion === "function"
           ? acpDetectAgentLocalVersion(selected.agent_type)
           : Promise.resolve(null),
-        typeof acpPreflight === "function"
-          ? acpPreflight(selected.agent_type, true)
-          : Promise.resolve(null),
+        runPreflight(preflightInstanceRef.current, selected.agent_type, true),
       ])
       await refresh()
       const detectedVer = verRes.status === "fulfilled" ? verRes.value : null
       const preflight = preRes.status === "fulfilled" ? preRes.value : null
-      if (preflight && typeof preflight === "object") {
-        preflightCheckedRef.current.add(selected.agent_type)
-        setPreflightByAgent((prev) => ({
-          ...prev,
-          [selected.agent_type]: preflight,
-        }))
-      }
-      if (preflight && !preflight.passed) {
+      if (!preflight) return
+      if (!preflight.passed) {
         setRuntimeMessage(
           preflightFailureMessage(preflight) || t("hints.preflightFailed")
         )
@@ -831,10 +1015,11 @@ export function TetherAgentHome({
     } finally {
       setPreflightBusy(false)
     }
-  }, [preflightBusy, refresh, selected, t])
+  }, [preflightBusy, refresh, runPreflight, selected, t])
 
   const handleInstallOrUpdate = useCallback(async () => {
     if (!selected || installBusy) return
+    const instance = preflightInstanceRef.current
     setInstallBusy(true)
     setRuntimeMessage("")
     const taskId = `agent-install-${selected.agent_type}-${Date.now()}`
@@ -850,18 +1035,28 @@ export function TetherAgentHome({
           selected.registry_version ?? null
         )
       }
-      preflightCheckedRef.current.delete(selected.agent_type)
+      // The post-install check replaces any verdict from before the update, but
+      // only if this mount is still alive; a dead instance must not enqueue it.
+      if (preflightInstanceRef.current !== instance) return
+      const request = runPreflight(instance, selected.agent_type, true, true)
       await refresh()
-      setRuntimeMessage(t("hints.installDone"))
+      const preflight = await request
+      if (preflightInstanceRef.current !== instance) return
+      if (preflight?.passed === false) {
+        setRuntimeMessage(
+          preflightFailureMessage(preflight) || t("hints.preflightFailed")
+        )
+      }
       toast.success(t("hints.agentUpdated", { name: selected.name }))
     } catch (error) {
+      if (preflightInstanceRef.current !== instance) return
       const msg = error instanceof Error ? error.message : String(error)
       setRuntimeMessage(msg)
       toast.error(msg)
     } finally {
-      setInstallBusy(false)
+      if (preflightInstanceRef.current === instance) setInstallBusy(false)
     }
-  }, [installBusy, refresh, selected, t])
+  }, [installBusy, refresh, runPreflight, selected, t])
 
   const handleCodexDeviceLogin = useCallback(async () => {
     if (typeof codexRequestDeviceCode !== "function") return
@@ -974,7 +1169,7 @@ export function TetherAgentHome({
   )
 
   const connSource = selected
-    ? describeConnectionSource(selected, providers, magpieVerified, t)
+    ? describeConnectionSource(selected, providers ?? [], magpieVerified, t)
     : null
 
   const supportsModelProvider = Boolean(
@@ -987,24 +1182,22 @@ export function TetherAgentHome({
   const dshNeedsKey = Boolean(
     selected?.agent_type === "deepseek" && !connSource?.configured
   )
-  const headerBadgeTone = !selected?.enabled || !selected?.available
-    ? "neutral"
-    : !preflightOk || upgradeOpenCode || dshNeedsKey
-      ? "warn"
-      : "ok"
-  const headerBadgeLabel = !selected
-    ? ""
+  const headerStatus = !selected
+    ? null
     : !selected.enabled
-      ? t("status.disabled")
+      ? "disabled"
       : !selected.available
-        ? t("status.notInstalled")
-        : upgradeOpenCode
-          ? t("status.terminalOnly")
-          : !preflightOk
-            ? t("status.preflightFailed")
-            : dshNeedsKey
-              ? t("status.needsApiKey")
-              : t("status.ready")
+        ? "notInstalled"
+        : agentReadiness(
+            selected.agent_type,
+            selectedPreflight,
+            connSource?.configured === true
+          )
+  const headerBadgeTone = headerStatus === "ready"
+    ? "ok"
+    : headerStatus === "preflightFailed" || headerStatus === "needsApiKey"
+      ? "warn"
+      : "neutral"
 
   const passiveFailureHint = preflightFailureMessage(selectedPreflight)
 
@@ -1031,10 +1224,12 @@ export function TetherAgentHome({
               size="icon-xs"
               title={t("refreshAgent")}
               aria-label={t("refreshAgent")}
-              onClick={() => void refresh()}
+              aria-busy={refreshingList}
+              disabled={refreshingList}
+              onClick={() => void handleRefreshAgents()}
               className="text-muted-foreground hover:bg-background/70 hover:text-foreground"
             >
-              <RotateCw aria-hidden className="size-3.5" />
+              <RotateCw aria-hidden className={cn("size-3.5", refreshingList && "motion-safe:animate-spin")} />
             </Button>
           </div>
 
@@ -1047,15 +1242,16 @@ export function TetherAgentHome({
               const agentPre = preflightByAgent[agent.agent_type]
               const agentConn = describeConnectionSource(
                 agent,
-                providers,
+                providers ?? [],
                 magpieVerified,
                 t
               )
               const installed = agent.enabled && agent.available
-              const needsAuth =
-                (agent.agent_type === "deepseek" && !agentConn.configured) ||
-                agentPre?.passed === false
-              const readyNow = installed && !needsAuth
+              const status = agentReadiness(
+                agent.agent_type,
+                agentPre,
+                agentConn.configured
+              )
               return (
                 <button
                   key={agent.agent_type}
@@ -1088,20 +1284,16 @@ export function TetherAgentHome({
                     />
                   </span>
                   <span className="min-w-0 flex-1 truncate">{agent.name}</span>
-                  {needsOpenCodeUpgrade(agent) ? (
-                    <span className="shrink-0 rounded-[6px] bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                      {t("actions.terminal")}
-                    </span>
-                  ) : readyNow ? (
-                    <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
-                  ) : installed && needsAuth ? (
+                  {installed ? (
                     <span
-                      title={
-                        agent.agent_type === "deepseek"
-                          ? t("status.needsApiKey")
-                          : t("status.preflightFailed")
-                      }
-                      className="size-2 shrink-0 rounded-full bg-amber-500"
+                      aria-hidden
+                      title={status ? t(`status.${status}`) : undefined}
+                      className={cn(
+                        "size-2 shrink-0 rounded-full",
+                        status === "ready"
+                          ? "bg-emerald-500"
+                          : status ? "bg-amber-500" : "bg-muted-foreground/35"
+                      )}
                     />
                   ) : (
                     <span className="shrink-0 rounded-[6px] bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
@@ -1131,147 +1323,155 @@ export function TetherAgentHome({
           <span className="h-10 w-0.5 rounded-full bg-primary/35 opacity-0 transition-opacity group-hover:opacity-100" />
         </div>
 
-        <section className="min-w-0 flex-1 overflow-y-auto rounded-tl-[12px] bg-background [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[12px] bg-background">
           {selected ? (
-            <div
-              className={
-                panelTab === "extensions"
-                  ? "mx-auto w-full max-w-6xl space-y-4 px-6 py-5"
-                  : "mx-auto w-full max-w-3xl space-y-6 px-8 py-6"
-              }
-            >
-              {/* Two-rail aligned header */}
-              <div className="flex items-start gap-4">
-                <span className="grid size-12 shrink-0 place-items-center rounded-[16px] bg-muted">
-                  <AgentIcon
-                    agentType={selected.agent_type}
-                    className="size-7"
-                  />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
-                      {selected.name}
-                    </h2>
-                    <Badge
-                      variant={headerBadgeTone === "ok" ? "secondary" : "outline"}
-                      className={cn(
-                        "gap-1 rounded-[6px] border-0",
-                        headerBadgeTone === "ok"
-                          ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
-                          : headerBadgeTone === "warn"
-                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                            : "bg-muted text-muted-foreground"
-                      )}
-                    >
-                      {headerBadgeTone === "ok" ? (
-                        <CheckCircle2 aria-hidden className="size-3" />
-                      ) : (
-                        <CircleSlash aria-hidden className="size-3" />
-                      )}
-                      {headerBadgeLabel}
-                    </Badge>
-                    {dshNeedsKey ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={() => setPanelTab("auth")}
-                        title={t("conn.goAuth")}
-                        aria-label={t("conn.goAuth")}
-                        className="rounded-[6px] bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
-                      >
-                        <KeyRound aria-hidden className="size-3.5" />
-                      </Button>
-                    ) : null}
-                  </div>
+            <header className="shrink-0 overflow-hidden [scrollbar-gutter:stable]">
+              <div className="mx-auto w-full max-w-6xl space-y-6 px-6 pt-6">
+                {/* Two-rail aligned header */}
+                <div className="flex items-start gap-4">
+                  <span className="grid size-12 shrink-0 place-items-center rounded-[16px] bg-muted">
+                    <AgentIcon
+                      agentType={selected.agent_type}
+                      className="size-7"
+                    />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
+                        {selected.name}
+                      </h2>
+                      {headerStatus ? (
+                        <Badge
+                          variant={headerBadgeTone === "ok" ? "secondary" : "outline"}
+                          className={cn(
+                            "gap-1 rounded-[6px] border-0",
+                            headerBadgeTone === "ok"
+                              ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
+                              : headerBadgeTone === "warn"
+                                ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                                : "bg-muted text-muted-foreground"
+                          )}
+                        >
+                          {headerBadgeTone === "ok" ? (
+                            <CheckCircle2 aria-hidden className="size-3" />
+                          ) : (
+                            <CircleSlash aria-hidden className="size-3" />
+                          )}
+                          {t(`status.${headerStatus}`)}
+                        </Badge>
+                      ) : null}
+                      {dshNeedsKey ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() => setPanelTab("auth")}
+                          title={t("conn.goAuth")}
+                          aria-label={t("conn.goAuth")}
+                          className="rounded-[6px] bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
+                        >
+                          <KeyRound aria-hidden className="size-3.5" />
+                        </Button>
+                      ) : null}
+                    </div>
 
-                  {/* Metadata & direct jump pills */}
-                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span className="inline-flex items-center gap-1 rounded-[6px] bg-muted px-2 py-0.5 text-[11px]">
-                      <Plug aria-hidden className="size-3 opacity-75" />
-                      <span>
-                        {t("harnessPrefix", {
-                          kind: selected.is_acp_adapter
-                            ? t("harnessAcp")
-                            : t("harnessNative"),
-                        })}
+                    {/* Metadata & direct jump pills */}
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <span className="inline-flex items-center gap-1 rounded-[6px] bg-muted px-2 py-0.5 text-[11px]">
+                        <Plug aria-hidden className="size-3 opacity-75" />
+                        <span>
+                          {t("harnessPrefix", {
+                            kind: selected.is_acp_adapter
+                              ? t("harnessAcp")
+                              : t("harnessNative"),
+                          })}
+                        </span>
+                        {version ? (
+                          <span className="font-mono tabular-nums opacity-85">
+                            {version}
+                          </span>
+                        ) : null}
                       </span>
-                      {version ? (
-                        <span className="font-mono tabular-nums opacity-85">
-                          {version}
+                      {connSource && !(selected.agent_type === "deepseek" && !connSource.configured) && (
+                        <button
+                          type="button"
+                          onClick={() => setPanelTab("auth")}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] transition-colors",
+                            connSource.configured
+                              ? "bg-muted hover:bg-muted/80 hover:text-foreground"
+                              : "bg-amber-500/15 font-medium text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
+                          )}
+                          title={t("conn.goAuth")}
+                        >
+                          <KeyRound aria-hidden className="size-3 opacity-80" />
+                          <span>{connSource.label}</span>
+                        </button>
+                      )}
+                      <span className="inline-flex items-center gap-1 rounded-[6px] bg-muted px-2 py-0.5 text-[11px]">
+                        <Package aria-hidden className="size-3 opacity-70" />
+                        {distributionLabel(selected.distribution_type, t)}
+                      </span>
+                      {cli ? (
+                        <span className="inline-flex items-center gap-1 rounded-[6px] bg-muted px-2 py-0.5 font-mono text-[11px]">
+                          <Terminal aria-hidden className="size-3 opacity-70" />
+                          {cli}
                         </span>
                       ) : null}
-                    </span>
-                    {connSource && !(selected.agent_type === "deepseek" && !connSource.configured) && (
-                      <button
-                        type="button"
-                        onClick={() => setPanelTab("auth")}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] transition-colors",
-                          connSource.configured
-                            ? "bg-muted hover:bg-muted/80 hover:text-foreground"
-                            : "bg-amber-500/15 font-medium text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
-                        )}
-                        title={t("conn.goAuth")}
-                      >
-                        <KeyRound aria-hidden className="size-3 opacity-80" />
-                        <span>{connSource.label}</span>
-                      </button>
-                    )}
-                    <span className="inline-flex items-center gap-1 rounded-[6px] bg-muted px-2 py-0.5 text-[11px]">
-                      <Package aria-hidden className="size-3 opacity-70" />
-                      {distributionLabel(selected.distribution_type, t)}
-                    </span>
-                    {cli ? (
-                      <span className="inline-flex items-center gap-1 rounded-[6px] bg-muted px-2 py-0.5 font-mono text-[11px]">
-                        <Terminal aria-hidden className="size-3 opacity-70" />
-                        {cli}
-                      </span>
-                    ) : null}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2 pt-1">
+                    <Switch
+                      checked={Boolean(selected.enabled)}
+                      onCheckedChange={(next) => void save({ enabled: next })}
+                    />
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2 pt-1">
-                  <Switch
-                    checked={Boolean(selected.enabled)}
-                    onCheckedChange={(next) => void save({ enabled: next })}
-                  />
+                {/* Native inline segmented tabs — NO nested drawers */}
+                <div
+                  role="tablist"
+                  aria-label={t("tablistAria")}
+                  className="inline-flex items-center gap-1 rounded-[10px] bg-muted p-1"
+                >
+                  {PANEL_TABS.map((tabItem) => {
+                    const TabIcon = tabItem.icon
+                    const active = panelTab === tabItem.id
+                    return (
+                      <button
+                        key={tabItem.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setPanelTab(tabItem.id)}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-xs font-medium outline-none transition-all duration-150",
+                          active
+                            ? "bg-background text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        <TabIcon aria-hidden className="size-3.5" />
+                        <span>{t(tabItem.labelKey)}</span>
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
-
-              {/* Native inline segmented tabs — NO nested drawers */}
-              <div
-                role="tablist"
-                aria-label={t("tablistAria")}
-                className="inline-flex items-center gap-1 rounded-[10px] bg-muted p-1"
-              >
-                {PANEL_TABS.map((tabItem) => {
-                  const TabIcon = tabItem.icon
-                  const active = panelTab === tabItem.id
-                  return (
-                    <button
-                      key={tabItem.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setPanelTab(tabItem.id)}
-                      className={cn(
-                        "inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-xs outline-none transition-all duration-150",
-                        active
-                          ? "bg-background font-medium text-foreground shadow-2xs"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      <TabIcon aria-hidden className="size-3.5" />
-                      <span>{t(tabItem.labelKey)}</span>
-                    </button>
-                  )
-                })}
-              </div>
+            </header>
+          ) : null}
+          <div ref={panelContentRef} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+            <div className="mx-auto w-full max-w-6xl px-6 py-6">
+              {!selected && (
+                <div className="flex flex-col items-start gap-2 text-xs text-muted-foreground">
+                  <Bot aria-hidden className="size-6 opacity-50" />
+                  <span>{t("noAvailableAgents")}</span>
+                </div>
+              )}
 
               {/* TAB 1: LAUNCH */}
-              {panelTab === "launch" && (
+              {selected && panelTab === "launch" && (
                 <div className="space-y-4">
                   <div className="space-y-4 rounded-[10px] bg-muted/65 p-4">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1294,7 +1494,7 @@ export function TetherAgentHome({
                         {t("actions.structured")}
                       </Button>
 
-                      {/* Agent Terminal Tab + Blank Terminal dropdown */}
+                      {/* Terminal modes share one entry. */}
                       <div className="inline-flex items-center">
                         <Button
                           type="button"
@@ -1345,43 +1545,30 @@ export function TetherAgentHome({
                               <Terminal className="size-4" />
                               {t("actions.blankTerminal")}
                             </DropdownMenuItem>
-                            {herdrAvailable === true &&
-                            isHerdrSupportedAgent(selected.agent_type) &&
-                            selectedProject ? (
-                              <>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  onSelect={() =>
-                                    launchHerdrViaHost(
-                                      selectedProject.path,
-                                      selected.agent_type
-                                    )
-                                  }
-                                >
-                                  <Activity className="size-4" />
-                                  <span>
-                                    {t("hints.runtimeEnv") === "运行环境"
-                                      ? "Herdr 多窗格终端"
-                                      : "Herdr Multi-Pane"}
-                                  </span>
-                                </DropdownMenuItem>
-                              </>
-                            ) : null}
+                            <DropdownMenuItem
+                              onSelect={() => onOpenSplitTerminals(selected)}
+                            >
+                              <Columns2 className="size-4" />
+                              {t("actions.splitTerminals")}
+                            </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
 
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={!selectedProject}
-                        onClick={() => onOpenSplitTerminals(selected)}
-                        className="rounded-[6px] bg-background hover:bg-background/85"
-                      >
-                        <Columns2 aria-hidden className="size-4" />
-                        {t("actions.splitTerminals")}
-                      </Button>
+                      {embeddedHost && herdrCapability !== "checking" ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={herdrCapability !== "ready" || !selectedProject}
+                          title={herdrStatus}
+                          onClick={() => onOpenTerminalTab(selected, { herdr: true })}
+                          className="rounded-[6px] bg-background hover:bg-background/85"
+                        >
+                          <Activity aria-hidden className="size-4" />
+                          {herdrStatus ? `Herdr · ${herdrStatus}` : "Herdr"}
+                        </Button>
+                      ) : null}
 
                       {selectedProject ? (
                         <span
@@ -1431,11 +1618,7 @@ export function TetherAgentHome({
                         <span>{t("hints.selectProject")}</span>
                       </div>
                     ) : null}
-                    {upgradeOpenCode ? (
-                      <div className="text-xs text-amber-700 dark:text-amber-300">
-                        {t("hints.openCodeV2")}
-                      </div>
-                    ) : null}
+
                   </div>
 
                   {/* Runtime health & inline install/update */}
@@ -1479,7 +1662,7 @@ export function TetherAgentHome({
                         )}
                         {t("actions.detect")}
                       </Button>
-                      {(!ready || upgradeOpenCode) && (
+                      {(!ready || selectedPreflight?.passed === false) && (
                         <Button
                           type="button"
                           size="xs"
@@ -1501,7 +1684,7 @@ export function TetherAgentHome({
               )}
 
               {/* TAB 2: AUTH & MODELS (scoped directly to selected agent) */}
-              {panelTab === "auth" && (
+              {selected && panelTab === "auth" && (
                 <div className="space-y-4">
                   {selected.agent_type === "deepseek" && (
                     <>
@@ -1527,7 +1710,7 @@ export function TetherAgentHome({
                     </>
                   )}
 
-                  {selected.agent_type === "codex" && (
+                  {selected.agent_type === "codex" && !embeddedHost && (
                     <div className="space-y-3 rounded-[10px] bg-muted/55 p-4">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-xs font-medium text-foreground">
@@ -1763,7 +1946,7 @@ export function TetherAgentHome({
                         {magpieVerified &&
                           supportsModelProvider &&
                           typeof createModelProvider === "function" &&
-                          !providers.some(
+                          !providers?.some(
                             (p) =>
                               p.agent_type === selected.agent_type &&
                               p.api_url.replace(/\/+$/, "") ===
@@ -2011,7 +2194,7 @@ export function TetherAgentHome({
               )}
 
               {/* TAB 3: MCP & SKILLS */}
-              {panelTab === "extensions" && (
+              {selected && panelTab === "extensions" && (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-muted/55 px-3 py-2 text-xs text-muted-foreground">
                     <div className="flex min-w-0 items-center gap-2">
@@ -2063,73 +2246,99 @@ export function TetherAgentHome({
                   </div>
 
                   {extensionsOverview?.sources?.length ? (
-                    <div
+                    <Collapsible
                       data-testid="extensions-readonly-overview"
-                      className="space-y-2 rounded-[10px] bg-muted/40 p-3"
+                      className="rounded-[10px] bg-muted/40 p-3"
                     >
-                      <div className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
-                        <span className="inline-flex items-center gap-1.5">
+                      <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                        <CollapsibleTrigger className="group flex flex-1 items-center gap-1.5 rounded-[6px] text-left hover:text-foreground focus-visible:outline-ring">
                           <ShieldCheck aria-hidden className="size-3.5" />
                           {t("extensions.overviewTitle")}
-                        </span>
-                        <span className="inline-flex items-center gap-1 rounded-[6px] bg-background/80 px-2 py-0.5 text-[11px]">
-                          <Lock aria-hidden className="size-3" />
-                          {t("extensions.readonly")}
-                        </span>
+                          <ChevronDown aria-hidden className="ml-auto size-3.5 -rotate-90 group-data-[state=open]:rotate-0 motion-safe:transition-transform" />
+                        </CollapsibleTrigger>
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button type="button" variant="ghost" size="icon-xs" aria-label={t("extensions.overviewScope")}>
+                                <Info aria-hidden className="size-3.5" />
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>{t("extensions.overviewScope")}</TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
                       </div>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                        {extensionsOverview.sources.map((src) => (
+                      <CollapsibleContent className="reply-fold-body reply-fold-enter">
+                        <div>
                           <div
-                            key={src.id}
-                            className="flex flex-col gap-1.5 rounded-[10px] bg-background/85 p-3"
+                            role="region"
+                            aria-label={t("extensions.overviewTitle")}
+                            tabIndex={0}
+                            className="mt-2 max-h-64 overflow-y-auto overscroll-contain"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-xs font-medium text-foreground">
-                                {src.label}
-                              </span>
-                              <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
-                                <span className="rounded-[6px] bg-muted px-1.5 py-0.5">
-                                  {t("extensions.mcpCount", {
-                                    count:
-                                      src.mcp_count ??
-                                      (Array.isArray(src.mcp_servers)
-                                        ? src.mcp_servers.length
-                                        : 0),
-                                  })}
-                                </span>
-                                <span className="rounded-[6px] bg-muted px-1.5 py-0.5">
-                                  {t("extensions.skillsCount", {
-                                    count:
-                                      src.skills_count ??
-                                      (Array.isArray(src.skills)
-                                        ? src.skills.length
-                                        : 0),
-                                  })}
-                                </span>
-                              </div>
-                            </div>
-                            {src.mcp_servers?.length ? (
-                              <div className="flex flex-wrap gap-1">
-                                {src.mcp_servers.slice(0, 6).map((srv) => (
-                                  <span
-                                    key={`${src.id}-${srv.name}`}
-                                    className="rounded-[6px] bg-muted/75 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                              {extensionsOverview.sources.map((src) => {
+                                const detected = src.config_present !== false
+                                const mcpCount = src.mcp_count ?? src.mcp_servers?.length
+                                const skillsCount = src.skills_count ?? src.skills?.length
+                                const mcpNames = detected ? (src.mcp_servers ?? []) : []
+                                return (
+                                  <div
+                                    key={src.id}
+                                    className="flex min-w-0 flex-col gap-1.5 rounded-[10px] bg-background/85 p-3"
                                   >
-                                    {srv.name}
-                                  </span>
-                                ))}
-                              </div>
-                            ) : null}
+                                    <div className="truncate text-xs font-medium text-foreground">
+                                      {src.label}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+                                      {!detected && !src.mcp_scan_error && !src.skills_scan_error && (
+                                        <span>{t("extensions.overviewNotDetected")}</span>
+                                      )}
+                                      {src.mcp_scan_error ? (
+                                        <span>{t("extensions.overviewMcpIncomplete")}</span>
+                                      ) : detected && mcpCount !== undefined && (
+                                        <span className="rounded-[6px] bg-muted px-1.5 py-0.5">
+                                          {t("extensions.mcpCount", { count: mcpCount })}
+                                        </span>
+                                      )}
+                                      {src.skills_scan_error ? (
+                                        <span>{t("extensions.overviewSkillsIncomplete")}</span>
+                                      ) : detected && skillsCount !== undefined && (
+                                        <span className="rounded-[6px] bg-muted px-1.5 py-0.5">
+                                          {t("extensions.skillsCount", { count: skillsCount })}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {mcpNames.length > 0 && (
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {mcpNames.slice(0, 6).map((srv) => (
+                                          <span
+                                            key={srv.name}
+                                            className="max-w-full truncate rounded-[6px] bg-muted/75 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                                          >
+                                            {srv.name}
+                                          </span>
+                                        ))}
+                                        {mcpNames.length > 6 && (
+                                          <span className="px-1.5 text-[10px] text-muted-foreground tabular-nums">
+                                            +{mcpNames.length - 6}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                )
+                              })}
+                            </div>
                           </div>
-                        ))}
-                      </div>
-                    </div>
+                        </div>
+                      </CollapsibleContent>
+                    </Collapsible>
                   ) : null}
 
                   <div className="h-[640px] min-h-[460px] overflow-hidden rounded-[10px] bg-muted/35 p-2">
                     <Suspense
                       fallback={
-                        <div className="flex h-32 items-center justify-center text-xs text-muted-foreground">
+                        <div className="px-3 py-6 text-xs text-muted-foreground">
                           {t("hints.loadingExtensions")}
                         </div>
                       }
@@ -2144,12 +2353,7 @@ export function TetherAgentHome({
                 </div>
               )}
             </div>
-          ) : (
-            <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-              <Bot aria-hidden className="size-6 opacity-50" />
-              <span>{t("noAvailableAgents")}</span>
-            </div>
-          )}
+          </div>
         </section>
       </div>
     </div>

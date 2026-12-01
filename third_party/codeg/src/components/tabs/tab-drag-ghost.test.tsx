@@ -1,15 +1,14 @@
 import { describe, it, expect, afterEach } from "vitest"
 import { act, render, screen } from "@testing-library/react"
-import { TabDragGhost } from "./tab-drag-ghost"
+import { moveTabDragGhost, TabDragGhost } from "./tab-drag-ghost"
 import { useTabStore } from "@/contexts/tab-context"
 
 const dragTo = (overGroupId: string | null, x = 120, y = 64) =>
   act(() => {
+    moveTabDragGhost(x, y)
     useTabStore.getState().updateTabDrag({
       tabId: "conv-1-codex-9",
       title: "Refactor the parser",
-      x,
-      y,
       overGroupId,
     })
   })
@@ -37,6 +36,16 @@ describe("TabDragGhost", () => {
 
     dragTo(null)
     expect(screen.queryByText("Refactor the parser")).toBeNull()
+  })
+
+  it("moves the same ghost without updating the store while the target is unchanged", () => {
+    render(<TabDragGhost />)
+    dragTo("g-2")
+    const ghost = screen.getByText("Refactor the parser").parentElement
+    const state = useTabStore.getState()
+    dragTo("g-2", 200, 90)
+    expect(ghost).toHaveStyle({ transform: "translate3d(210px, 102px, 0)" })
+    expect(useTabStore.getState()).toBe(state)
   })
 
   it("leaves text-selection suppression to the dragged tab itself", () => {

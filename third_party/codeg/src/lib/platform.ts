@@ -200,13 +200,16 @@ export async function openFileDialog(options?: {
         : (options ?? {})
     )
   }
-  // Web fallback: for directory selection, prompt for server-side path.
+  // Web fallback: for directory selection, prompt via unified modal dialog.
   // For file selection, use a hidden file input.
   if (options?.directory) {
-    const path = window.prompt(
-      options?.title ?? "输入服务端目录路径 (Enter server directory path)"
-    )
-    return path || null
+    const { requestPrompt } = await import("@/lib/modal-bridge")
+    const path = await requestPrompt({
+      title: options?.title ?? "输入服务端目录路径 (Enter server directory path)",
+      defaultValue: options?.defaultPath ?? "",
+      placeholder: "/path/to/directory",
+    })
+    return path?.trim() || null
   }
   return new Promise((resolve) => {
     const input = document.createElement("input")

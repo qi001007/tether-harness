@@ -176,4 +176,26 @@ describe("openFileDialog", () => {
     await openFileDialog({ title: "Pick" })
     expect(mocks.tauriDialogOpen).toHaveBeenCalledWith({ title: "Pick" })
   })
+
+  it("uses the unified modal prompt instead of window.prompt for web directory fallback", async () => {
+    const modalBridge = await import("@/lib/modal-bridge")
+    const promptSpy = vi.spyOn(window, "prompt")
+    const bridgeSpy = vi
+      .spyOn(modalBridge, "requestPrompt")
+      .mockResolvedValue("/srv/project")
+    mocks.isDesktop.mockReturnValue(false)
+    const picked = await openFileDialog({
+      directory: true,
+      title: "Select server folder",
+    })
+    expect(picked).toBe("/srv/project")
+    expect(bridgeSpy).toHaveBeenCalledWith({
+      title: "Select server folder",
+      defaultValue: "",
+      placeholder: "/path/to/directory",
+    })
+    expect(promptSpy).not.toHaveBeenCalled()
+    bridgeSpy.mockRestore()
+    promptSpy.mockRestore()
+  })
 })

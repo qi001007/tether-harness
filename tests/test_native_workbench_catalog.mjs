@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import os from 'node:os'
+import net from 'node:net'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
@@ -32,6 +33,79 @@ function workbenchWith(fetcher, {
 function jsonResponse(status, body) {
   return { ok: status >= 200 && status < 300, status, json: async () => body }
 }
+
+function codexBrowserChallenge(target) {
+  const url = new URL('https://auth.openai.com/oauth/authorize')
+  url.searchParams.set('state', 'test-state')
+  url.searchParams.set('redirect_uri', 'http://127.0.0.1:1455/auth/callback')
+  return { device_id: target, mode: 'loopback', loginId: 'local-test-login', url: url.href }
+}
+
+test('same-node Codex browser login leaves the fixed callback listener to the native process', async (t) => {
+  const listener = net.createServer()
+  const actions = []
+  const workbench = workbenchWith(async (url) => {
+    actions.push(new URL(url).pathname.split('/').pop())
+    if (actions.at(-1) === 'agents_account_login_start') {
+      await new Promise((resolve, reject) => listener.once('error', reject).listen(1455, '127.0.0.1', resolve))
+      return jsonResponse(200, codexBrowserChallenge('local-1'))
+    }
+    return jsonResponse(200, { status: 'cancelled' })
+  })
+  t.after(() => { if (listener.listening) listener.close() })
+  t.after(() => workbench.cancelCodexAccountLogin('local-1', 'local-attempt'))
+  let opened = false
+  const result = await workbench.startCodexAccountLogin('local-1', '', 'loopback', 'local-attempt', async () => { opened = true })
+  assert.equal(opened, true)
+  assert.equal(result.url, undefined)
+  await workbench.cancelCodexAccountLogin('other', 'local-attempt')
+  assert.equal(actions.length, 1)
+  await workbench.cancelCodexAccountLogin('local-1', 'local-attempt')
+  assert.deepEqual(actions, ['agents_account_login_start', 'agents_account_login_cancel'])
+})
+
+test('remote Codex relays the matching callback once and keeps the authorization URL in main', async (t) => {
+  let callbacks = 0
+  const workbench = workbenchWith(async (url, init) => {
+    const path = new URL(url).pathname
+    assert.match(path, /\/devices\/laptop\//)
+    if (path.endsWith('_start')) return jsonResponse(200, codexBrowserChallenge('laptop'))
+    if (path.endsWith('_callback')) {
+      callbacks++
+      assert.equal(JSON.parse(init.body).login_id, 'local-test-login')
+    }
+    return jsonResponse(200, { device_id: 'laptop', loginId: 'local-test-login', status: 'pending' })
+  })
+  t.after(() => workbench.cancelCodexAccountLogin('laptop', 'remote-attempt'))
+  const result = await workbench.startCodexAccountLogin('laptop', '', 'loopback', 'remote-attempt', async () => {})
+  assert.equal(result.url, undefined)
+  const path = 'http://127.0.0.1:1455/auth/callback?code=test-code&state='
+  assert.equal((await fetch(path + 'wrong')).status, 400)
+  assert.equal((await fetch(path + 'test-state')).status, 200)
+  assert.equal(callbacks, 1)
+})
+
+test('leaving before a Codex start returns cancels the late target challenge without opening a browser', async () => {
+  for (const mode of ['device', 'loopback']) {
+    let finish, started
+    const dispatched = new Promise((resolve) => { started = resolve })
+    const reply = new Promise((resolve) => { finish = resolve })
+    const cancelled = []
+    const workbench = workbenchWith(async (url, init) => {
+      if (new URL(url).pathname.endsWith('_start')) { started(); return reply }
+      cancelled.push(JSON.parse(init.body).login_id)
+      return jsonResponse(200, { status: 'cancelled' })
+    })
+    let opened = false
+    const start = workbench.startCodexAccountLogin('local-1', '', mode, 'leaving', async () => { opened = true })
+    await dispatched
+    await workbench.cancelCodexAccountLogin('local-1', 'leaving')
+    finish(jsonResponse(200, { ...codexBrowserChallenge('local-1'), mode }))
+    await assert.rejects(start)
+    assert.equal(opened, false)
+    assert.deepEqual(cancelled, ['local-test-login'])
+  }
+})
 
 test('native workbench caches only structured bad_op catalog failures for 60 seconds', async () => {
   let calls = 0
@@ -386,20 +460,17 @@ test('legacy Codeg prepares about:blank with the private URL, rejects a wrong or
   assert.equal(workbench.allowGuest(opened.partition, 'http://100.64.0.9:4096/'), false)
 
   const loaded = []
-  let loadAttempts = 0
   const contents = { session, getURL: () => 'about:blank', async loadURL(url) {
-    loadAttempts += 1
-    if (loadAttempts === 1) throw new Error('first load failed')
     loaded.push(url)
+    if (loaded.length === 1) throw new Error('first load failed')
   } }
   await assert.rejects(workbench.prepareGuest({ ...contents, getURL: () => 'http://100.64.0.9:4096/' }),
     /guest 与活动授权不匹配/)
   await assert.rejects(workbench.prepareGuest({ ...contents, getURL: () => '' }), /first load failed/)
   assert.deepEqual(await workbench.prepareGuest(contents), { managed: true, prepared: true })
   assert.deepEqual(await workbench.prepareGuest(contents), { managed: true, prepared: false })
-  assert.deepEqual(loaded, [
-    'http://100.64.0.8:4096/token.html?token=private-token&next=%2Fworkspace%3Ftether_home%3D1'
-  ])
+  const bootstrapUrl = 'http://100.64.0.8:4096/token.html?token=private-token&next=%2Fworkspace%3Ftether_home%3D1%26tether_auth_recovery%3D1'
+  assert.deepEqual(loaded, [bootstrapUrl, bootstrapUrl])
 
   const requestResults = []
   session.calls.beforeRequest({ url: 'http://100.64.0.8:4096/workspace' }, (result) => requestResults.push(result))
@@ -462,7 +533,7 @@ test('reopening legacy Codeg refreshes its origin and token bootstrap without cl
   assert.equal(session.calls.cache, 0)
 })
 
-test('same-runtime Codeg refresh preserves the prepared guest and a changed runtime restores its route', async () => {
+test('same-runtime Codeg reopen bootstraps a replacement guest and dedupes the same guest', async () => {
   const session = legacySession()
   let statusUrl = 'http://100.64.0.8:4096/token.html?token=first-secret'
   const workbench = workbenchWith(async (url) => {
@@ -476,7 +547,7 @@ test('same-runtime Codeg refresh preserves the prepared guest and a changed runt
   const first = await workbench.openLegacyCodeg('target-1')
   let currentUrl = 'about:blank'
   const loaded = []
-  const guest = { session, getURL: () => currentUrl, async loadURL(url) {
+  let guest = { session, getURL: () => currentUrl, async loadURL(url) {
     loaded.push(url)
     currentUrl = 'http://100.64.0.8:4096/token.html?token=internal-token'
   } }
@@ -487,13 +558,22 @@ test('same-runtime Codeg refresh preserves the prepared guest and a changed runt
   assert.equal(sameRuntime.bootstrapRevision, first.bootstrapRevision)
   assert.deepEqual(await workbench.prepareGuest(guest), { managed: true, prepared: false })
   assert.equal(loaded.length, 1, 'same token and endpoint must keep the already-prepared guest')
+  guest = { ...guest }
+  currentUrl = 'about:blank'
+  const preparation = workbench.prepareGuest(guest)
+  assert.deepEqual(await workbench.prepareGuest(guest), { managed: true, prepared: false })
+  assert.deepEqual(await preparation, { managed: true, prepared: true })
+  assert.deepEqual(await workbench.prepareGuest(guest), { managed: true, prepared: false })
+  assert.equal(loaded.length, 2)
+  assert.equal(loaded[1], loaded[0], 'replacement guest gets the same runtime bootstrap including its managed marker')
+  currentUrl = 'http://100.64.0.8:4096/workspace?filter=open#thread'
 
   statusUrl = 'http://100.64.0.8:4096/token.html?token=rotated-secret'
   const rotated = await workbench.open('target-1', 'codeg')
   assert.equal(rotated.bootstrapRevision, first.bootstrapRevision + 1)
   await workbench.prepareGuest(guest)
-  assert.match(loaded[1], /next=%2Fworkspace(?:&|$)/)
-  assert.doesNotMatch(loaded[1], /filter|thread/)
+  assert.equal(new URL(loaded[2]).searchParams.get('next'), '/workspace?tether_auth_recovery=1')
+  assert.doesNotMatch(loaded[2], /filter|thread/)
 
   currentUrl = 'http://100.64.0.8:4096/workspace?tether_home=1&filter=open#home'
   statusUrl = 'http://100.64.0.8:4201/token.html?token=endpoint-rotation'
@@ -501,8 +581,8 @@ test('same-runtime Codeg refresh preserves the prepared guest and a changed runt
   assert.equal(endpointRotation.bootstrapRevision, rotated.bootstrapRevision + 1)
   const replacementGuest = { session, getURL: () => 'about:blank', async loadURL(url) { loaded.push(url) } }
   await workbench.prepareGuest(replacementGuest)
-  assert.match(loaded[2], /next=%2Fworkspace%3Ftether_home%3D1/)
-  assert.doesNotMatch(loaded[2], /filter=open|#home/)
+  assert.match(loaded[3], /next=%2Fworkspace%3Ftether_home%3D1/)
+  assert.doesNotMatch(loaded[3], /filter=open|#home/)
 })
 
 test('forceBootstrapRevision reopens the same legacy Codeg runtime without relaxing identity checks', async () => {
@@ -534,6 +614,81 @@ test('forceBootstrapRevision reopens the same legacy Codeg runtime without relax
   await workbench.prepareGuest(guest)
   assert.equal(loaded.length, 2)
   assert.match(loaded[1], /token\.html\?token=same-secret/)
+})
+
+test('bound Codeg guest recovers automatically once and can explicitly reopen after a failure', async () => {
+  const session = legacySession()
+  let statusUrl = 'http://100.64.0.8:4096/token.html?token=first-secret'
+  let reads = 0
+  let statusUnavailable = false
+  const workbench = workbenchWith(async (url) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/service_catalog')) return jsonResponse(400, { detail: { code: 'bad_op' } })
+    if (path.endsWith('/agents_runtime_status')) {
+      reads += 1
+      if (statusUnavailable) return jsonResponse(503, { detail: { code: 'unavailable' } })
+      return jsonResponse(200, readyLegacyStatus(statusUrl))
+    }
+    if (path === '/api/networks') return jsonResponse(200, readyNetworks())
+    throw new Error('unexpected request: ' + path)
+  }, { getServiceSession: () => session, getSourceRoute: async () => readyRoute })
+  const first = await workbench.openLegacyCodeg('target-1')
+  assert.equal(first.managedBootstrap, true)
+  const request = 'http://100.64.0.8:4096/workspace?tether_auth_recovery=1#tether_action=refresh_codeg_auth'
+  let current = 'about:blank'
+  let failNavigation = false
+  const loaded = []
+  const guest = { session, getURL: () => current, async loadURL(url) {
+    if (failNavigation) throw new Error('fixture navigation failed before commit')
+    loaded.push(url)
+  } }
+  await workbench.prepareGuest(guest)
+  current = request
+  const before = reads
+  assert.equal(await workbench.recoverGuestAuth(guest, request, false), false)
+  assert.equal(await workbench.recoverGuestAuth(guest, request + '&target=other', true), false)
+  assert.equal(await workbench.recoverGuestAuth({ ...guest }, request, true), false)
+  current = request.replace('100.64.0.8', '100.64.0.9')
+  assert.equal(await workbench.recoverGuestAuth(guest, current, true), false)
+  assert.equal(reads, before)
+
+  current = request
+  statusUrl = 'http://100.64.0.8:4096/token.html?token=second-secret'
+  const outcomes = await Promise.all([
+    workbench.recoverGuestAuth(guest, request, true),
+    workbench.recoverGuestAuth(guest, request, true),
+  ])
+  assert.deepEqual(outcomes, [true, false])
+  assert.equal(reads, before + 1)
+  assert.equal(loaded.length, 2)
+  assert.equal(new URL(loaded[1]).searchParams.get('token'), 'second-secret')
+  assert.equal(await workbench.recoverGuestAuth(guest, request, true), false)
+
+  const reopen = request.replace('refresh_codeg_auth', 'reopen_codeg_workbench')
+  current = reopen + '&target=other'
+  assert.equal(await workbench.recoverGuestAuth(guest, current, true), false)
+  assert.equal(reads, before + 1)
+  current = reopen
+  statusUnavailable = true
+  assert.equal(await workbench.recoverGuestAuth(guest, reopen, true), false)
+  assert.equal(loaded.length, 2)
+  statusUnavailable = false
+  failNavigation = true
+  assert.equal(await workbench.recoverGuestAuth(guest, reopen, true), true)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(loaded.length, 2)
+  failNavigation = false
+  assert.deepEqual(await Promise.all([
+    workbench.recoverGuestAuth(guest, reopen, true),
+    workbench.recoverGuestAuth(guest, reopen, true),
+  ]), [true, false])
+  assert.equal(loaded.length, 3)
+  assert.equal(new URL(loaded[2]).searchParams.get('token'), 'second-secret')
+  assert.deepEqual(await workbench.prepareGuest(guest), { managed: true, prepared: false })
+  current = request
+  assert.equal(await workbench.recoverGuestAuth(guest, request, true), false)
+  assert.equal(session.calls.storage, 0)
+  assert.equal(session.calls.cache, 0)
 })
 
 test('closing legacy Codeg invalidates its catalog and lets the next open choose the modern path', async () => {

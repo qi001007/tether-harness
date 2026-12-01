@@ -1,9 +1,56 @@
+import { DIALOG_TOKENS, MOTION_TOKENS } from './design-tokens.js'
+import { overlayMotionDuration, UI_OVERLAY_MOTION_CSS } from './ui-overlays.js'
+
 // Non-blocking draggable & resizable floating window shell with standalone OS-window support.
 let floatingWindowZSeed = 50
 let floatingWindowOpenCount = 0
 
 export function createFloatingWindow(React) {
   const h = React.createElement
+
+  function MotionDialog({ children, onExited }) {
+    const open = !!children
+    const [retained, setRetained] = React.useState(null)
+    const mounted = !!retained
+    const [shown, setShown] = React.useState(false)
+    React.useLayoutEffect(() => {
+      if (children) setRetained(children)
+    }, [children])
+    React.useEffect(() => {
+      if (open) {
+        if (shown) return undefined
+        let frame = requestAnimationFrame(() => {
+          frame = requestAnimationFrame(() => setShown(true))
+        })
+        return () => cancelAnimationFrame(frame)
+      }
+      if (!mounted) return undefined
+      const timer = setTimeout(() => {
+        setRetained(null)
+        setShown(false)
+        onExited?.()
+      }, overlayMotionDuration(DIALOG_TOKENS.exit))
+      return () => clearTimeout(timer)
+    }, [open, shown, mounted, onExited])
+    const content = children || retained
+    if (!content) return null
+    const visible = open && shown
+    const duration = (open ? DIALOG_TOKENS.enter : DIALOG_TOKENS.exit) + ' var(--tether-ease, ' + DIALOG_TOKENS.ease + ')'
+    const transform = visible || !overlayMotionDuration(DIALOG_TOKENS.exit) ? 'none' : 'translate3d(0, 6px, 0) scale(0.98)'
+    const panel = content.props.children
+    const backdropClass = ['tether-ui-dialog-backdrop', 'tether-dialog-backdrop', content.props.className].filter(Boolean).join(' ')
+    const panelClass = ['tether-ui-dialog-panel', 'tether-dialog-surface', panel && panel.props && panel.props.className].filter(Boolean).join(' ')
+    return h(React.Fragment, null,
+      h('style', null, UI_OVERLAY_MOTION_CSS),
+      React.cloneElement(content, {
+        className: backdropClass,
+        inert: open ? undefined : '',
+        style: { ...content.props.style, opacity: visible ? 1 : 0, transition: 'opacity ' + duration }
+      }, React.cloneElement(panel, {
+        className: panelClass,
+        style: { ...panel.props.style, transform, transition: 'opacity ' + duration + ', transform ' + duration }
+      })))
+  }
 
   function windowControlIcon(kind) {
     return h('svg', {
@@ -28,6 +75,9 @@ export function createFloatingWindow(React) {
     topOffset = 40,
     disabledClose = false,
     standalone = false,
+    animated = true,
+    closeRequested = false,
+    closeResetKey,
     windowControls = null,
     windowMaximized = false,
     resizable = true,
@@ -41,6 +91,40 @@ export function createFloatingWindow(React) {
       floatingWindowZSeed += 1
       return floatingWindowZSeed
     })
+    const [visible, setVisible] = React.useState(false)
+    const [closing, setClosing] = React.useState(false)
+    const closeTimerRef = React.useRef(null)
+    const closeRequestedRef = React.useRef(false)
+    const closeControlRef = React.useRef({ onClose, disabledClose })
+    closeControlRef.current = { onClose, disabledClose }
+    React.useLayoutEffect(() => {
+      if (!closeRequestedRef.current) return
+      clearTimeout(closeTimerRef.current)
+      closeRequestedRef.current = false
+      setClosing(false)
+    }, [closeResetKey])
+    React.useEffect(() => {
+      if (!animated) return undefined
+      const timer = standalone ? null : setTimeout(() => setVisible(true), 0)
+      return () => {
+        clearTimeout(timer)
+        if (closeTimerRef.current !== null) clearTimeout(closeTimerRef.current)
+      }
+    }, [animated, standalone])
+    const requestClose = React.useCallback(() => {
+      const control = closeControlRef.current
+      if (control.disabledClose || !control.onClose || closeRequestedRef.current) return
+      closeRequestedRef.current = true
+      if (!animated) { control.onClose(); return }
+      setClosing(true)
+      closeTimerRef.current = setTimeout(
+        () => control.onClose(),
+        overlayMotionDuration(MOTION_TOKENS.fast)
+      )
+    }, [animated])
+    React.useEffect(() => {
+      if (closeRequested) requestClose()
+    }, [closeRequested, requestClose])
     const [offset, setOffset] = React.useState(() => {
       if (standalone) return { x: 0, y: 0 }
       const slot = floatingWindowOpenCount
@@ -73,12 +157,12 @@ export function createFloatingWindow(React) {
         if (event.key !== 'Escape' || disabledClose) return
         if (floatingWindowZSeed === zIndex && onClose) {
           event.stopPropagation()
-          onClose()
+          requestClose()
         }
       }
       window.addEventListener('keydown', onKeyDown)
       return () => window.removeEventListener('keydown', onKeyDown)
-    }, [standalone, zIndex, disabledClose, onClose])
+    }, [standalone, zIndex, disabledClose, onClose, requestClose])
 
     const startDrag = (event) => {
       if (standalone || event.button !== 0) return
@@ -178,6 +262,12 @@ export function createFloatingWindow(React) {
     const line = 'var(--dsw-alias-border-l1, rgba(9, 30, 66, 0.10))'
     const ink = 'var(--dsw-alias-label-primary, #101828)'
     const mute = 'var(--dsw-alias-label-tertiary, #667085)'
+    const shown = (standalone || visible) && !closing
+    const motionDuration = closing ? MOTION_TOKENS.fast : MOTION_TOKENS.normal
+    const offsetTransform = 'translate3d(' + Math.round(offset.x) + 'px, ' + Math.round(offset.y) + 'px, 0)'
+    const frameTransform = offsetTransform + (shown
+      ? ' translate3d(0, 0, 0) scale(1)'
+      : ' translate3d(0, 8px, 0) scale(0.99)')
 
     const captionButton = (action, label, kind) => h('button', {
       type: 'button',
@@ -185,7 +275,7 @@ export function createFloatingWindow(React) {
       'aria-label': label,
       className: 'tether-window-control' + (action === 'close' ? ' tether-window-close' : ''),
       onClick: () => {
-        if (action === 'close' && onClose) { onClose(); return }
+        if (action === 'close' && onClose) { requestClose(); return }
         if (windowControls && typeof windowControls.action === 'function') {
           windowControls.action(action).catch(() => {})
         }
@@ -234,7 +324,7 @@ export function createFloatingWindow(React) {
       ) : (onClose ? h('button', {
         type: 'button',
         disabled: disabledClose,
-        onClick: onClose,
+        onClick: requestClose,
         title: '关闭',
         'aria-label': '关闭',
         className: 'tether-hover',
@@ -272,6 +362,8 @@ export function createFloatingWindow(React) {
         ref: frameRef,
         role: 'dialog',
         'aria-label': ariaLabel || title || '窗口',
+        className: 'tether-floating-window',
+        inert: closing ? '' : undefined,
         style: {
           position: 'fixed',
           inset: 0,
@@ -279,9 +371,15 @@ export function createFloatingWindow(React) {
           flexDirection: 'column',
           overflow: 'hidden',
           background: bg,
-          color: ink
+          color: ink,
+          ...(animated ? {
+            opacity: shown ? 1 : 0,
+            transform: overlayMotionDuration(motionDuration) ? frameTransform : undefined,
+            pointerEvents: closing ? 'none' : 'auto',
+            transition: 'opacity ' + motionDuration + ' var(--tether-ease, ' + MOTION_TOKENS.ease + '), transform ' + motionDuration + ' var(--tether-ease, ' + MOTION_TOKENS.ease + ')'
+          } : {})
         }
-      }, headerEl, bodyEl, footer || null)
+      }, h('style', null, UI_OVERLAY_MOTION_CSS), headerEl, bodyEl, footer || null)
     }
 
     const resizeHandles = resizable ? [
@@ -307,14 +405,16 @@ export function createFloatingWindow(React) {
         boxSizing: 'border-box'
       }
     },
+      h('style', null, UI_OVERLAY_MOTION_CSS),
       h('section', {
         ref: frameRef,
         role: 'dialog',
         'aria-label': ariaLabel || title || '浮窗',
+        className: 'tether-floating-window',
         onPointerDown: bringToFront,
         style: {
           position: 'relative',
-          pointerEvents: 'auto',
+          pointerEvents: closing ? 'none' : 'auto',
           width: size ? size.width : width,
           ...(size ? { height: size.height } : (height ? { height } : {})),
           maxWidth: 'calc(100% - 16px)',
@@ -327,8 +427,9 @@ export function createFloatingWindow(React) {
           color: ink,
           border: '1px solid var(--tether-glass-border, ' + line + ')',
           boxShadow: 'var(--tether-glass-shadow, 0 20px 56px rgba(16, 24, 40, 0.22), 0 4px 12px rgba(16, 24, 40, 0.10))',
-          ...(offset.x !== 0 || offset.y !== 0 ? { transform: 'translate3d(' + Math.round(offset.x) + 'px, ' + Math.round(offset.y) + 'px, 0)' } : {}),
-          transition: dragging || resizing ? 'none' : 'box-shadow 150ms var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1))'
+          opacity: shown ? 1 : 0,
+          transform: frameTransform,
+          transition: dragging || resizing ? 'none' : 'opacity ' + motionDuration + ' var(--tether-ease, ' + MOTION_TOKENS.ease + '), transform ' + motionDuration + ' var(--tether-ease, ' + MOTION_TOKENS.ease + '), box-shadow ' + MOTION_TOKENS.fast + ' var(--tether-ease, ' + MOTION_TOKENS.ease + ')'
         }
       },
         headerEl,
@@ -353,5 +454,5 @@ export function createFloatingWindow(React) {
     )
   }
 
-  return { FloatingWindow }
+  return { FloatingWindow, MotionDialog }
 }

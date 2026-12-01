@@ -1,6 +1,7 @@
 import { AGENT_ICONS } from './agent-icons.js'
 import { readCatalog, writeCatalog } from './agent-cache.js'
 import { AgentAccountsPanel } from './agent-accounts-panel.js'
+import { createUiOverlays } from './ui-overlays.js'
 
 const toDraft = (agent) => ({
   name: agent.name, command: agent.command, argsText: (agent.args || []).join(' '),
@@ -21,6 +22,9 @@ export function AgentCatalogView({ React, Glyph, post, C, device, onClose, onLog
   const [selectedId, setSelectedId] = React.useState(seedAgent ? seedAgent.id : '')
   const [draft, setDraft] = React.useState(seedAgent ? toDraft(seedAgent) : null)
   const [editor, setEditor] = React.useState(null)
+  const { ModalDialog } = React.useMemo(() => createUiOverlays(React), [React])
+  const editorSnapshotRef = React.useRef(null)
+  if (editor) editorSnapshotRef.current = editor
   const agents = (catalog && catalog.agents) || []
   const selected = agents.find((item) => item.id === selectedId) || null
 
@@ -180,11 +184,11 @@ export function AgentCatalogView({ React, Glyph, post, C, device, onClose, onLog
   }
 
   const field = {
-    height: 30, boxSizing: 'border-box', border: '1px solid rgba(9,30,66,.14)',
-    borderRadius: 7, padding: '0 9px', background: C.bg, color: C.ink, fontSize: 12, outline: 'none'
+    height: 30, boxSizing: 'border-box', border: '1px solid var(--tether-dialog-border, rgba(9,30,66,.14))',
+    borderRadius: 6, padding: '0 9px', background: C.bg, color: C.ink, fontSize: 12, outline: 'none'
   }
   const primary = {
-    height: 30, padding: '0 12px', border: 0, borderRadius: 7, fontSize: 12,
+    height: 30, padding: '0 12px', border: 0, borderRadius: 6, fontSize: 12,
     cursor: 'pointer', color: '#fff', background: C.blue
   }
   const iconFor = (agent) => AGENT_ICONS[agent.icon]
@@ -280,26 +284,30 @@ export function AgentCatalogView({ React, Glyph, post, C, device, onClose, onLog
         style: { ...primary, marginLeft: 'auto', opacity: busy || !draft.name.trim() || !draft.command.trim() ? 0.5 : 1 } },
         busy ? '保存中…' : '保存'))) : h('div', { style: { margin: 'auto', color: C.mute, fontSize: 12 } }, '')
 
-  const modal = editor ? h('div', {
-    style: { position: 'fixed', inset: 0, zIndex: 120, display: 'grid', placeItems: 'center', background: 'rgba(16,24,40,.35)' },
-    onPointerDown: (event) => { if (event.target === event.currentTarget) setEditor(null) }
-  },
-    h('form', { onSubmit: saveAdd, style: { width: 520, maxWidth: 'calc(100vw - 32px)', maxHeight: 'calc(100vh - 80px)', overflow: 'auto',
-      background: C.layer1 || C.bg, borderRadius: 14, boxShadow: C.shadow, padding: 18, display: 'grid', gap: 12 } },
-      h('div', { style: { fontSize: 15, fontWeight: 600 } }, '添加 Agent'),
-      h('label', { style: { display: 'grid', gap: 4, fontSize: 11.5, color: C.sub } }, '名称',
-        h('input', { value: editor.name, autoFocus: true, onChange: (event) => setEditor({ ...editor, name: event.target.value }),
-          style: { ...field, height: 32, fontSize: 13 } })),
-      h('label', { style: { display: 'grid', gap: 4, fontSize: 11.5, color: C.sub } }, '命令',
-        h('input', { value: editor.command, onChange: (event) => setEditor({ ...editor, command: event.target.value }),
-          style: { ...field, height: 32, fontSize: 13, fontFamily: 'Consolas, monospace' } })),
-      h('label', { style: { display: 'grid', gap: 4, fontSize: 11.5, color: C.sub } }, '参数',
-        h('input', { value: editor.argsText, onChange: (event) => setEditor({ ...editor, argsText: event.target.value }),
-          style: { ...field, height: 32, fontSize: 12, fontFamily: 'Consolas, monospace' } })),
-      h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
-        h('button', { type: 'button', onClick: () => setEditor(null), style: { ...field, cursor: 'pointer' } }, '取消'),
-        h('button', { type: 'submit', disabled: busy || !editor.name.trim() || !editor.command.trim(),
-          style: { ...primary, opacity: busy || !editor.name.trim() || !editor.command.trim() ? 0.5 : 1 } }, busy ? '保存中…' : '保存')))) : null
+  const activeEditor = editor || editorSnapshotRef.current
+  const modal = h(ModalDialog, {
+    open: !!editor,
+    onClose: () => setEditor(null),
+    onExited: () => { editorSnapshotRef.current = null },
+    label: '添加 Agent',
+    width: 'min(520px, calc(100vw - 32px))',
+    maxHeight: 'calc(100vh - 80px)',
+    panelStyle: { padding: 16 }
+  }, activeEditor ? h('form', { onSubmit: saveAdd, style: { display: 'grid', gap: 12 } },
+    h('div', { style: { fontSize: 15, fontWeight: 600, color: 'var(--tether-dialog-ink, ' + C.ink + ')', textAlign: 'left' } }, '添加 Agent'),
+    h('label', { style: { display: 'grid', gap: 4, fontSize: 11.5, color: C.sub } }, '名称',
+      h('input', { value: activeEditor.name, autoFocus: true, onChange: (event) => setEditor({ ...activeEditor, name: event.target.value }),
+        style: { ...field, height: 32, fontSize: 13 } })),
+    h('label', { style: { display: 'grid', gap: 4, fontSize: 11.5, color: C.sub } }, '命令',
+      h('input', { value: activeEditor.command, onChange: (event) => setEditor({ ...activeEditor, command: event.target.value }),
+        style: { ...field, height: 32, fontSize: 13, fontFamily: 'Consolas, monospace' } })),
+    h('label', { style: { display: 'grid', gap: 4, fontSize: 11.5, color: C.sub } }, '参数',
+      h('input', { value: activeEditor.argsText, onChange: (event) => setEditor({ ...activeEditor, argsText: event.target.value }),
+        style: { ...field, height: 32, fontSize: 12, fontFamily: 'Consolas, monospace' } })),
+    h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 } },
+      h('button', { type: 'button', onClick: () => setEditor(null), className: 'tether-dialog-btn-cancel', style: { height: 30, borderRadius: 6, cursor: 'pointer' } }, '取消'),
+      h('button', { type: 'submit', disabled: busy || !activeEditor.name.trim() || !activeEditor.command.trim(),
+        style: { ...primary, opacity: busy || !activeEditor.name.trim() || !activeEditor.command.trim() ? 0.5 : 1 } }, busy ? '保存中…' : '保存'))) : null)
 
   return h('div', { style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10, background: C.bg } },
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto' } },

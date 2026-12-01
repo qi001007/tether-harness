@@ -1,7 +1,7 @@
 "use client"
 
-import { memo, useCallback, useEffect, useMemo, useRef } from "react"
-import { Reorder } from "motion/react"
+import { memo, useCallback, useEffect, useRef } from "react"
+import { Reorder, useReducedMotion } from "motion/react"
 import type { PanInfo } from "motion/react"
 import { Terminal, X } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -22,6 +22,7 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
+import { tabLayoutTransition } from "@/lib/tether-tab-motion.mjs"
 import { useLongPressDrag } from "@/hooks/use-long-press-drag"
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
 import type { SplitDirection } from "@/lib/tab-group-layout"
@@ -232,7 +233,7 @@ export const TabItem = memo(function TabItem({
     if (target) onMoveToGroup(tab.id, target.groupId)
   }, [moveTargets, onMoveToGroup, tab.id])
 
-  const whileDrag = useMemo(() => ({ scale: 1.03 }), [])
+  const layoutTransition = tabLayoutTransition(useReducedMotion())
 
   return (
     <Reorder.Item
@@ -243,9 +244,8 @@ export const TabItem = memo(function TabItem({
       drag="x"
       dragControls={dragControls}
       dragListener={!isCoarsePointer}
-      whileDrag={whileDrag}
       layout="position"
-      transition={{ layout: { duration: 0.14, ease: [0.22, 1, 0.36, 1] } }}
+      transition={layoutTransition}
       {...restGestureHandlers}
       onDragStart={handleDragStart}
       onDrag={onTabDrag ? handleDragMove : undefined}
@@ -269,7 +269,7 @@ export const TabItem = memo(function TabItem({
         // seat is never covered by a hovered neighbour's flare. Standalone: rounded
         // pill, intrinsic size + horizontal scroll (mobile).
         embedded
-          ? "browser-tab-item min-w-0 grow-0 shrink basis-48 data-[active=true]:z-10"
+          ? "browser-tab-item data-[active=true]:z-10"
           : "rounded-full shrink-0",
         !isCoarsePointer &&
           (embedded
@@ -315,7 +315,7 @@ export const TabItem = memo(function TabItem({
                     // `browser-tab-content` is the hover anchor for the label's
                     // state-driven fade (globals.css `.browser-tab-content:hover`
                     // widens the mask so the close button never covers the title).
-                    "browser-tab-content w-full min-w-0 overflow-hidden rounded-t-lg px-2 pb-1.5",
+                    "browser-tab-content",
                     isActive
                       ? "bg-background ws-transparent-bg text-foreground"
                       : "isolate browser-tab-hover text-muted-foreground hover:text-foreground ws-strip-line",
@@ -328,31 +328,35 @@ export const TabItem = memo(function TabItem({
                   ]
             )}
           >
-            {tab.kind === "terminal" ? (
-              <Terminal
-                aria-hidden
-                className="size-3.5 shrink-0 text-muted-foreground"
-              />
-            ) : (
-              <ConversationStatusDot
-                status={tab.status as ConversationStatus | undefined}
-              />
-            )}
-            <span
-              className={cn(
-                // Embedded: grow + shrink as the tab tightens, but instead of an
-                // ellipsis the overflowing title fades out on the right
-                // (browser-tab-label mask) — dissolving toward the close button so
-                // the whole width is used. Standalone: ellipsis cap in the scroll row.
-                embedded
-                  ? "min-w-0 flex-1 overflow-hidden whitespace-nowrap browser-tab-label"
-                  : "truncate max-w-[8.75rem]",
-                !tab.isPinned && "[font-style:oblique]"
-              )}
-              title={tooltip}
-            >
-              {tab.title}
-            </span>
+            <div className={embedded ? "browser-tab-follow-clip" : "contents"}>
+              <div className={embedded ? "browser-tab-follow" : "contents"}>
+                {tab.kind === "terminal" ? (
+                  <Terminal
+                    aria-hidden
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                ) : (
+                  <ConversationStatusDot
+                    status={tab.status as ConversationStatus | undefined}
+                  />
+                )}
+                <span
+                  className={cn(
+                    // Embedded: grow + shrink as the tab tightens, but instead of an
+                    // ellipsis the overflowing title fades out on the right
+                    // (browser-tab-label mask) — dissolving toward the close button so
+                    // the whole width is used. Standalone: ellipsis cap in the scroll row.
+                    embedded
+                      ? "browser-tab-label"
+                      : "truncate max-w-[8.75rem]",
+                    !tab.isPinned && "[font-style:oblique]"
+                  )}
+                  title={tooltip}
+                >
+                  {tab.title}
+                </span>
+              </div>
+            </div>
             <button
               type="button"
               className={cn(
@@ -366,7 +370,7 @@ export const TabItem = memo(function TabItem({
                 // the title). Pointer events are gated off while hidden so it can't
                 // eat clicks. Standalone: an in-flow chip in the scroll row.
                 embedded
-                  ? "absolute right-2 top-0 bottom-1.5 my-auto flex h-4 w-4 items-center justify-center"
+                  ? "browser-tab-close"
                   : "shrink-0 p-0.5",
                 isActive
                   ? "opacity-100"

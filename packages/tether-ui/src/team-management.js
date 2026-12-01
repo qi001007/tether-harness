@@ -1,8 +1,10 @@
 import { createUiControls } from './ui-controls.js'
+import { createUiOverlays } from './ui-overlays.js'
 
 export function createTeamManagementPage(React) {
   const h = React.createElement
   const { StyledSelect, StyledCheckbox, SegmentedControl } = createUiControls(React)
+  const { ConfirmDialog, useConfirmDialog } = createUiOverlays(React)
   const PERMISSIONS = [
     ['files.read', '文件读取'],
     ['files.write', '文件写入'],
@@ -33,6 +35,7 @@ export function createTeamManagementPage(React) {
     const [permissions, setPermissions] = React.useState(['files.read'])
     const [allowedRoots, setAllowedRoots] = React.useState('')
     const requestEpoch = React.useRef(0)
+    const { confirmAction, confirmDialogProps } = useConfirmDialog()
     const selectedTeam = teams.find((team) => team.team_id === teamId) || null
     const ownDevices = devices.filter((device) => device && device.device_id && device.owner_id === userId)
     const ownerDeviceById = new Map(ownDevices.map((device) => [device.device_id, device]))
@@ -120,9 +123,17 @@ export function createTeamManagementPage(React) {
         if (onStateChanged) await onStateChanged()
       })
     }
-    const removeMember = (member) => {
+    const removeMember = async (member) => {
       if (!teamId || !member || member.role === 'owner') return
-      if (!window.confirm(member.user_id === userId ? '退出此团队？当前共享设备权限会随成员关系撤销。' : '移除此团队成员？其共享设备权限会随成员关系撤销。')) return
+      const leaving = member.user_id === userId
+      if (!(await confirmAction({
+        title: leaving ? '退出此团队' : '移除团队成员',
+        message: leaving
+          ? '确定退出此团队？当前共享设备权限会随成员关系撤销。'
+          : '确定移除此团队成员？其共享设备权限会随成员关系撤销。',
+        confirmLabel: leaving ? '退出团队' : '移除',
+        danger: true
+      }))) return
       void act(async () => {
         await send('/api/teams/' + encodeURIComponent(teamId) + '/members/' + encodeURIComponent(member.user_id), 'DELETE')
         if (member.user_id === userId) await refresh('')
@@ -150,8 +161,13 @@ export function createTeamManagementPage(React) {
         if (onStateChanged) await onStateChanged()
       })
     }
-    const revokeShare = (share) => {
-      if (!window.confirm('撤销此设备分享？队友将失去对应的访问权限。')) return
+    const revokeShare = async (share) => {
+      if (!(await confirmAction({
+        title: '撤销设备分享',
+        message: '确定撤销此设备分享？队友将失去对应的访问权限。',
+        confirmLabel: '撤销分享',
+        danger: true
+      }))) return
       void act(async () => {
         await send('/api/teams/' + encodeURIComponent(teamId) + '/shares/' + encodeURIComponent(share.device_id), 'DELETE')
         await refresh(teamId)
@@ -167,22 +183,22 @@ export function createTeamManagementPage(React) {
       label: (team.name || team.team_id) + ' · ' + roleName(team.role)
     }))
     const sectionTitle = (title, detail) => h('div', { style: { display: 'grid', gap: 3, marginBottom: 9 } },
-      h('strong', { style: { color: '#344054', fontSize: 12.5 } }, title), detail ? h('span', { style: style.muted }, detail) : null)
-    const memberRows = members.map((member) => h('div', { key: member.user_id, style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 34, borderTop: '1px solid #f2f4f7' } },
-      h('span', { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#344054', fontSize: 12 } },
+      h('strong', { style: { color: 'var(--dsw-alias-label-primary, #344054)', fontSize: 12.5 } }, title), detail ? h('span', { style: style.muted }, detail) : null)
+    const memberRows = members.map((member) => h('div', { key: member.user_id, style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 34, borderTop: '1px solid var(--dsw-alias-border-l1, #f2f4f7)' } },
+      h('span', { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary, #344054)', fontSize: 12 } },
         member.display_name || member.email || member.user_id, member.user_id === userId ? ' · 你' : ''),
-      h('span', { style: { color: '#667085', fontSize: 11 } }, roleName(member.role)),
-      (manager || member.user_id === userId) && member.role !== 'owner' ? h('button', { type: 'button', disabled: busy, onClick: () => removeMember(member), style: style.button },
+      h('span', { style: { color: 'var(--dsw-alias-label-tertiary, #667085)', fontSize: 11 } }, roleName(member.role)),
+      (manager || member.user_id === userId) && member.role !== 'owner' ? h('button', { type: 'button', disabled: busy, onClick: () => { void removeMember(member) }, style: style.button },
         member.user_id === userId ? '退出团队' : '移除') : null))
     const shareRows = shares.map((share) => {
       const device = devices.find((item) => item.device_id === share.device_id)
       const mayRevoke = manager || (device && device.owner_id === userId)
       return h('div', { key: share.device_id, style: { ...style.card, display: 'grid', gap: 7 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          h('span', { style: { flex: '1 1 auto', color: '#344054', fontSize: 12, fontWeight: 600 } }, device && (device.name || device.device_id) || share.device_id),
-          mayRevoke ? h('button', { type: 'button', disabled: busy, onClick: () => revokeShare(share), style: { ...style.button, color: '#b42318' } }, '撤销分享') : null),
+          h('span', { style: { flex: '1 1 auto', color: 'var(--dsw-alias-label-primary, #344054)', fontSize: 12, fontWeight: 600 } }, device && (device.name || device.device_id) || share.device_id),
+          mayRevoke ? h('button', { type: 'button', disabled: busy, onClick: () => { void revokeShare(share) }, style: { ...style.button, color: 'var(--dsw-alias-state-error-primary, #b42318)' } }, '撤销分享') : null),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5 } }, (share.permissions || []).map((permission) => h('span', {
-          key: permission, style: { padding: '2px 6px', borderRadius: 5, background: '#f2f4f7', color: '#475467', fontSize: 10.5 }
+          key: permission, style: { padding: '2px 6px', borderRadius: 5, background: 'var(--dsw-alias-interactive-bg-hover, #f2f4f7)', color: 'var(--dsw-alias-label-secondary, #475467)', fontSize: 10.5 }
         }, permissionLabel(permission)))),
         (share.allowed_roots || []).length ? h('div', { style: { ...style.muted, overflowWrap: 'anywhere' } }, '文件范围：' + share.allowed_roots.join(' · ')) : null)
     })
@@ -272,7 +288,8 @@ export function createTeamManagementPage(React) {
           sectionTitle('已共享设备'),
           shareRows.length ? h('div', { style: { display: 'grid', gap: 8 } }, shareRows) : h('div', { style: style.muted }, '暂无'))
       ) : null,
-      !teams.length ? h('div', { style: style.muted }, '暂无团队') : null
+      !teams.length ? h('div', { style: style.muted }, '暂无团队') : null,
+      h(ConfirmDialog, confirmDialogProps)
     )
   }
 

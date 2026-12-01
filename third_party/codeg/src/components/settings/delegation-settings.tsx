@@ -72,6 +72,7 @@ function sameDefaults(
   return true
 }
 
+// This counts nested delegation levels below the root, regardless of how many agents run at each level.
 const DEPTH_MIN = 1
 const DEPTH_MAX = 8
 const DEFAULT_CACHE_MB = 512
@@ -122,6 +123,7 @@ export function DelegationSettingsSection() {
    * it on and broadcast, then the late reply would switch it back). */
   const [persisted, setPersisted] = useState<DelegationSettings | null>(null)
   const [tab, setTab] = useState<DelegationTab>("general")
+  const settingsUnavailable = loading || loadError !== null
 
   useEffect(() => {
     let cancelled = false
@@ -326,7 +328,7 @@ export function DelegationSettingsSection() {
                   id="delegation-enabled"
                   checked={enabled}
                   onCheckedChange={setEnabled}
-                  disabled={loading}
+                  disabled={settingsUnavailable}
                 />
               }
             />
@@ -356,7 +358,7 @@ export function DelegationSettingsSection() {
                   max={DEPTH_MAX}
                   value={depth}
                   onChange={(e) => setDepth(Number(e.target.value))}
-                  disabled={loading || !enabled}
+                  disabled={settingsUnavailable || !enabled}
                   className="h-8 w-24 bg-background text-xs"
                 />
               }
@@ -381,7 +383,7 @@ export function DelegationSettingsSection() {
                     // unlimited.
                     setCacheMb(raw === "" ? NaN : Number(raw))
                   }}
-                  disabled={loading || !enabled}
+                  disabled={settingsUnavailable || !enabled}
                   className="h-8 w-24 bg-background text-xs"
                 />
               }
@@ -393,8 +395,8 @@ export function DelegationSettingsSection() {
           <DelegationAgentDefaultsPanel
             value={agentDefaults}
             onChange={setAgentDefaults}
-            disabled={loading || !enabled}
-            delegationEnabled={loading ? null : enabled}
+            disabled={settingsUnavailable || !enabled}
+            delegationEnabled={settingsUnavailable ? null : enabled}
             onShowGeneral={() => setTab("general")}
           />
         </TabsContent>
@@ -415,7 +417,7 @@ export function DelegationSettingsSection() {
         <SettingsSaveBar
           onSave={() => void save()}
           saving={saving}
-          disabled={loading}
+          disabled={settingsUnavailable}
           label={t("save")}
           savingLabel={t("saving")}
         />

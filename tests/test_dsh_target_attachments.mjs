@@ -370,6 +370,20 @@ async function flush(times = 6) {
   for (let index = 0; index < times; index += 1) await new Promise((resolve) => setImmediate(resolve))
 }
 
+// The shared dialog keeps its exit motion (MOTION_TOKENS.fast, 150 ms) before
+// reporting the cancel, so wait for it out by polling real time rather than
+// pinning an exact frame count.
+async function waitForDialogClose(harness, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs
+  let tree = harness.render()
+  while (findElement(tree, (node) => node.props?.role === 'dialog')) {
+    if (Date.now() > deadline) return tree
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    tree = harness.render()
+  }
+  return tree
+}
+
 function installFakeDocument() {
   const listeners = []
   const document = {
@@ -451,7 +465,8 @@ test('the native plus opens the one modal explorer and a composer drop is saved 
     assert.equal(shared.props.multiple, true)
 
     findElement(tree, (node) => node.props?.['aria-label'] === '关闭').props.onClick()
-    tree = harness.render()
+    // Closing plays a 150 ms exit (MOTION_TOKENS.fast) before onDone fires.
+    tree = await waitForDialogClose(harness)
     assert.equal(findElement(tree, (node) => node.props?.role === 'dialog'), null, 'the close control dismisses the dialog')
 
     tree = await openPicker(harness)
@@ -508,7 +523,7 @@ test('choosing a file reads its bytes from the target device fs API and passes t
     assert.ok(reads.every((request) => request.body.path === 'C:\\work\\session-workspace\\photo.PNG'))
     assert.ok(reads.every((request) => request.body.limit <= DSH_TARGET_ATTACHMENT_CHUNK))
     assert.equal(file.chunks.length, 1, 'the slices are decoded into one attachment buffer')
-    assert.equal(findElement(harness.render(), (node) => node.props?.role === 'dialog'), null, 'a picked file closes the dialog')
+    assert.equal(findElement(await waitForDialogClose(harness), (node) => node.props?.role === 'dialog'), null, 'a picked file closes the dialog')
   } finally {
     harness.dispose()
   }

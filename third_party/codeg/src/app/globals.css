@@ -53,7 +53,18 @@
   --tether-text-title-sm: 15px;
   --tether-text-title-lg: 18px;
   --tether-icon-stroke: 1.75;
+  --tether-icon-nav: 1.125rem;
+  --tether-radius-control: 6px;
+  --tether-radius-modal: 16px;
+  --tether-motion-fast: 150ms;
+  --tether-motion-normal: 200ms;
+  --tether-motion-modal-enter: 180ms;
+  --tether-motion-modal-exit: 140ms;
   --tether-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --tether-feedback-success: 2500ms;
+  --tether-feedback-info: 3000ms;
+  --tether-feedback-warning: 6000ms;
+  --tether-feedback-error: 12000ms;
 
   /* Workspace 背景图片：面板半透明度与磨砂强度。仅当 <html data-workspace-bg="on">
      时下方 .ws-surface* 规则才消费它们；未启用背景图时这些变量存在但无副作用。
@@ -1689,22 +1700,99 @@
      故不进本 @supports，老引擎照常渲染。 */
 }
 
-/* Liquid glass floating popover/toolbar surface (owner-ui-design rule 7) */
-.tether-glass {
-  background: color-mix(in oklab, var(--popover) 84%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  backdrop-filter: blur(16px) saturate(160%);
-  border: 1px solid color-mix(in oklab, var(--foreground) 9%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.5),
-    0 12px 32px rgba(15, 23, 42, 0.12),
-    0 2px 6px rgba(15, 23, 42, 0.06);
+@layer components {
+  .tether-dialog-surface {
+    border-radius: var(--tether-radius-modal, 16px);
+    background: rgba(255, 255, 255, 0.72);
+    background: color-mix(in oklab, var(--background) 70%, transparent);
+    color: var(--foreground);
+    border: 1px solid rgba(255, 255, 255, 0.58);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    backdrop-filter: blur(24px) saturate(180%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.82),
+      0 0 0 1px rgba(15, 23, 42, 0.08),
+      0 24px 48px -12px rgba(15, 23, 42, 0.22),
+      0 6px 16px rgba(15, 23, 42, 0.08);
+  }
+
+  .dark .tether-dialog-surface,
+  [data-ds-dark-theme] .tether-dialog-surface {
+    background: rgba(37, 41, 49, 0.66);
+    background: color-mix(in oklab, var(--popover) 66%, transparent);
+    color: var(--foreground);
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      0 0 0 1px rgba(0, 0, 0, 0.35),
+      0 26px 56px -12px rgba(0, 0, 0, 0.62),
+      0 6px 16px rgba(0, 0, 0, 0.36);
+  }
 }
-.dark .tether-glass {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 16px 36px rgba(0, 0, 0, 0.44),
-    0 2px 8px rgba(0, 0, 0, 0.24);
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="dialog-overlay"],
+  [data-slot="dialog-content"],
+  [data-slot="alert-dialog-overlay"],
+  [data-slot="alert-dialog-content"] {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.tether-context-menu {
+  max-height: var(--radix-context-menu-content-available-height);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.tether-explorer-tree {
+  --tether-tree-indent: 14px;
+  --tether-tree-inset: 6px;
+  --tether-tree-row-height: 26px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+
+.tether-explorer-tree-row,
+.tether-explorer-tree-header {
+  width: 100%;
+  min-width: 0;
+  height: var(--tether-tree-row-height);
+  line-height: var(--tether-tree-row-height);
+  padding-block: 0;
+  gap: 7px;
+  border-radius: var(--tether-radius-control);
+  white-space: nowrap;
+  contain: layout style;
+}
+
+.tether-explorer-tree-row {
+  overflow: hidden;
+}
+
+.tether-explorer-tree-row[aria-selected="true"],
+[aria-selected="true"] > .tether-explorer-tree-row {
+  background: var(--accent);
+}
+
+.tether-explorer-tree-chevron {
+  width: 18px;
+  height: 12px;
+  flex: 0 0 18px;
+}
+
+.tether-explorer-tree-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.tether-explorer-tree [data-slot="file-tree-name"] {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Native fallback for containers that cannot use OverlayScrollbars (e.g. virtua) */
@@ -1804,6 +1892,13 @@
     background-color: var(--fl-bg-dark);
     color: var(--fl-fg-dark);
     border-color: var(--fl-border-dark);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-sidebar-motion-row] {
+    transform: none !important;
+    opacity: 1 !important;
   }
 }
 
@@ -2950,8 +3045,8 @@
    never animates the nested vertical (terminal) group, and vice versa. */
 .panel-slide-animating > [data-panel] {
   transition:
-    flex-grow 240ms ease-out,
-    flex-basis 240ms ease-out;
+    flex-grow var(--tether-motion-fast) var(--tether-ease),
+    flex-basis var(--tether-motion-fast) var(--tether-ease);
 }
 
 /* The top strips' corner reserves (`ChromeReserve`) slide with the side
@@ -2964,7 +3059,15 @@
    chrome-reserve-slide-source.test.ts. */
 .panel-slide-animating[data-panel-group-direction="horizontal"]
   .chrome-reserve {
-  transition: width 240ms ease-out;
+  transition: width var(--tether-motion-fast) var(--tether-ease);
+}
+
+.panel-slide-animating:has([data-resize-handle-state="drag"]) > [data-panel],
+.panel-slide-animating[data-panel-group-direction="horizontal"]:has(
+    [data-resize-handle-state="drag"]
+  )
+  .chrome-reserve {
+  transition: none;
 }
 
 /* The reserve selector is repeated in full: a shorter one would lose to the
@@ -3582,9 +3685,6 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    adjacent-sibling selectors — no :has(), so it is robust across webviews.
    Tone: `--border` off-image; boosted to `--ws-chrome-border` under a workspace
    background so it matches the tab arch / strip-line border (rule below). */
-.browser-tab-item {
-  position: relative;
-}
 .browser-tab-item::before {
   content: "";
   position: absolute;
@@ -3606,6 +3706,18 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   opacity: 0;
 }
 
+.tether-tab-strip {
+  flex: 1;
+  height: 100%;
+}
+
+.tether-tab-strip-controls {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: stretch;
+}
+
 .tab-strip-tail::before {
   content: "";
   position: absolute;
@@ -3619,71 +3731,15 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   transition: opacity 150ms ease;
   pointer-events: none;
 }
-.browser-tab-item[data-active="true"] + .tab-strip-tail::before,
-.browser-tab-item:hover + .tab-strip-tail::before {
-  opacity: 0;
-}
-
 [data-workspace-bg="on"] .browser-tab-item::before,
 [data-workspace-bg="on"] .tab-strip-tail::before {
   background: var(--ws-chrome-border);
   opacity: 1;
 }
 
-/* Embedded tab label — no ellipsis: fade the right edge so an overflowing title
-   dissolves instead of hard-cutting with "…". Pairs with `overflow-hidden
-   whitespace-nowrap` on the label (replaces `truncate`).
-   OVERFLOW-ONLY fade: the label reserves a right padding equal to the fade width,
-   and the gradient fades exactly that padding. A title that fits ends inside the
-   solid zone, so the fade falls over empty padding and eats nothing; only a title
-   long enough to spill into the padding actually fades. This is what lets a short /
-   only tab ("新建会话") show its full title instead of losing its tail to the fade.
-   One fade width suffices because the close button no longer hides under the label —
-   its footprint is reserved as content padding (below), so it never covers text. */
-.browser-tab-label {
-  padding-right: 0.75rem;
-  -webkit-mask-image: linear-gradient(
-    to right,
-    #000 calc(100% - 0.75rem),
-    transparent
-  );
-  mask-image: linear-gradient(to right, #000 calc(100% - 0.75rem), transparent);
-}
-
-/* Non-active tab on hover: its close button fades in (an absolute `right-2` / `w-4`
-   overlay) over the label's right ~1rem. The narrow overflow-only fade above only
-   softens 0.75rem, so on hover widen the fade to dissolve the title before the
-   button's left edge — transparent by `100% - 1rem` (with the default `px-2` right,
-   the label-box right edge sits at the button's right edge, and the 1rem-wide button
-   covers the last 1rem of the label box). So an OVERFLOWING title dissolves into the
-   button instead of colliding with it. Active tabs are excluded: they reserve the
-   button's footprint as padding (below), so their label already ends left of it. */
-.browser-tab-item:not([data-active="true"])
-  .browser-tab-content:hover
-  .browser-tab-label {
-  -webkit-mask-image: linear-gradient(
-    to right,
-    #000 calc(100% - 1.75rem),
-    transparent calc(100% - 1rem)
-  );
-  mask-image: linear-gradient(
-    to right,
-    #000 calc(100% - 1.75rem),
-    transparent calc(100% - 1rem)
-  );
-}
-
-/* The active tab's close button is always visible (an absolute `right-2` / `w-4`
-   overlay). Reserve its footprint (0.5rem offset + 1rem width = 1.5rem) as the
-   content's right padding, overriding the default `px-2` right, so the title ends
-   left of the button (its tail fades under the reserved zone) instead of sitting
-   under it. Tabs are fixed-width (`grow-0 basis-48`); this padding just carves out
-   the button's column. Non-active tabs don't reserve it: their button only appears
-   on hover, where the label widens its fade to clear the button (above); idle
-   titles keep the full width and tabs never reflow-widen on hover. General (not
-   workspace-bg gated). */
-.browser-tab-item[data-active="true"] .browser-tab-content {
-  padding-right: 1.5rem;
+[data-workspace-bg="on"] .tab-strip-tail[data-last-tab-active]::before,
+[data-workspace-bg="on"] .tether-tab-strip-items:has(.browser-tab-item:last-child:hover) + .tab-strip-tail::before {
+  opacity: 0;
 }
 
 /* Non-active embedded tab hover: an inset rounded tint with a larger bottom inset,
@@ -3717,80 +3773,6 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   opacity: 1;
 }
 
-/* Tab bottom "seat": the two bottom corners flare outward with a concave
-   (reverse) curve — the browser-tab look — so a tab blends down into the strip /
-   detail header. A dedicated span hosts these because the tab's own surface is
-   `overflow-hidden` (it would clip the outboard flares) and its ::before is
-   already the separator hairline. It is rendered for every embedded tab but
-   stays invisible (opacity 0) until the tab is ACTIVE. Only the active tab's
-   solid `var(--background)` body reaches the strip bottom, so its feet flare from
-   real corners and read cleanly. A hovered non-active tab instead shows a
-   floating inset pill (`browser-tab-hover`, inset 2/2/8/2) that stops 8px short
-   of the bottom; revealing the feet under it left two concave nubs disconnected
-   from the pill at the bottom corners, so hover no longer reveals the seat. The
-   radial-gradient mask carves the concave quarter (no color seam). Since the item
-   has no horizontal padding, the seat spans the surface flush (`left/right: 0`)
-   and each flare reaches 0.5rem outward; that fits exactly within the group's
-   `px-2` padding, so `overflow-hidden` never clips the first/last tab's flare.
-   The active tab is elevated (`z-10` on the item), so a hovered neighbour's flare
-   can never paint over the active tab's corner. */
-.browser-tab-seat {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 0.5rem;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 150ms ease;
-}
-@media (prefers-reduced-motion: reduce) {
-  .browser-tab-seat {
-    transition: none;
-  }
-}
-.browser-tab-item[data-active="true"] .browser-tab-seat {
-  opacity: 1;
-}
-.browser-tab-seat::before,
-.browser-tab-seat::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  height: 0.5rem;
-  width: 0.5rem;
-  background-color: var(--background);
-}
-/* ★ 遮罩半径必须与上面的 0.5rem 见方盒**同单位**：写死 7px/8px 时，缩放到 250% 盒子是
-   20px 见方而凹弧只有 8px 半径 —— 弧只啃掉左上角一小口，剩下的仍是实心方块，视觉上就是
-   两个「方脚」而非反向圆角（用户在 250% 下反馈「反向圆角过渡不自然」）。0.4375rem=7px、
-   0.5rem=8px @100%，逐像素与原值相同；抗锯齿带宽也随之等比。 */
-.browser-tab-seat::before {
-  left: -0.5rem;
-  -webkit-mask-image: radial-gradient(
-    circle at top left,
-    transparent 0.4375rem,
-    #000 0.5rem
-  );
-  mask-image: radial-gradient(
-    circle at top left,
-    transparent 0.4375rem,
-    #000 0.5rem
-  );
-}
-.browser-tab-seat::after {
-  right: -0.5rem;
-  -webkit-mask-image: radial-gradient(
-    circle at top right,
-    transparent 0.4375rem,
-    #000 0.5rem
-  );
-  mask-image: radial-gradient(
-    circle at top right,
-    transparent 0.4375rem,
-    #000 0.5rem
-  );
-}
 /* Workspace 背景图开启：所有 tab 全透明，seat 反向圆角默认不显示（否则透明 tab 会挂
    var(--background) 白色小圆角）。非激活 tab 的 seat 已不随 hover 显示（见上「仅激活」），
    激活 tab 的脚在下方用真实 border 重画。 */
@@ -3820,14 +3802,14 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   .browser-tab-seat::before {
   border-bottom: 1px solid var(--ws-chrome-border);
   border-right: 1px solid var(--ws-chrome-border);
-  border-bottom-right-radius: 0.5rem;
+  border-bottom-right-radius: var(--tether-tab-corner);
 }
 [data-workspace-bg="on"]
   .browser-tab-item[data-active="true"]
   .browser-tab-seat::after {
   border-bottom: 1px solid var(--ws-chrome-border);
   border-left: 1px solid var(--ws-chrome-border);
-  border-bottom-left-radius: 0.5rem;
+  border-bottom-left-radius: var(--tether-tab-corner);
 }
 
 /* 激活 tab 拱门「顶 + 两侧」描边：画在 .browser-tab-item 的 ::after（Reorder.Item 未
@@ -3845,12 +3827,12 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   top: 0;
   left: -1px;
   right: -1px;
-  bottom: 0.5rem;
+  bottom: var(--tether-tab-corner);
   border-top: 1px solid var(--ws-chrome-border);
   border-left: 1px solid var(--ws-chrome-border);
   border-right: 1px solid var(--ws-chrome-border);
-  border-top-left-radius: 0.5rem;
-  border-top-right-radius: 0.5rem;
+  border-top-left-radius: var(--tether-tab-corner);
+  border-top-right-radius: var(--tether-tab-corner);
   pointer-events: none;
 }
 
@@ -4281,4 +4263,30 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   .tether-sliding-indicator {
     transition: none;
   }
+}
+/* Sonner: shared surfaces, typography and 150/200ms enter/exit timing. */
+:root [data-sonner-toaster][data-sonner-theme] {
+  --normal-bg: var(--popover);
+  --normal-bg-hover: var(--accent);
+  --normal-border: var(--border);
+  --normal-border-hover: var(--ring);
+  --normal-text: var(--popover-foreground);
+  --border-radius: 10px;
+  font-family: var(--font-sans);
+}
+
+:root [data-sonner-toaster] [data-sonner-toast] {
+  transition-duration: var(--tether-motion-fast) !important;
+  transition-timing-function: var(--tether-ease) !important;
+}
+
+:root [data-sonner-toaster] [data-sonner-toast][data-removed="true"] {
+  transition-duration: var(--tether-motion-normal) !important;
+}
+
+:root
+  [data-sonner-toaster]
+  [data-sonner-toast][data-styled="true"]
+  [data-description] {
+  color: var(--muted-foreground);
 }

@@ -20,6 +20,7 @@ import {
   type SetStateAction,
 } from "react"
 import { useTranslations } from "next-intl"
+import { requestConfirm } from "@/lib/modal-bridge"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { MonacoModelProvider } from "@/contexts/monaco-model-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -630,6 +631,7 @@ interface WorkspaceProviderProps {
 
 export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   const t = useTranslations("Folder.workspaceContext")
+  const tCommon = useTranslations("Folder.common")
   const { activeFolder } = useActiveFolder()
   // Reactive: `useOpenFileTabsWatch` re-derives its per-root FS subscriptions
   // when the registered-folder set changes. Low-frequency (open/close folder).
@@ -3275,7 +3277,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     [setActiveFileTabId, activateFilePane, saveFileTab]
   )
 
-  const closeFileTab = useCallback(
+  const commitCloseFileTab = useCallback(
     (tabId: string, options?: { allScopes?: boolean }) => {
       const folderTabs = useFolderTabsStore.getState()
       if (
@@ -3303,12 +3305,6 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         if (idx < 0) return prev
 
         const tab = prev[idx]
-        if (isDirtyFileTab(tab)) {
-          const confirmed = window.confirm(
-            t("confirmCloseDirtyTab", { title: tab.title })
-          )
-          if (!confirmed) return prev
-        }
 
         // `pushClosedTab` keys on the tab id and moves an existing entry to the
         // top, so recording from inside this updater survives React invoking it
@@ -3370,7 +3366,37 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         return next
       })
     },
-    [setActiveFileTabId, activateConversationPane, activateFilePane, t]
+    [setActiveFileTabId, activateConversationPane, activateFilePane]
+  )
+
+  const closeFileTab = useCallback(
+    (tabId: string, options?: { allScopes?: boolean }) => {
+      const folderTabs = useFolderTabsStore.getState()
+      const sharedInOtherScope =
+        folderTabs.enabled &&
+        !options?.allScopes &&
+        folderTabs.fileRefs[folderTabs.scope]?.includes(tabId) &&
+        Object.entries(folderTabs.fileRefs).some(
+          ([scope, ids]) =>
+            scope !== String(folderTabs.scope) && ids.includes(tabId)
+        )
+      const tab = fileTabsRef.current.find((candidate) => candidate.id === tabId)
+      if (!sharedInOtherScope && tab && isDirtyFileTab(tab)) {
+        void (async () => {
+          const confirmed = await requestConfirm({
+            title: t("confirmCloseDirtyTab", { title: tab.title }),
+            cancelLabel: tCommon("cancel"),
+            confirmLabel: tCommon("close"),
+            variant: "destructive",
+          })
+          if (!confirmed) return
+          commitCloseFileTab(tabId, options)
+        })()
+        return
+      }
+      commitCloseFileTab(tabId, options)
+    },
+    [commitCloseFileTab, t, tCommon]
   )
 
   // Folder-tabs "close others" / "close all": ONE operation over the active
@@ -3378,7 +3404,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   // folder still references only leaves this scope (nothing is lost, so it
   // asks nothing); the rest close behind a single confirmation when any of
   // them has unsaved edits — cancelling closes nothing, as in normal mode.
-  const closeScopeFileTabs = useCallback(
+  const commitCloseScopeFileTabs = useCallback(
     (keepId: string | null) => {
       const folderTabs = useFolderTabsStore.getState()
       const scope = folderTabs.scope
@@ -3391,20 +3417,6 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           ([other, refs]) => other !== String(scope) && refs.includes(id)
         )
       const closing = new Set(ids.filter((id) => !elsewhere(id)))
-      if (
-        fileTabsRef.current.some(
-          (tab) => closing.has(tab.id) && isDirtyFileTab(tab)
-        ) &&
-        !window.confirm(
-          t(
-            keepId == null
-              ? "confirmCloseAllDirtyTabs"
-              : "confirmCloseOtherDirtyTabs"
-          )
-        )
-      ) {
-        return
-      }
       for (const id of ids) {
         if (!closing.has(id)) folderTabs.removeFile(id, scope)
       }
@@ -3440,24 +3452,53 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         return updated
       })
     },
-    [activateConversationPane, activateFilePane, t]
+    [activateConversationPane, activateFilePane]
   )
 
-  const closeOtherFileTabs = useCallback(
-    (tabId: string) => {
-      if (useFolderTabsStore.getState().enabled) {
-        closeScopeFileTabs(tabId)
+  const closeScopeFileTabs = useCallback(
+    (keepId: string | null) => {
+      const folderTabs = useFolderTabsStore.getState()
+      const scope = folderTabs.scope
+      const ids = (folderTabs.fileRefs[scope] ?? []).filter(
+        (id) => id !== keepId
+      )
+      if (ids.length === 0) return
+      const elsewhere = (id: string) =>
+        Object.entries(folderTabs.fileRefs).some(
+          ([other, refs]) => other !== String(scope) && refs.includes(id)
+        )
+      const closing = new Set(ids.filter((id) => !elsewhere(id)))
+      if (
+        fileTabsRef.current.some(
+          (tab) => closing.has(tab.id) && isDirtyFileTab(tab)
+        )
+      ) {
+        void (async () => {
+          const confirmed = await requestConfirm({
+            title: t(
+              keepId == null
+                ? "confirmCloseAllDirtyTabs"
+                : "confirmCloseOtherDirtyTabs"
+            ),
+            cancelLabel: tCommon("cancel"),
+            confirmLabel: tCommon("close"),
+            variant: "destructive",
+          })
+          if (!confirmed) return
+          commitCloseScopeFileTabs(keepId)
+        })()
         return
       }
+      commitCloseScopeFileTabs(keepId)
+    },
+    [commitCloseScopeFileTabs, t, tCommon]
+  )
+
+  const commitCloseOtherFileTabs = useCallback(
+    (tabId: string) => {
       setFileTabs((prev) => {
         const remaining = prev.filter((tab) => tab.id === tabId)
         if (remaining.length === 0) return prev
-
-        const closingTabs = prev.filter((tab) => tab.id !== tabId)
-        if (closingTabs.some(isDirtyFileTab)) {
-          const confirmed = window.confirm(t("confirmCloseOtherDirtyTabs"))
-          if (!confirmed) return prev
-        }
 
         // `pushClosedTab` is idempotent per tab id, which is what makes this
         // safe inside an updater React may invoke more than once.
@@ -3478,20 +3519,38 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         return remaining
       })
     },
-    [setActiveFileTabId, activateFilePane, closeScopeFileTabs, t]
+    [setActiveFileTabId, activateFilePane]
   )
 
-  const closeAllFileTabs = useCallback(() => {
-    if (useFolderTabsStore.getState().enabled) {
-      closeScopeFileTabs(null)
-      return
-    }
-    setFileTabs((prev) => {
-      if (prev.some(isDirtyFileTab)) {
-        const confirmed = window.confirm(t("confirmCloseAllDirtyTabs"))
-        if (!confirmed) return prev
+  const closeOtherFileTabs = useCallback(
+    (tabId: string) => {
+      if (useFolderTabsStore.getState().enabled) {
+        closeScopeFileTabs(tabId)
+        return
       }
+      const hasTarget = fileTabsRef.current.some((tab) => tab.id === tabId)
+      if (!hasTarget) return
+      const closingTabs = fileTabsRef.current.filter((tab) => tab.id !== tabId)
+      if (closingTabs.some(isDirtyFileTab)) {
+        void (async () => {
+          const confirmed = await requestConfirm({
+            title: t("confirmCloseOtherDirtyTabs"),
+            cancelLabel: tCommon("cancel"),
+            confirmLabel: tCommon("close"),
+            variant: "destructive",
+          })
+          if (!confirmed) return
+          commitCloseOtherFileTabs(tabId)
+        })()
+        return
+      }
+      commitCloseOtherFileTabs(tabId)
+    },
+    [closeScopeFileTabs, commitCloseOtherFileTabs, t, tCommon]
+  )
 
+  const commitCloseAllFileTabs = useCallback(() => {
+    setFileTabs((prev) => {
       for (const [tab, slot] of batchCloseSlots(prev)) {
         const closed = snapshotFileTab(tab, slot)
         if (closed) pushClosedTab(closed)
@@ -3508,7 +3567,28 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       activateConversationPane()
       return []
     })
-  }, [setActiveFileTabId, activateConversationPane, closeScopeFileTabs, t])
+  }, [setActiveFileTabId, activateConversationPane])
+
+  const closeAllFileTabs = useCallback(() => {
+    if (useFolderTabsStore.getState().enabled) {
+      closeScopeFileTabs(null)
+      return
+    }
+    if (fileTabsRef.current.some(isDirtyFileTab)) {
+      void (async () => {
+        const confirmed = await requestConfirm({
+          title: t("confirmCloseAllDirtyTabs"),
+          cancelLabel: tCommon("cancel"),
+          confirmLabel: tCommon("close"),
+          variant: "destructive",
+        })
+        if (!confirmed) return
+        commitCloseAllFileTabs()
+      })()
+      return
+    }
+    commitCloseAllFileTabs()
+  }, [closeScopeFileTabs, commitCloseAllFileTabs, t, tCommon])
 
   const reorderFileTabs = useCallback((tabs: FileWorkspaceTab[]) => {
     const folderTabs = useFolderTabsStore.getState()

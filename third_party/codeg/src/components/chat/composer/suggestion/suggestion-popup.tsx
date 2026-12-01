@@ -520,7 +520,7 @@ export const SuggestionPopup = forwardRef<
         // Cap to the viewport (minus the 8px×2 edge margin = 1rem) so the panel
         // always fits on small windows; the tab strip stays pinned and only the
         // option list scrolls. The positioner clamps placement, this bounds size.
-        className="flex max-h-[min(18rem,calc(100dvh_-_1rem))] w-80 max-w-[calc(100vw_-_1rem)] flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
+        className="flex max-h-[min(18rem,calc(100dvh_-_1rem))] w-80 max-w-[calc(100vw_-_1rem)] flex-col overflow-hidden tether-menu-surface"
       >
         {/* Tab strip: pointer-/key-driven only (tabIndex=-1 keeps editor focus).
             Each tab controls the single listbox below (no role=tabpanel, which

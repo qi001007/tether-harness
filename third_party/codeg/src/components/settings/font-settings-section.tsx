@@ -166,7 +166,7 @@ function LigatureRow({
   )
 }
 
-export function FontSettingsSection() {
+export function FontSettingsSection({ includeInterface = true }: { includeInterface?: boolean }) {
   const t = useTranslations("AppearanceSettings")
   const { uiFont, setUiFont, uiFontStack } = useUiFont()
   const {
@@ -206,25 +206,27 @@ export function FontSettingsSection() {
         <h2 className="text-sm font-semibold">{t("fonts.sectionTitle")}</h2>
       </div>
 
-      <p className="text-xs text-muted-foreground leading-5">
-        {t("fonts.sectionDescription")}
-      </p>
-
-      {/* ===== 界面字体 ===== */}
-      <div className="space-y-2">
-        <label className={fieldLabel}>{t("fonts.interface")}</label>
-        <FontPicker
-          value={uiFont.id}
-          custom={uiFont.custom}
-          onChange={setUiFont}
-          fonts={FONTS}
-          groupSansLabel={groupSans}
-          groupMonoLabel={groupMono}
-          customLabel={customLabel}
-          customPlaceholder={customPlaceholder}
-          ariaLabel={t("fonts.interface")}
-        />
-      </div>
+      {includeInterface && (
+        <>
+          <p className="text-xs text-muted-foreground leading-5">
+            {t("fonts.sectionDescription")}
+          </p>
+          <div className="space-y-2">
+            <label className={fieldLabel}>{t("fonts.interface")}</label>
+            <FontPicker
+              value={uiFont.id}
+              custom={uiFont.custom}
+              onChange={setUiFont}
+              fonts={FONTS}
+              groupSansLabel={groupSans}
+              groupMonoLabel={groupMono}
+              customLabel={customLabel}
+              customPlaceholder={customPlaceholder}
+              ariaLabel={t("fonts.interface")}
+            />
+          </div>
+        </>
+      )}
 
       {/* ===== 编辑器字体 ===== */}
       <div className="space-y-2">
@@ -247,13 +249,15 @@ export function FontSettingsSection() {
             ariaLabel={t("fonts.fontSize")}
           />
         </div>
-        <LigatureRow
-          checked={editorLigatures}
-          available={editorLigAvailable}
-          onChange={setEditorLigatures}
-          enabledLabel={t("fonts.ligatures")}
-          unavailableLabel={t("fonts.ligaturesUnavailable")}
-        />
+        {(includeInterface || editorLigAvailable) && (
+          <LigatureRow
+            checked={editorLigatures}
+            available={editorLigAvailable}
+            onChange={setEditorLigatures}
+            enabledLabel={t("fonts.ligatures")}
+            unavailableLabel={t("fonts.ligaturesUnavailable")}
+          />
+        )}
         <label className="flex items-center gap-2">
           <Switch
             checked={editorWordWrap}
@@ -286,25 +290,31 @@ export function FontSettingsSection() {
             ariaLabel={t("fonts.fontSize")}
           />
         </div>
-        <LigatureRow
-          checked={terminalLigatures}
-          available={terminalLigAvailable}
-          onChange={setTerminalLigatures}
-          enabledLabel={t("fonts.ligatures")}
-          unavailableLabel={t("fonts.ligaturesUnavailable")}
-        />
-        <p className="text-2xs text-muted-foreground leading-4">
-          {t("fonts.terminalLigaturesHint")}
-        </p>
+        {(includeInterface || terminalLigAvailable) && (
+          <>
+            <LigatureRow
+              checked={terminalLigatures}
+              available={terminalLigAvailable}
+              onChange={setTerminalLigatures}
+              enabledLabel={t("fonts.ligatures")}
+              unavailableLabel={t("fonts.ligaturesUnavailable")}
+            />
+            <p className="text-2xs text-muted-foreground leading-4">
+              {t("fonts.terminalLigaturesHint")}
+            </p>
+          </>
+        )}
       </div>
 
       {/* ===== 实时预览 ===== */}
       <div className="space-y-2">
         <label className={fieldLabel}>{t("fonts.preview")}</label>
         <div className="space-y-2 overflow-x-auto rounded-lg border bg-muted/30 p-3">
-          <p className="text-sm" style={{ fontFamily: uiFontStack }}>
-            {UI_PREVIEW}
-          </p>
+          {includeInterface && (
+            <p className="text-sm" style={{ fontFamily: uiFontStack }}>
+              {UI_PREVIEW}
+            </p>
+          )}
           <pre
             className={cn("whitespace-pre text-foreground")}
             style={{

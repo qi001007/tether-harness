@@ -4,24 +4,23 @@ from __future__ import annotations
 
 import argparse
 import base64
-import copy
 import json
 import hashlib
 import os
 import re
 import sys
-import stat
 import subprocess
 import tempfile
 import time
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
-from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tether.release import ReleaseSignatureError, canonical_bytes, verify_signature  # noqa: E402
+from scripts.release_pipeline import PLUGIN_PACKAGES, validate_versions  # noqa: E402
+from tether.release import canonical_bytes, verify_signature  # noqa: E402
 
 OUT = ROOT / "release"
 VERSION = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))["components"]["app"]
@@ -30,22 +29,22 @@ SKIP = {"node_modules", "data", "__pycache__", ".pytest_cache", ".venv", ".git",
         ".aws", ".dsh", ".ssh", "credentials"}
 
 
-def add_tree(archive: zipfile.ZipFile, src: Path, prefix: str, *, plugin_version: str | None = None) -> None:
-    for path in src.rglob("*"):
-        relative = path.relative_to(ROOT).as_posix()
+def tree_files(src: Path) -> Iterator[tuple[Path, str]]:
+    for path in sorted(src.rglob("*"), key=lambda entry: entry.as_posix()):
+        parts = path.relative_to(ROOT)
+        relative = parts.as_posix()
         if relative.startswith("packages/tether-dsh-surface/updater/"):
             continue
         if path.is_symlink() or any(part in SKIP or part.startswith(".env") or part == ".credentials.yaml"
-                                    for part in path.parts):
+                                    for part in parts.parts):
             continue
         if path.is_file():
-            if relative == "packages/dsh-plugin-tether-client/lib/client.js" and plugin_version is not None:
-                source = path.read_text(encoding="utf-8")
-                source = re.sub(r"(\bPLUGIN_VERSION\s*=\s*['\"])[^'\"]+(['\"])",
-                                rf"\g<1>{plugin_version}\g<2>", source, count=1)
-                archive.writestr(f"{prefix}/{relative}", source.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
-            else:
-                archive.write(path, f"{prefix}/{relative}")
+            yield path, relative
+
+
+def add_tree(archive: zipfile.ZipFile, src: Path, prefix: str) -> None:
+    for path, relative in tree_files(src):
+        archive.write(path, f"{prefix}/{relative}")
 
 
 def add_file(archive: zipfile.ZipFile, rel: str, prefix: str) -> None:
@@ -56,12 +55,6 @@ def add_file(archive: zipfile.ZipFile, rel: str, prefix: str) -> None:
             archive.writestr(f"{prefix}/{rel}", payload, compress_type=zipfile.ZIP_DEFLATED)
         else:
             archive.write(path, f"{prefix}/{rel}")
-
-
-def add_mapped_file(archive: zipfile.ZipFile, source: str, target: str, prefix: str) -> None:
-    path = ROOT / source
-    if path.is_file():
-        archive.write(path, f"{prefix}/{target}")
 
 
 def add_tether_runtime(archive: zipfile.ZipFile, prefix: str, *, target_platform: str | None = None,
@@ -149,129 +142,6 @@ def rollout_config() -> dict:
     return rollout
 
 
-def load_frozen_plugin(manifest_path: Path, archive_path: Path) -> tuple[dict, dict, str]:
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise ValueError("frozen plugin manifest is unreadable JSON") from exc
-    if not isinstance(manifest, dict) or manifest.get("schema") != 1 or manifest.get("channel") != "stable":
-        raise ValueError("frozen plugin manifest schema is unsupported")
-    try:
-        verify_signature(manifest)
-    except ReleaseSignatureError as exc:
-        raise ValueError(f"frozen plugin manifest signature is invalid: {exc.code}") from None
-    components = manifest.get("components")
-    entry = components.get("plugin") if isinstance(components, dict) else None
-    if not isinstance(entry, dict):
-        raise ValueError("frozen plugin manifest is missing its plugin component")
-    version = entry.get("version")
-    if not isinstance(version, str) or not re.fullmatch(
-            r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?", version):
-        raise ValueError("frozen plugin version is invalid")
-    expected_name = f"tether-plugin-{version}.zip"
-    if archive_path.name != expected_name:
-        raise ValueError(f"frozen plugin archive must be named {expected_name}")
-    parsed = urlsplit(str(entry.get("url") or ""))
-    expected_url = f"/qi001007/tether-harness/releases/download/v{version}/{expected_name}"
-    if (parsed.scheme != "https" or parsed.netloc != "github.com" or parsed.path != expected_url
-            or parsed.query or parsed.fragment or parsed.username or parsed.password):
-        raise ValueError("frozen plugin URL does not identify its official versioned GitHub asset")
-    size = entry.get("size")
-    digest_expected = entry.get("sha256")
-    if type(size) is not int or size <= 0 or not isinstance(digest_expected, str) \
-            or not re.fullmatch(r"[0-9a-f]{64}", digest_expected):
-        raise ValueError("frozen plugin size or SHA-256 is invalid")
-    if archive_path.stat().st_size != size:
-        raise ValueError("frozen plugin archive size does not match its signed manifest")
-    digest = hashlib.sha256()
-    with archive_path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    if digest.hexdigest() != digest_expected:
-        raise ValueError("frozen plugin archive SHA-256 does not match its signed manifest")
-
-    root_prefix = f"tether-plugin-{version}/"
-    packages: dict[str, bytes] = {}
-    package_versions: dict[str, str] = {}
-    seen: set[str] = set()
-    try:
-        with zipfile.ZipFile(archive_path) as archive:
-            for info in archive.infolist():
-                raw = info.filename
-                name = raw[:-1] if info.is_dir() and raw.endswith("/") else raw
-                parts = name.split("/")
-                mode = (info.external_attr >> 16) & 0xFFFF
-                if (not name or "\\" in name or ":" in parts[0] or name.startswith("/")
-                        or any(part in {"", ".", ".."} for part in parts)
-                        or stat.S_ISLNK(mode)):
-                    raise ValueError("frozen plugin archive contains an unsafe path or file type")
-                if not raw.startswith(root_prefix):
-                    raise ValueError("frozen plugin archive has an unexpected top-level path")
-                if raw in seen:
-                    raise ValueError("frozen plugin archive contains duplicate paths")
-                seen.add(raw)
-                if info.is_dir():
-                    continue
-                relative = raw[len(root_prefix):]
-                if relative.startswith("packages/"):
-                    packages[relative] = archive.read(info)
-                    package_parts = relative.split("/")
-                    if len(package_parts) == 3 and package_parts[2] == "package.json":
-                        data = json.loads(packages[relative].decode("utf-8"))
-                        package_versions[package_parts[1]] = str(data.get("version") or "")
-    except (OSError, zipfile.BadZipFile, UnicodeError, ValueError) as exc:
-        if isinstance(exc, ValueError) and str(exc).startswith("frozen plugin archive"):
-            raise
-        raise ValueError("frozen plugin archive is invalid") from exc
-    required_packages = {
-        "dsh-plugin-tether", "dsh-plugin-tether-client",
-        "tether-dsh-native-ui", "tether-dsh-surface",
-    }
-    if not packages or not required_packages.issubset(package_versions):
-        raise ValueError("frozen plugin archive is missing required DSH package manifests")
-    if any(package_versions[name] != version for name in required_packages):
-        raise ValueError("frozen plugin package versions do not match the signed manifest")
-    return manifest, copy.deepcopy(entry), root_prefix
-
-
-def add_frozen_plugin_packages(archive: zipfile.ZipFile, archive_path: Path,
-                               root_prefix: str, target_prefix: str) -> None:
-    with zipfile.ZipFile(archive_path) as frozen:
-        for info in frozen.infolist():
-            if info.is_dir() or not info.filename.startswith(root_prefix + "packages/"):
-                continue
-            relative = info.filename[len(root_prefix):]
-            archive.writestr(f"{target_prefix}/{relative}", frozen.read(info),
-                             compress_type=zipfile.ZIP_DEFLATED)
-
-
-def validate_versions(frozen_plugin_version: str | None = None) -> dict[str, str]:
-    components = json.loads((ROOT / "version.json").read_text(encoding="utf-8")).get("components")
-    if not isinstance(components, dict) or set(components) != {"app", "plugin", "node"}:
-        raise ValueError("version.json must define app, plugin, and node versions")
-    if components["app"] != components["node"]:
-        raise ValueError("APP and Node release versions must match")
-    if frozen_plugin_version is None and components["plugin"] != components["app"]:
-        raise ValueError("a differing plugin version requires an explicitly verified frozen plugin")
-    if frozen_plugin_version is not None and components["plugin"] != frozen_plugin_version:
-        raise ValueError("version.json plugin version does not match the frozen plugin manifest")
-    version = components["app"]
-    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    project_match = re.search(r"(?ms)^\[project\]\s*.*?^version\s*=\s*['\"]([^'\"]+)", pyproject)
-    if not project_match or project_match.group(1) != version:
-        raise ValueError("pyproject.toml version does not match version.json")
-    package_paths = [ROOT / "apps/tether-app/package.json"]
-    if frozen_plugin_version is None:
-        package_paths.extend(ROOT / "packages" / name / "package.json" for name in (
-            "dsh-plugin-tether", "dsh-plugin-tether-client", "tether-dsh-native-ui", "tether-dsh-surface"))
-    for path in package_paths:
-        package = json.loads(path.read_text(encoding="utf-8"))
-        expected = version if path == ROOT / "apps/tether-app/package.json" else components["plugin"]
-        if package.get("version") != expected:
-            raise ValueError(f"{path.relative_to(ROOT)} version does not match version.json")
-    return {name: str(components[name]) for name in ("app", "plugin", "node")}
-
-
 def archive_compatibility(path: Path, component: str, *, max_archive_bytes: int,
                           max_file_bytes: int, max_files: int, max_compression_ratio: int,
                           allowed: tuple[str, ...]) -> dict:
@@ -339,10 +209,57 @@ def preflight_release_archives(archives: dict[str, Path]) -> dict[str, dict]:
     return reports
 
 
+def build_plugin_archive(output_dir: Path) -> Path:
+    """Build the versioned plugin ZIP from the same sources used by desktop packaging."""
+    version = validate_versions(ROOT)["plugin"]
+    prefix = f"tether-plugin-{version}"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    destination = output_dir / f"{prefix}.zip"
+    sources = [(ROOT / rel, rel) for rel in (
+        "desktop/install-plugin.ps1", "scripts/build-native-ui-bridge.mjs", "version.json",
+    )]
+    for package in PLUGIN_PACKAGES:
+        sources.extend(tree_files(ROOT / "packages" / package))
+    for rel in ("tether/__init__.py", "tether/updates.py", "tether/updates_cli.py",
+                "tether/release.py", "tether/ed25519.py", "tether/node/__init__.py",
+                "tether/node/dsh_sessions.py", "tether/node/dsh_restart.py"):
+        sources.append((ROOT / rel, f"packages/tether-dsh-surface/updater/{rel}"))
+
+    with tempfile.TemporaryDirectory(prefix=".build-plugin-", dir=output_dir) as staging:
+        archive_path = Path(staging) / destination.name
+        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
+            def write_member(relative: str, payload: str | bytes) -> None:
+                info = zipfile.ZipInfo(f"{prefix}/{relative}")
+                info.create_system = 3
+                archive.writestr(info, payload, zipfile.ZIP_DEFLATED)
+
+            # Fixed ZIP metadata and checkout line endings keep the payload consistent across runners.
+            text_suffixes = {".ps1", ".mjs", ".py", ".json", ".js", ".md", ".yml", ".yaml",
+                             ".ts", ".txt", ".html", ".css", ".svg"}
+            for source, relative in sources:
+                payload = source.read_bytes()
+                if source.suffix in text_suffixes:
+                    payload = payload.replace(b"\r\n", b"\n")
+                write_member(relative, payload)
+            write_member("README-INSTALL.md", """# Tether DSH plugin (standalone)
+
+1. Close DeepSeek Harness.
+2. Run `desktop\\install-plugin.ps1` from this folder.
+3. Start DeepSeek Harness and open Tether in the sidebar.
+
+This archive contains only the DSH plugin. It does not install the APP or a Node.
+Open Tether and use its connection page to configure the service address and credentials.
+The plugin is a client: it can connect to a Hub and control devices that run a Node.
+It does NOT make this machine a target by itself. To be controlled, also install the
+Node ZIP (or the APP, whose supervisor can start a Node). This archive does not install
+or start a server.
+""")
+        os.replace(archive_path, destination)
+    return destination
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Build local Tether component release archives")
-    parser.add_argument("--frozen-plugin-manifest", type=Path)
-    parser.add_argument("--frozen-plugin-archive", type=Path)
     parser.add_argument("--release-tag")
     parser.add_argument("--channel", choices=("stable", "preview"), default="stable")
     parser.add_argument("--node-deb", type=Path)
@@ -351,17 +268,10 @@ def main(argv: list[str] | None = None) -> None:
                          help="directory containing the pinned, hydrated Windows Herdr/ConPTY files")
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args(argv)
-    if bool(args.frozen_plugin_manifest) != bool(args.frozen_plugin_archive):
-        parser.error("--frozen-plugin-manifest and --frozen-plugin-archive must be supplied together")
-    frozen = None
-    if args.frozen_plugin_manifest:
-        frozen = load_frozen_plugin(args.frozen_plugin_manifest, args.frozen_plugin_archive)
-    if args.channel == "preview":
-        if not args.node_deb or not frozen or frozen[1].get("version") != "0.2.93":
-            parser.error("preview requires the frozen 0.2.93 plugin manifest/archive and the signed Node Debian asset")
-    versions = validate_versions(frozen[1]["version"] if frozen else None)
+    if args.channel == "preview" and not args.node_deb:
+        parser.error("preview requires the Node Debian asset")
+    versions = validate_versions(ROOT)
     version = versions["app"]
-    plugin_version = versions["plugin"]
     release_tag = args.release_tag or f"v{version}"
     if args.channel == "stable":
         if release_tag != f"v{version}":
@@ -388,35 +298,8 @@ def main(argv: list[str] | None = None) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     stage_dir = tempfile.TemporaryDirectory(prefix=".build-release-", dir=output_dir)
     stage = Path(stage_dir.name)
-    plugin_prefix = f"tether-plugin-{plugin_version}"
     app_prefix = f"tether-app-{version}"
-
-    plugin = stage / f"tether-plugin-{plugin_version}.zip"
-    if frozen is None:
-        with zipfile.ZipFile(plugin, "w", zipfile.ZIP_DEFLATED) as archive:
-            add_file(archive, "desktop/install-plugin.ps1", plugin_prefix)
-            add_file(archive, "scripts/build-native-ui-bridge.mjs", plugin_prefix)
-            add_file(archive, "version.json", plugin_prefix)
-            for package in ("dsh-plugin-tether", "dsh-plugin-tether-client", "tether-dsh-native-ui", "tether-dsh-surface"):
-                add_tree(archive, ROOT / "packages" / package, plugin_prefix, plugin_version=plugin_version)
-            for rel in ("tether/__init__.py", "tether/updates.py", "tether/updates_cli.py",
-                        "tether/release.py", "tether/ed25519.py",
-                        "tether/node/__init__.py", "tether/node/dsh_sessions.py",
-                        "tether/node/dsh_restart.py"):
-                add_mapped_file(archive, rel, f"packages/tether-dsh-surface/updater/{rel}", plugin_prefix)
-            archive.writestr(f"{plugin_prefix}/README-INSTALL.md", """# Tether DSH plugin (standalone)
-
-1. Close DeepSeek Harness.
-2. Run `desktop\\install-plugin.ps1` from this folder.
-3. Start DeepSeek Harness and open Tether in the sidebar.
-
-This archive contains only the DSH plugin. It does not install the APP or a Node.
-Open Tether and use its connection page to configure the service address and credentials.
-The plugin is a client: it can connect to a Hub and control devices that run a Node.
-It does NOT make this machine a target by itself. To be controlled, also install the
-Node ZIP (or the APP, whose supervisor can start a Node). This archive does not install
-or start a server.
-""")
+    plugin = build_plugin_archive(stage)
 
     app = stage / f"tether-app-{version}.zip"
     with zipfile.ZipFile(app, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -446,12 +329,11 @@ tether-harness-server component is installed. Otherwise, configure a Hub or inst
         add_tether_runtime(archive, node_prefix, codeg_web=args.codeg_web)
         if herdr_runtime is not None:
             add_windows_herdr_runtime(archive, node_prefix, herdr_runtime)
-        if frozen is None:
-            for package in ("dsh-plugin-tether", "dsh-plugin-tether-client",
-                            "tether-dsh-native-ui", "tether-dsh-surface"):
-                add_tree(archive, ROOT / "packages" / package, node_prefix, plugin_version=plugin_version)
-        else:
-            add_frozen_plugin_packages(archive, args.frozen_plugin_archive, frozen[2], node_prefix)
+        with zipfile.ZipFile(plugin) as plugin_archive:
+            for info in plugin_archive.infolist():
+                relative = info.filename.split("/", 1)[1]
+                if relative.startswith("packages/"):
+                    archive.writestr(f"{node_prefix}/{relative}", plugin_archive.read(info))
         for rel in ("laptop/tether-node.ps1", "laptop/bootstrap-node.ps1",
                     "laptop/install-node.sh", "pyproject.toml", "version.json"):
             add_file(archive, rel, node_prefix)
@@ -479,7 +361,7 @@ DeepSeek Harness profile.
     manifest = {"schema": 1, "channel": args.channel,
                 "released_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "components": {}}
-    for component, archive in (("app", app), ("node", node)):
+    for component, archive in (("app", app), ("node", node), ("plugin", plugin)):
         payload = archive.read_bytes()
         manifest["components"][component] = {
             "version": version,
@@ -504,16 +386,6 @@ DeepSeek Harness profile.
         node_deb_stage.write_bytes(payload)
     else:
         node_deb_stage = None
-    if frozen is None:
-        payload = plugin.read_bytes()
-        manifest["components"]["plugin"] = {
-            "version": plugin_version,
-            "url": f"https://github.com/qi001007/tether-harness/releases/download/v{plugin_version}/{plugin.name}",
-            "sha256": hashlib.sha256(payload).hexdigest(), "size": len(payload), "protocol": 1,
-            "min_protocol": 1, "min_updater": MIN_UPDATER_VERSION, "rollout": rollout,
-        }
-    else:
-        manifest["components"]["plugin"] = frozen[1]
     key = release_private_key()
     if args.channel == "preview" and key is None:
         raise SystemExit("TETHER_RELEASE_PRIVATE_KEY is required for a signed preview candidate")
@@ -536,7 +408,7 @@ DeepSeek Harness profile.
         destination.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
         installer_stages.append(destination)
 
-    staged_artifacts = ((plugin,) if frozen is None else ()) + (app, node) + ((node_deb_stage,) if node_deb_stage else ()) + tuple(installer_stages) + (manifest_path,)
+    staged_artifacts = (plugin, app, node) + ((node_deb_stage,) if node_deb_stage else ()) + tuple(installer_stages) + (manifest_path,)
     final_artifacts = []
     for archive in staged_artifacts:
         destination = output_dir / archive.name

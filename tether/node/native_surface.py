@@ -282,9 +282,15 @@ class NativeSurface:
         return self._layer_for_home(self._active_home)
 
     def _load(self) -> bool:
+        return self._load_url() is not None
+
+    def _load_url(self, *, selected_home: Path | None = None, selected_profile: str | None = None,
+                  deadline: float | None = None) -> str | None:
         failure = "descriptor_missing"
         selection_reasons: list[str] = []
         for index, home in enumerate((self.home, *self.fallback_homes)):
+            if selected_home is not None and home != selected_home:
+                continue
             layer = self._layer_for_home(home)
             descriptor = home / "storages" / "tether" / "native-surface.json"
             try:
@@ -322,16 +328,21 @@ class NativeSurface:
                 failure = "descriptor_invalid"
                 selection_reasons.append(f"{layer}:invalid")
                 continue
+            profile = data.get("profile") if isinstance(data.get("profile"), str) else None
+            if selected_profile is not None and profile != selected_profile:
+                continue
+            timeout = 0.5 if deadline is None else min(0.5, deadline - time.monotonic())
+            if timeout <= 0:
+                return None
             try:
-                with socket.create_connection((parsed.hostname or "", port), timeout=0.5):
+                with socket.create_connection((parsed.hostname or "", port), timeout=timeout):
                     pass
             except (OSError, ValueError):
                 failure = "host_unreachable"
                 selection_reasons.append(f"{layer}:port_down:{port}")
-                if index == 0:
+                if index == 0 and selected_home is None:
                     self._retire_stale_descriptor(descriptor, failure)
                 continue
-            profile = data.get("profile") if isinstance(data.get("profile"), str) else None
             pid = data.get("pid") if type(data.get("pid")) is int else None
             instance_token = (data.get("instance_token")
                               if isinstance(data.get("instance_token"), str) else "")
@@ -344,7 +355,8 @@ class NativeSurface:
             if instance_token and not re.fullmatch(r"[0-9a-f]{32}", instance_token):
                 failure = "descriptor_invalid"
                 selection_reasons.append(f"{layer}:instance_token_invalid")
-                self._retire_stale_descriptor(descriptor, failure)
+                if selected_home is None:
+                    self._retire_stale_descriptor(descriptor, failure)
                 continue
             process_ok, process_reason = self._process_identity_matches(
                 pid, port, layer=layer, profile=profile, home=home,
@@ -352,8 +364,12 @@ class NativeSurface:
             if not process_ok:
                 failure = process_reason
                 selection_reasons.append(f"{layer}:{process_reason}:{pid}/{port}")
-                self._retire_stale_descriptor(descriptor, process_reason)
+                if selected_home is None:
+                    self._retire_stale_descriptor(descriptor, process_reason)
                 continue
+            if selected_home is not None:
+                # The startup probe must not change the APP surface's active selection.
+                return auth
             snapshot = (stat.st_mtime_ns, stat.st_size, origin)
             if self._snapshot is not None and (snapshot != self._snapshot or home != self._active_home):
                 self._reset_auth()
@@ -377,13 +393,15 @@ class NativeSurface:
                                       else "primary_stale_fallback_valid:" + ",".join(selection_reasons))
             self._process_identity = process_reason
             self._reason = "ready"
-            return True
+            return auth
+        if selected_home is not None:
+            return None
         self._reason = failure
         self._selected_layer = ""
         self._selection_reason = ",".join(selection_reasons) or failure
         self._process_identity = ""
         self._clear()
-        return False
+        return None
 
     def _reset_auth(self) -> None:
         # Replace the jar atomically; in-flight openers retain the old jar object.
@@ -528,11 +546,14 @@ class NativeSurface:
             info["pid_started_at"] = self._pid_started_at
         return info
 
-    def local_url(self) -> str | None:
+    def local_url(self, *, home: Path | None = None, profile: str | None = None,
+                  deadline: float | None = None) -> str | None:
         """Same-host authenticated DSH URL, for the APP's zero-WAN-hop path."""
-        if not self.status().get("available"):
-            return None
-        return self._auth_url or None
+        return self._load_url(selected_home=home, selected_profile=profile, deadline=deadline)
+
+    def account_binding(self) -> tuple[str | None, str]:
+        """Internal binding for account RPC. Never include the token in a UI projection."""
+        return self.local_url(), self._instance_token
 
     def _target(self, path: Any, *, websocket: bool = False, origin: str | None = None) -> str:
         origin = origin or self._origin

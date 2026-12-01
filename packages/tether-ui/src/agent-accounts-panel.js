@@ -1,5 +1,6 @@
 import { AGENT_ICONS } from './agent-icons.js'
 import { readAccount, writeAccount } from './agent-account-cache.js'
+import { createUiOverlays, TETHER_DIALOG_Z_INDEX } from './ui-overlays.js'
 
 const PLAN_LABELS = { plus: 'Plus', pro: 'Pro', free: 'Free', team: 'Team', business: 'Business' }
 
@@ -47,11 +48,14 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
   const [open, setOpen] = React.useState(false)
   const [login, setLogin] = React.useState(null)
   const [deleteId, setDeleteId] = React.useState('')
+  const { ModalDialog } = React.useMemo(() => createUiOverlays(React), [React])
+  const loginSnapshotRef = React.useRef(null)
+  if (login) loginSnapshotRef.current = login
   const enabled = !!(agent && agent.accounts)
   const iconSrc = agent ? AGENT_ICONS[agent.icon] : ''
   const field = {
-    height: 30, boxSizing: 'border-box', border: '1px solid rgba(9,30,66,.14)',
-    borderRadius: 7, padding: '0 9px', background: C.bg, color: C.ink, fontSize: 12, outline: 'none'
+    height: 30, boxSizing: 'border-box', border: '1px solid var(--tether-dialog-border, rgba(9,30,66,.14))',
+    borderRadius: 6, padding: '0 9px', background: C.bg, color: C.ink, fontSize: 12, outline: 'none'
   }
 
   const load = React.useCallback(async (fresh) => {
@@ -237,75 +241,81 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
         }, deleteId === profile.id ? '确认' : '×'))),
     quotaLines(profile))
 
-  const modal = open ? h('div', {
-    style: { position: 'fixed', inset: 0, zIndex: 70, background: 'rgba(15,23,42,.28)',
-      display: 'grid', placeItems: 'center', padding: 24 }, onMouseDown: (event) => { if (event.target === event.currentTarget) setOpen(false) }
+  const modal = h(ModalDialog, {
+    open: !!open,
+    onClose: () => setOpen(false),
+    label: '账号管理',
+    width: 'min(780px, 94vw)',
+    maxHeight: 'min(84vh, 820px)',
+    panelStyle: { padding: '16px 20px', display: 'grid', gap: 12, alignContent: 'start' }
   },
-    h('div', { role: 'dialog', 'aria-label': '账号管理', style: { width: 'min(780px, 94vw)', maxHeight: 'min(84vh, 820px)',
-      overflow: 'auto', background: C.bg, borderRadius: 16, boxShadow: C.shadow, padding: '18px 20px 16px',
-      display: 'grid', gap: 12, alignContent: 'start' } },
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
-        h('span', { style: { width: 34, height: 34, display: 'grid', placeItems: 'center', borderRadius: 9, background: C.soft } }, avatar(24)),
-        h('div', { style: { minWidth: 0, flex: '1 1 auto', display: 'grid', gap: 1 } },
-          h('div', { style: { fontSize: 15, fontWeight: 600 } }, title),
-          h('div', { style: { fontSize: 11, color: C.mute } }, agent.id === 'codex' ? '管理 ChatGPT 账号' : '管理登录账号')),
-        count ? badge(count + ' 个账号', '#15803d', 'rgba(22,163,74,.10)') : null,
-        h('button', { type: 'button', title: '关闭', 'aria-label': '关闭账号管理', onClick: () => setOpen(false),
-          style: { width: 30, height: 30, border: 0, borderRadius: 7, background: 'transparent', color: C.mute,
-            cursor: 'pointer', fontSize: 18 } }, '×')),
-      h('div', { style: { display: 'grid', gap: 8 } }, ...profiles.map(accountRow)),
-      profiles.length ? null : h('div', { style: { padding: '26px 0', textAlign: 'center', color: C.mute, fontSize: 12 } },
-        '还没有登录账号'),
-      loginMode === 'snapshot' ? h('button', {
-        type: 'button', disabled: !!busy, onClick: () => call('agents_account_save', {}, 'save'), className: 'tether-hover',
-        style: { height: 38, border: '1px dashed rgba(21,112,239,.45)', borderRadius: 10, background: 'transparent',
-          color: C.blue, fontSize: 12.5, cursor: 'pointer' }
-      }, busy === 'save' ? '正在保存…' : '+ 保存当前账号') : h('button', {
-        type: 'button', disabled: !!busy, onClick: () => startLogin(''), className: 'tether-hover',
-        style: { height: 38, border: '1px dashed rgba(21,112,239,.45)', borderRadius: 10, background: 'transparent',
-          color: C.blue, fontSize: 12.5, cursor: 'pointer' }
-      }, busy === 'login' ? '正在启动登录…' : '+ 添加其他账号'),
-      count && agent.id === 'codex' ? h('button', {
-        type: 'button', disabled: !!busy, onClick: logout, className: 'tether-hover',
-        style: { height: 32, border: 0, borderRadius: 8, background: 'transparent', color: C.red,
-          fontSize: 11.5, cursor: 'pointer', justifySelf: 'start' }
-      }, '退出当前登录') : null,
-      error ? h('div', { style: { fontSize: 11, color: C.red } }, error) : null,
-      notice ? h('div', { style: { fontSize: 11, color: C.sub } }, notice) : null,
-      login ? loginOverlay() : null
-    )) : null
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+      h('span', { style: { width: 34, height: 34, display: 'grid', placeItems: 'center', borderRadius: 10, background: C.soft } }, avatar(24)),
+      h('div', { style: { minWidth: 0, flex: '1 1 auto', display: 'grid', gap: 1 } },
+        h('div', { style: { fontSize: 15, fontWeight: 600 } }, title),
+        h('div', { style: { fontSize: 11, color: C.mute } }, agent.id === 'codex' ? '管理 ChatGPT 账号' : '管理登录账号')),
+      count ? badge(count + ' 个账号', '#15803d', 'rgba(22,163,74,.10)') : null,
+      h('button', { type: 'button', title: '关闭', 'aria-label': '关闭账号管理', onClick: () => setOpen(false),
+        className: 'tether-hover',
+        style: { width: 28, height: 28, border: 0, borderRadius: 6, background: 'transparent', color: C.mute,
+          cursor: 'pointer', fontSize: 18, display: 'grid', placeItems: 'center' } }, '×')),
+    h('div', { style: { display: 'grid', gap: 8 } }, ...profiles.map(accountRow)),
+    profiles.length ? null : h('div', { style: { padding: '26px 0', textAlign: 'center', color: C.mute, fontSize: 12 } },
+      '还没有登录账号'),
+    loginMode === 'snapshot' ? h('button', {
+      type: 'button', disabled: !!busy, onClick: () => call('agents_account_save', {}, 'save'), className: 'tether-hover',
+      style: { height: 38, border: '1px dashed rgba(21,112,239,.45)', borderRadius: 10, background: 'transparent',
+        color: C.blue, fontSize: 12.5, cursor: 'pointer' }
+    }, busy === 'save' ? '正在保存…' : '+ 保存当前账号') : h('button', {
+      type: 'button', disabled: !!busy, onClick: () => startLogin(''), className: 'tether-hover',
+      style: { height: 38, border: '1px dashed rgba(21,112,239,.45)', borderRadius: 10, background: 'transparent',
+        color: C.blue, fontSize: 12.5, cursor: 'pointer' }
+    }, busy === 'login' ? '正在启动登录…' : '+ 添加其他账号'),
+    count && agent.id === 'codex' ? h('button', {
+      type: 'button', disabled: !!busy, onClick: logout, className: 'tether-hover',
+      style: { height: 32, border: 0, borderRadius: 6, background: 'transparent', color: C.red,
+        fontSize: 11.5, cursor: 'pointer', justifySelf: 'start' }
+    }, '退出当前登录') : null,
+    error ? h('div', { style: { fontSize: 11, color: C.red } }, error) : null,
+    notice ? h('div', { style: { fontSize: 11, color: C.sub } }, notice) : null)
 
   function loginOverlay() {
-    if (!login) return null
-    const device = login.status !== 'command'
-    return h('div', { style: { position: 'fixed', inset: 0, zIndex: 90, background: 'rgba(15,23,42,.32)',
-      display: 'grid', placeItems: 'center', padding: 24 } },
-      h('div', { style: { width: 'min(430px, 92vw)', background: C.bg, borderRadius: 14, boxShadow: C.shadow,
-        padding: 18, display: 'grid', gap: 12 } },
-        h('div', { style: { fontSize: 14, fontWeight: 600 } }, device ? '登录 ChatGPT 账号' : '在终端完成登录'),
-        device ? h('div', { style: { fontSize: 11.5, color: C.sub, lineHeight: 1.6 } },
-          '在浏览器打开下面的地址，输入设备码完成登录：') : null,
-        device ? h('input', { readOnly: true, value: login.url || '', onFocus: (event) => event.target.select(),
-          style: { ...field, height: 32, width: '100%', fontFamily: 'Consolas, monospace', fontSize: 11 } }) : null,
-        device ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
-          h('span', { style: { flex: '1 1 auto', padding: '10px 12px', borderRadius: 9, background: C.soft,
-            fontFamily: 'Consolas, monospace', fontSize: 20, letterSpacing: 3, textAlign: 'center' } }, login.code || ''),
-          h('button', { type: 'button', onClick: () => copyText(login.code || ''), className: 'tether-hover',
-            style: { ...field, height: 32, cursor: 'pointer', background: 'transparent' } }, '复制')) : null,
-        device ? h('div', { style: { display: 'flex', gap: 8 } },
-          h('button', { type: 'button', onClick: () => openUrl(login.url || ''), className: 'tether-hover',
-            style: { flex: '1 1 auto', height: 34, border: 0, borderRadius: 8, background: C.blue, color: '#fff',
-              fontSize: 12, cursor: 'pointer' } }, '在浏览器打开'),
-          h('button', { type: 'button', onClick: cancelLogin, className: 'tether-hover',
-            style: { ...field, height: 34, cursor: 'pointer', background: 'transparent' } }, '取消')) : null,
-        !device ? h('div', { style: { fontSize: 11.5, color: C.sub, lineHeight: 1.6 } },
-          '在终端执行下面的命令，完成后回到这里点“保存当前账号”。') : null,
-        !device ? h('div', { style: { ...field, height: 'auto', padding: '8px 10px', fontFamily: 'Consolas, monospace',
-          fontSize: 11, wordBreak: 'break-all' } }, login.command || '') : null,
-        device && login.status === 'pending' ? h('div', { style: { fontSize: 11, color: C.sub } }, '等待浏览器完成登录…') : null,
-        login.status === 'error' ? h('div', { style: { fontSize: 11, color: C.red } }, login.error || '登录失败') : null,
-        !device ? h('button', { type: 'button', onClick: () => setLogin(null), className: 'tether-hover',
-          style: { ...field, height: 32, cursor: 'pointer', background: 'transparent' } }, '关闭') : null))
+    const activeLogin = login || loginSnapshotRef.current
+    const device = !!(activeLogin && activeLogin.status !== 'command')
+    return h(ModalDialog, {
+      open: !!login,
+      onClose: () => { if (device) void cancelLogin(); else setLogin(null) },
+      onExited: () => { loginSnapshotRef.current = null },
+      label: device ? '登录 ChatGPT 账号' : '在终端完成登录',
+      width: 'min(430px, 92vw)',
+      zIndex: TETHER_DIALOG_Z_INDEX + 10,
+      panelStyle: { padding: 16, display: 'grid', gap: 12 }
+    }, activeLogin ? h(React.Fragment, null,
+      h('div', { style: { fontSize: 15, fontWeight: 600 } }, device ? '登录 ChatGPT 账号' : '在终端完成登录'),
+      device ? h('div', { style: { fontSize: 12, color: C.sub, lineHeight: 1.6 } },
+        '在浏览器打开下面的地址，输入设备码完成登录：') : null,
+      device ? h('input', { readOnly: true, value: activeLogin.url || '', onFocus: (event) => event.target.select(),
+        style: { ...field, height: 32, width: '100%', fontFamily: 'Consolas, monospace', fontSize: 11 } }) : null,
+      device ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+        h('span', { style: { flex: '1 1 auto', padding: '10px 12px', borderRadius: 10, background: C.soft,
+          fontFamily: 'Consolas, monospace', fontSize: 20, letterSpacing: 3, textAlign: 'center' } }, activeLogin.code || ''),
+        h('button', { type: 'button', onClick: () => copyText(activeLogin.code || ''), className: 'tether-hover',
+          style: { ...field, height: 32, cursor: 'pointer', background: 'transparent' } }, '复制')) : null,
+      device ? h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
+        h('button', { type: 'button', onClick: cancelLogin, className: 'tether-dialog-btn-cancel',
+          style: { height: 32, borderRadius: 6, cursor: 'pointer' } }, '取消'),
+        h('button', { type: 'button', onClick: () => openUrl(activeLogin.url || ''), className: 'tether-hover',
+          style: { height: 32, padding: '0 14px', border: 0, borderRadius: 6, background: C.blue, color: '#fff',
+            fontSize: 12.5, cursor: 'pointer' } }, '在浏览器打开')) : null,
+      !device ? h('div', { style: { fontSize: 12, color: C.sub, lineHeight: 1.6 } },
+        '在终端执行下面的命令，完成后回到这里点“保存当前账号”。') : null,
+      !device ? h('div', { style: { ...field, height: 'auto', padding: '8px 10px', fontFamily: 'Consolas, monospace',
+        fontSize: 11, wordBreak: 'break-all' } }, activeLogin.command || '') : null,
+      device && activeLogin.status === 'pending' ? h('div', { style: { fontSize: 11, color: C.sub } }, '等待浏览器完成登录…') : null,
+      activeLogin.status === 'error' ? h('div', { style: { fontSize: 11, color: C.red } }, activeLogin.error || '登录失败') : null,
+      !device ? h('div', { style: { display: 'flex', justifyContent: 'flex-end' } },
+        h('button', { type: 'button', onClick: () => setLogin(null), className: 'tether-dialog-btn-cancel',
+          style: { height: 32, borderRadius: 6, cursor: 'pointer' } }, '关闭')) : null) : null)
   }
 
   const compactCard = () => h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 } },
@@ -340,7 +350,7 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
     error ? h('div', { style: { fontSize: 10.5, color: C.red } }, error) : null,
     notice ? h('div', { style: { fontSize: 10.5, color: C.sub } }, notice) : null)
 
-  return h(React.Fragment, null, compactCard(), modal)
+  return h(React.Fragment, null, compactCard(), modal, loginOverlay())
 }
 
 function copyText(text) {

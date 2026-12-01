@@ -362,7 +362,7 @@ test('a current Node without a valid acceptance transaction remains current', ()
 
 test('a local plugin apply that scheduled a DSH restart does not fall back to a manual button', () => {
   assert.match(source, /result\.restart_scheduled === true/)
-  assert.match(source, /setNotice\('插件已安装，DSH 正在自动重启…'\)/)
+  assert.match(source, /setNotice\('插件已安装，DSH 正在自动重启…', 'success'\)/)
   assert.match(source, /else await applyDshUpdate\(\)/)
   assert.equal(source.includes('setPendingDshRestart(true)'), false)
 })

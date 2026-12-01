@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -6,6 +7,7 @@ import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { PassThrough } from 'node:stream'
 import vm from 'node:vm'
 
 const require = createRequire(import.meta.url)
@@ -259,6 +261,8 @@ try {
   ])
 
   if (process.platform === 'win32') {
+    const appRequire = createRequire(path.join(projectRoot, 'apps', 'tether-app', 'update-service.js'))
+    const { BaseUpdater } = appRequire('electron-updater/out/BaseUpdater')
     const executableAlias = 'D:\\Apps\\Tether\\Tether.exe'
     let physicalExecutable = 'E:\\Project\\Runtime\\Apps\\Tether\\Tether.exe'
     let installerTemp
@@ -269,36 +273,49 @@ try {
     const stagedLegacyCache = 'E:\\Other\\tether-app-updater'
     let downloadCalls = 0
     let cacheHit = false
+    let downloadGate
     updater.downloadUpdate = async () => {
       downloadCalls++
+      await downloadGate
       if (cacheHit) await updater.downloadedUpdateHelper.validateDownloadedPath()
       else updater.emit('download-progress', { transferred: 3000, total: 3000 })
       return []
     }
     const installCalls = []
+    updater.addQuitHandler = () => {}
+    updater.logger = { info() {}, warn() {} }
+    updater._logger = updater.logger
+    updater.quitAndInstallCalled = false
+    Object.defineProperty(updater, 'installerPath', { get: () => updater.downloadedUpdateHelper?.file })
+    updater.install = BaseUpdater.prototype.install
+    updater.quitAndInstall = BaseUpdater.prototype.quitAndInstall
+    updater.dispatchError = (error) => updater.emit('error', error)
+    let appQuits = 0
+    updater.app.quit = () => { appQuits++ }
     let installError = null
-    updater.quitAndInstall = (...args) => {
-      installCalls.push({ args, temp: process.env.TEMP, tmp: process.env.TMP, installerTemp: process.env.TETHER_UPDATER_TEMP })
+    updater.doInstall = ({ isSilent, isForceRunAfter }) => {
+      installCalls.push({ args: [isSilent, isForceRunAfter], temp: process.env.TEMP, tmp: process.env.TMP,
+        installerTemp: process.env.TETHER_UPDATER_TEMP })
       if (installError) throw installError
+      return true
     }
-    const originalLoad = Module._load
-    Module._load = function (request, parent, isMain) {
-      if (request === 'electron-updater') return { autoUpdater: updater }
-      return originalLoad.call(this, request, parent, isMain)
-    }
-    let packagedService
     const appEvents = new EventEmitter()
-    try {
-      packagedService = new UpdateService({
-        repoRoot, dataDir, python: 'python-fixture', env: { TETHER_UPDATE_CHANNEL: 'preview' },
-        app: { on: appEvents.on.bind(appEvents), getPath: (name) => name === 'exe' ? executableAlias : userData,
-          getVersion: () => '0.5.5', isPackaged: true },
-        exec,
-        stopManagedNode: async () => { stopEnv = { temp: process.env.TEMP, tmp: process.env.TMP } }
-      })
-    } finally {
-      Module._load = originalLoad
+    const makePackagedService = () => {
+      const load = Module._load
+      Module._load = (request, ...args) => request === 'electron-updater' ? { autoUpdater: updater }
+        : load.call(Module, request, ...args)
+      try {
+        return new UpdateService({
+          repoRoot, dataDir, python: 'python-fixture', env: { TETHER_UPDATE_CHANNEL: 'preview' },
+          updaterSession: () => networkSession,
+          app: { on: appEvents.on.bind(appEvents), getPath: (name) => name === 'exe' ? executableAlias : userData,
+            getVersion: () => '0.5.5', isPackaged: true },
+          exec,
+          stopManagedNode: async () => { stopEnv = { temp: process.env.TEMP, tmp: process.env.TMP } }
+        })
+      } finally { Module._load = load }
     }
+    let packagedService = makePackagedService()
 
     const originalMkdirSync = fs.mkdirSync
     const originalMkdtempSync = fs.mkdtempSync
@@ -308,13 +325,20 @@ try {
     const originalTemp = process.env.TEMP
     const originalTmp = process.env.TMP
     const originalInstallerTemp = process.env.TETHER_UPDATER_TEMP
+    const networkSession = { setProxy: async () => {}, closeAllConnections: async () => {} }
     let stopEnv
     let mkdirError = null
     let mkdirPath = ''
     let probePrefix = ''
     let removedProbe = ''
     let beforeInstallTemp = null
-    const updateInfo = { version: '0.5.6', files: [{ size: 1000 }, { size: 2000 }] }
+    const updateInfo = { version: '0.5.6', files: [
+      { url: 'https://example.test/tether.exe', size: 1000, sha512: 'fixture-sha512' },
+      { url: 'https://example.test/secondary.exe', size: 2000 }
+    ] }
+    const provider = { resolveFiles: (info) => info.files.map((file) => ({
+      url: new URL(file.url || 'https://example.test/tether.exe'), info: file
+    })) }
     const reserveBytes = 512n * 1024n * 1024n
     let freeBytes = 2n * 3000n + reserveBytes
     let statfsError = null
@@ -329,7 +353,7 @@ try {
             this.cacheDir = cacheDir
             this.file = path.join(temp, 'tether-installer-fixture.exe')
             fs.writeFileSync(this.file, 'fixture')
-            this.downloadedFileInfo = { fileName: 'tether-installer-fixture.exe', sha512: '', isAdminRightsRequired: false }
+            this.downloadedFileInfo = { fileName: 'tether-installer-fixture.exe', sha512: 'fixture-sha512', isAdminRightsRequired: false }
           }
           async validateDownloadedPath() { return cacheHit ? this.file : null }
         } }
@@ -363,23 +387,21 @@ try {
     originalMkdirSync(path.dirname(receiptFile), { recursive: true })
     const readReceipt = () => JSON.parse(fs.readFileSync(receiptFile, 'utf8'))
     try {
-      assert.equal(updater.autoDownload, true)
+      assert.equal(updater.autoDownload, false)
       assert.equal(updater.channel, 'preview')
       assert.equal(updater.allowPrerelease, true)
       assert.equal(updater.allowDowngrade, false)
       let finishDownload
+      let available = true
       updater.checkForUpdates = async () => {
-        updater.emit('update-available', updateInfo)
-        const downloadPromise = new Promise(resolve => { finishDownload = resolve }).then(async () => {
-          await updater.downloadUpdate()
-          updater.emit('update-downloaded', updateInfo)
-        })
-        return { isUpdateAvailable: true, updateInfo, downloadPromise }
+        if (available) updater.updateInfoAndProvider = { info: updateInfo, provider }
+        return { isUpdateAvailable: available, updateInfo }
       }
       freeBytes = 1n
       await assert.rejects(packagedService.check(), { code: 'insufficient_update_cache_space' })
       assert.equal(finishDownload, undefined)
       freeBytes = 2n * 3000n + reserveBytes
+      downloadGate = new Promise(resolve => { finishDownload = resolve })
       assert.equal((await packagedService.check()).update_available, true)
       assert.equal(updater.autoInstallOnAppQuit, false, 'an incomplete package cannot install on exit')
       const preparing = packagedService.prepare()
@@ -395,14 +417,18 @@ try {
       appEvents.emit('quit', {}, 0)
       assert.equal(updater.autoInstallOnAppQuit, false, 'low disk space also prevents quit-time installation')
       freeBytes = 2n * 3000n + reserveBytes
-      updater.emit('update-not-available', { version: '0.5.4' })
+      const previousTarget = packagedService.windowsTarget
+      available = false
+      await packagedService.check()
       assert.equal((await packagedService.status()).update_available, false)
       assert.equal(updater.autoInstallOnAppQuit, false)
       assert.throws(() => packagedService.assertElectronPrepared(background.prepared_id), { code: 'invalid_prepared_id' })
+      await packagedService.windowsUpdateTask?.downloaded
       downloadCalls = 0
       packagedService.windowsReceipt = null
 
       packagedService.electronUpdateInfo = updateInfo
+      packagedService.windowsTarget = previousTarget
       freeBytes = 2n * 3000n + reserveBytes - 1n
       await assert.rejects(packagedService.prepare(), (error) => error.code === 'insufficient_update_cache_space'
         && error.message.includes('需要 0.6 GB') && error.message.includes('当前可用 0.5 GB'))
@@ -435,20 +461,23 @@ try {
       await assert.rejects(packagedService.apply(preparedWhileBusy.prepared_id), { code: 'update_busy' })
       packagedService.activity = activity
       assert.equal(downloadCalls, 1, 'sufficient cache space must reach the existing downloader')
-      assert.equal(readReceipt().download_method, 'network')
+      assert.equal(readReceipt().download_method, 'unknown')
       assert.equal(readReceipt().payload_bytes, 3000)
 
       const priorStatfsCalls = statfsCalls
       packagedService.electronDownloaded = true
       packagedService.electronUpdateInfo = { version: '0.5.6', files: [] }
-      packagedService.windowsReceipt = null
+      assert.equal((await packagedService.prepare()).prepared_id, preparedWhileBusy.prepared_id)
+      assert.equal(statfsCalls, priorStatfsCalls, 'same-process prepare reuses the verified installer')
+      packagedService.electronUpdateInfo = updateInfo
+      packagedService.electronDownloaded = false
+      packagedService.preparedIds.clear()
       cacheHit = true
       await packagedService.prepare()
-      assert.equal(statfsCalls, priorStatfsCalls, 'already-downloaded same-process updates skip the redundant gate')
       assert.equal(readReceipt().download_method, 'cache')
       assert.equal(readReceipt().payload_bytes, 0)
 
-      const preparedId = 'a'.repeat(32)
+      const preparedId = packagedService.preparedIds.values().next().value
       packagedService.electronUpdateInfo = updateInfo
       packagedService.electronDownloaded = true
       packagedService.preparedIds.add(preparedId)
@@ -474,9 +503,47 @@ try {
       assert.equal(installCalls.length, installBeforeSpaceFailure, 'a cache redirected off the install volume cannot launch')
       cacheRedirected = false
 
-      await packagedService.apply(preparedId, {
-        beforeInstall: async () => { beforeInstallTemp = { temp: process.env.TEMP, tmp: process.env.TMP } }
-      })
+      mkdirError = Object.assign(new Error('access denied'), { code: 'EACCES' })
+      const priorStopCalls = stopEnv
+      await assert.rejects(packagedService.apply(preparedId), { code: 'app_update_temp_dir_failed' })
+      assert.equal(installCalls.length, installBeforeSpaceFailure)
+      assert.equal(stopEnv, priorStopCalls, 'temp directory failure must happen before stopping the managed node')
+      mkdirError = null
+
+      delete process.env.TEMP
+      delete process.env.TMP
+      delete process.env.TETHER_UPDATER_TEMP
+      installError = new Error('synchronous install call failure')
+      await assert.rejects(packagedService.apply(preparedId), /synchronous install call failure/)
+      assert.equal(process.env.TEMP, undefined)
+      assert.equal(process.env.TMP, undefined)
+      assert.equal(process.env.TETHER_UPDATER_TEMP, undefined)
+      assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'update-result.json'), 'utf8')).ok, false)
+      assert.equal(updater.autoInstallOnAppQuit, true)
+      available = true
+      assert.equal((await packagedService.check()).prepared[0].prepared_id, preparedId)
+      assert.equal((await packagedService.prepare()).prepared_id, preparedId)
+      process.env.TEMP = 'before-temp'
+      process.env.TMP = 'before-tmp'
+      process.env.TETHER_UPDATER_TEMP = 'before-installer-temp'
+
+      installError = null
+      const loadForInstall = Module._load
+      Module._load = (request, ...args) => request === 'electron' ? { autoUpdater: new EventEmitter() }
+        : loadForInstall.call(Module, request, ...args)
+      try {
+        const applying = packagedService.apply(preparedId, {
+          beforeInstall: async () => { beforeInstallTemp = { temp: process.env.TEMP, tmp: process.env.TMP } }
+        })
+        await assert.rejects(packagedService.apply(preparedId), { code: 'update_installing' })
+        appEvents.emit('quit', {}, 0)
+        assert.equal(updater.autoInstallOnAppQuit, false)
+        await applying
+        await assert.rejects(packagedService.apply(preparedId), { code: 'update_installing' })
+        await new Promise(setImmediate)
+      } finally { Module._load = loadForInstall }
+      assert.equal(installCalls.length, installBeforeSpaceFailure + 2, 'one synchronous failure and one accepted launch')
+      assert.equal(appQuits, 1)
       assert.equal(readReceipt().status, 'installing')
       packagedService.app.getVersion = () => updateInfo.version
       await packagedService.startAppUpdateBridge()
@@ -489,42 +556,12 @@ try {
       assert.equal(removedProbe, `${probePrefix}fixture`)
       assert.deepEqual(beforeInstallTemp, { temp: 'before-temp', tmp: 'before-tmp' })
       assert.deepEqual(stopEnv, { temp: 'before-temp', tmp: 'before-tmp' })
-      assert.deepEqual(installCalls[0], { args: [true, true], temp: installerTemp, tmp: installerTemp, installerTemp })
+      for (const call of installCalls) {
+        assert.deepEqual(call, { args: [true, true], temp: installerTemp, tmp: installerTemp, installerTemp })
+      }
       assert.equal(process.env.TEMP, 'before-temp')
       assert.equal(process.env.TMP, 'before-tmp')
       assert.equal(process.env.TETHER_UPDATER_TEMP, 'before-installer-temp')
-
-      delete process.env.TEMP
-      delete process.env.TMP
-      delete process.env.TETHER_UPDATER_TEMP
-      const missingEnvPreparedId = 'd'.repeat(32)
-      packagedService.preparedIds.add(missingEnvPreparedId)
-      installError = null
-      await packagedService.apply(missingEnvPreparedId)
-      assert.deepEqual(installCalls[1], { args: [true, true], temp: installerTemp, tmp: installerTemp, installerTemp })
-      assert.equal(process.env.TEMP, undefined)
-      assert.equal(process.env.TMP, undefined)
-      assert.equal(process.env.TETHER_UPDATER_TEMP, undefined)
-      process.env.TEMP = 'before-temp'
-      process.env.TMP = 'before-tmp'
-
-      const failedPreparedId = 'b'.repeat(32)
-      packagedService.preparedIds.add(failedPreparedId)
-      installError = new Error('synchronous install call failure')
-      await assert.rejects(packagedService.apply(failedPreparedId), /synchronous install call failure/)
-      assert.equal(process.env.TEMP, 'before-temp')
-      assert.equal(process.env.TMP, 'before-tmp')
-      assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'update-result.json'), 'utf8')).ok, false)
-
-      const mkdirFailedPreparedId = 'c'.repeat(32)
-      packagedService.preparedIds.add(mkdirFailedPreparedId)
-      mkdirError = Object.assign(new Error('access denied'), { code: 'EACCES' })
-      const priorStopCalls = stopEnv
-      await assert.rejects(packagedService.apply(mkdirFailedPreparedId), { code: 'app_update_temp_dir_failed' })
-      assert.equal(installCalls.length, 3)
-      assert.equal(stopEnv, priorStopCalls, 'temp directory failure must happen before stopping the managed node')
-      assert.equal(process.env.TEMP, 'before-temp')
-      assert.equal(process.env.TMP, 'before-tmp')
 
       mkdirError = null
       legacyIsRelocated = true
@@ -546,6 +583,174 @@ try {
       await assert.rejects(packagedService.windowsUpdateLocation(),
         (error) => error.code === 'app_update_cache_location_unavailable')
       assert.equal(packagedService.windowsCachePromise, null, 'cache setup failure can be retried')
+
+      // Exercise the installed updater's request/redirect adapter with local streams only.
+      mkdirError = null
+      physicalExecutable = 'E:\\Apps\\Tether\\Tether.exe'
+      packagedService = makePackagedService()
+      const { ElectronHttpExecutor } = appRequire('electron-updater/out/electronHttpExecutor')
+      const { GitHubProvider } = appRequire('electron-updater/out/providers/GitHubProvider')
+      const { CancellationToken } = appRequire('builder-util-runtime')
+      const publicProvider = Object.assign(Object.create(GitHubProvider.prototype), provider)
+      const executor = updater.httpExecutor = new ElectronHttpExecutor()
+      const originalDownload = executor.download
+      const asset = 'https://github.com/example/app/releases/download/v1/Tether-win.exe'
+      const redirect = 'https://release-assets.githubusercontent.com/installer?signature=secret-fixture'
+      const staged = path.join(temp, 'network-stage.exe')
+      const writerClosing = Promise.withResolvers()
+      const writerDrain = Promise.withResolvers()
+      const requestDrain = Promise.withResolvers()
+      const restoreStarted = Promise.withResolvers()
+      const restore = Promise.withResolvers()
+      const modes = []
+      const requests = []
+      const targets = []
+      let signatureChecks = 0
+      let mode, scenario, payload, selected, token, feeds = 0
+      networkSession.setProxy = async ({ mode: next }) => {
+        modes.push(next)
+        if (next === 'direct') assert.equal(fs.existsSync(staged), false, 'the first attempt removed its partial file')
+        if (next === 'system' && mode === 'direct' && scenario === 'partial') {
+          restoreStarted.resolve()
+          await restore.promise
+        }
+        mode = next
+      }
+      networkSession.closeAllConnections = async () => { modes.push(`close:${mode}`) }
+      updater.checkForUpdates = async () => {
+        feeds++
+        if (scenario === 'feed') throw new Error('net::ERR_CONNECTION_CLOSED')
+        updater.updateInfoAndProvider = { info: selected, provider: publicProvider }
+        return { isUpdateAvailable: true, updateInfo: selected, cancellationToken: token }
+      }
+      updater.downloadUpdate = async (cancellationToken) => {
+        const target = updater.updateInfoAndProvider
+        const [file] = target.provider.resolveFiles(target.info)
+        targets.push(target)
+        await executor.download(file.url, staged, { cancellationToken, sha512: file.info.sha512 })
+        assert.equal(mode, packagedService.windowsNetworkMode, 'the normal signature check runs after proxy restoration')
+        signatureChecks++
+        if (scenario === 'signature') {
+          fs.unlinkSync(staged)
+          throw Object.assign(new Error('signature mismatch'), { code: 'ERR_UPDATER_INVALID_SIGNATURE' })
+        }
+        const helper = updater.downloadedUpdateHelper
+        fs.renameSync(staged, helper.file)
+        helper.downloadedFileInfo.sha512 = file.info.sha512
+        updater.emit('update-downloaded', target.info)
+      }
+      executor.createRequest = (options, onResponse) => {
+        const request = new EventEmitter()
+        const close = () => queueMicrotask(() => request.emit('close'))
+        const originalAsset = options.hostname === 'github.com'
+        const partial = !originalAsset && scenario === 'partial' && mode === 'system'
+        request.abort = partial ? () => { void requestDrain.promise.then(close) } : close
+        request.end = () => queueMicrotask(() => {
+          requests.push([mode, options.hostname, options.path])
+          if (originalAsset) return request.emit('redirect', 302, 'GET', redirect)
+          if (scenario === 'cancel') return token.cancel()
+          if (scenario === 'auth') {
+            request.emit('login')
+            return request.emit('error', new Error('net::ERR_CONNECTION_CLOSED'))
+          }
+          const error = scenario === 'cert' ? 'ERR_CERT_AUTHORITY_INVALID'
+            : scenario === 'connection' ? 'ERR_CONNECTION_CLOSED' : null
+          if (error) return request.emit('error', new Error(`net::${error}`))
+          const response = new PassThrough()
+          response.statusCode = scenario === 'http' ? 403 : 200
+          response.headers = {}
+          onResponse(response)
+          if (partial) {
+            response.write(payload.subarray(0, 3))
+            response.destroy(new Error('net::ERR_CONNECTION_CLOSED'))
+          } else {
+            response.end(scenario === 'checksum' ? 'different bytes' : payload)
+            response.on('end', close)
+          }
+        })
+        return request
+      }
+      const select = (name) => {
+        scenario = name
+        payload = Buffer.from(`installer ${name}`)
+        const sha512 = createHash('sha512').update(payload).digest('base64')
+        selected = { version: updateInfo.version, files: [{ url: asset, size: payload.length, sha512 }] }
+        token = new CancellationToken()
+      }
+      const originalWriteStream = fs.createWriteStream
+      fs.createWriteStream = (filename, ...args) => {
+        if (filename === staged && scenario === 'disk') return originalWriteStream(path.join(staged, 'missing'), ...args)
+        const stream = originalWriteStream(filename, ...args)
+        if (filename !== staged || mode !== 'system' || scenario !== 'partial') return stream
+        const destroy = stream._destroy.bind(stream)
+        stream._destroy = (error, done) => destroy(error, (cause) => {
+          writerClosing.resolve()
+          void writerDrain.promise.then(() => done(cause))
+        })
+        return stream
+      }
+      try {
+        select('partial')
+        const checking = packagedService.check()
+        const firstPrepare = packagedService.prepare()
+        const secondPrepare = packagedService.prepare()
+        await checking
+        await writerClosing.promise
+        assert.deepEqual(modes, ['system', 'close:system'])
+        assert.equal((await packagedService.status()).prepared.length, 0)
+        requestDrain.resolve()
+        await new Promise(setImmediate)
+        assert.deepEqual(modes, ['system', 'close:system'], 'request close alone cannot release a writer still closing')
+        writerDrain.resolve()
+        await restoreStarted.promise
+        assert.equal(targets.length, 1, 'both network attempts share one NSIS download task')
+        assert.deepEqual(requests.filter(([, host]) => host === 'github.com'), [
+          ['system', 'github.com', new URL(asset).pathname], ['direct', 'github.com', new URL(asset).pathname]
+        ])
+        assert.deepEqual(fs.readFileSync(staged), payload)
+        assert.equal(signatureChecks, 0)
+        assert.equal(fs.existsSync(path.join(userData, 'update-result.json')), false)
+        assert.equal((await packagedService.status()).prepared.length, 0, 'restore must complete before preparing')
+        restore.resolve()
+        const [first, second] = await Promise.all([firstPrepare, secondPrepare])
+        assert.equal(first.prepared_id, second.prepared_id)
+        assert.equal(feeds, 1)
+        assert.equal(signatureChecks, 1)
+        assert.equal(fs.existsSync(staged), false)
+        assert.deepEqual(modes, ['system', 'close:system', 'close:system', 'direct', 'system', 'close:system'])
+        const receipt = readReceipt()
+        assert.deepEqual(receipt.attempts.map(({ network_mode, download_method, payload_bytes, error_code }) =>
+          [network_mode, download_method, payload_bytes, error_code]), [
+          ['system', 'full', 3, 'ERR_CONNECTION_CLOSED'], ['direct', 'full', payload.length, 'ok']
+        ])
+        assert.equal(receipt.attempts[0].payload_bytes_observed, true)
+        assert.ok(receipt.attempts.every(({ duration_ms }) => Number.isInteger(duration_ms) && duration_ms >= 0))
+        assert.ok(!JSON.stringify(receipt).includes('secret-fixture'))
+        assert.equal(executor.download, originalDownload)
+
+        for (const [name, code] of [['http', 'http_403'], ['auth', 'update_authentication_failed'],
+          ['cert', 'ERR_CERT_AUTHORITY_INVALID'], ['checksum', 'ERR_CHECKSUM_MISMATCH'], ['cancel', 'update_cancelled'],
+          ['disk', 'ENOENT'], ['signature', 'ERR_UPDATER_INVALID_SIGNATURE']]) {
+          select(name)
+          await Promise.all([packagedService.check(), assert.rejects(packagedService.prepare(), { code })])
+          assert.deepEqual(readReceipt().attempts.map(({ network_mode, error_code }) => [network_mode, error_code]), [['system', code]])
+          assert.equal((await packagedService.status()).prepared.length, 0, 'a changed digest invalidates the old prepared ID')
+        }
+        select('connection')
+        await Promise.all([packagedService.check(), assert.rejects(packagedService.prepare(), { code: 'ERR_CONNECTION_CLOSED' })])
+        assert.deepEqual(readReceipt().attempts.map(({ network_mode, payload_bytes }) => [network_mode, payload_bytes]),
+          [['system', null], ['direct', null]])
+        assert.equal(mode, 'system')
+        packagedService.windowsNetworkMode = 'direct'
+        await assert.rejects(packagedService.prepare(), { code: 'ERR_CONNECTION_CLOSED' })
+        assert.deepEqual(readReceipt().attempts.map(({ network_mode }) => network_mode), ['direct'])
+        select('feed')
+        packagedService.windowsNetworkMode = 'system'
+        await assert.rejects(packagedService.check(), { code: 'ERR_CONNECTION_CLOSED' })
+        assert.deepEqual(readReceipt().attempts.map(({ stage, network_mode }) => [stage, network_mode]), [['check', 'system']])
+      } finally {
+        fs.createWriteStream = originalWriteStream
+      }
     } finally {
       Module._load = loadWithoutUpdater
       fs.mkdirSync = originalMkdirSync

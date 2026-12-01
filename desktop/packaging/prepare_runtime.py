@@ -20,6 +20,10 @@ from pathlib import Path, PurePosixPath
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scripts.build_release import build_plugin_archive  # noqa: E402
+
 MANIFEST = Path(__file__).with_name("component-assets.json")
 REMOTE_MANIFEST = Path(__file__).with_name("remote-desktop-assets.json")
 DSH_MANIFEST = Path(__file__).with_name("dsh-assets.json")
@@ -605,15 +609,14 @@ def assemble_dsh(manifest: dict, target: str, runtime_destination: Path, plugin_
                     shutil.copy2(license_file, licenses_destination / f"{safe_name}-{version}-{license_file.name}")
         (licenses_destination / "DEPENDENCIES.txt").write_text(
             "\n".join(sorted(set(dependency_rows))) + "\n", encoding="utf-8")
-    plugin = manifest["frozen_plugin"]
-    plugin_destination.mkdir(parents=True, exist_ok=True)
-    plugin_archive = plugin_destination / plugin["name"]
-    download(plugin, plugin_archive)
+    plugin_archive = build_plugin_archive(plugin_destination)
+    payload = plugin_archive.read_bytes()
     (plugin_destination / "asset.json").write_text(json.dumps({
-        "component": "Tether DSH plugin", "version": plugin["version"],
-        "source": plugin["source"], "asset": plugin["name"],
-        "size": plugin["size"], "sha256": plugin["sha256"],
-        "install": "Only unpack this original archive into the Node's private DSH_HOME on explicit first-time user action.",
+        "component": "Tether DSH plugin",
+        "version": plugin_archive.stem.removeprefix("tether-plugin-"),
+        "asset": plugin_archive.name,
+        "size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
     }, indent=2) + "\n", encoding="utf-8")
 
 

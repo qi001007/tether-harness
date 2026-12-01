@@ -1,4 +1,6 @@
 // Shared custom UI controls following Owner UI Design rules (no raw <select> or checkbox).
+import { TETHER_MENU_Z_INDEX } from './ui-overlays.js'
+
 export function pointInSafeTriangle(point, apex, corner1, corner2) {
   if (!point || !apex || !corner1 || !corner2) return false
   const sign = (a, b, c) => (a.x - c.x) * (b.y - c.y) - (b.x - c.x) * (a.y - c.y)
@@ -349,13 +351,14 @@ export function createUiControls(React) {
             || null)
           : null
         const backdropEl = h('div', {
-          onPointerDown: (event) => { event.preventDefault(); event.stopPropagation(); setOpen(false) },
-          style: { position: 'fixed', inset: 0, zIndex: 9998, background: 'transparent' }
+          onPointerDown: (event) => event.preventDefault(),
+          onClick: (event) => { event.stopPropagation(); setOpen(false) },
+          style: { position: 'fixed', inset: 0, background: 'transparent' }
         })
         const menuEl = h('div', {
           ref: listRef,
           role: 'listbox',
-          className: 'tether-glass tether-scroll',
+          className: 'tether-menu-surface tether-scroll',
           style: {
             position: 'fixed',
             left: placement.left,
@@ -365,16 +368,15 @@ export function createUiControls(React) {
             ...(placement.top !== undefined ? { top: placement.top } : {}),
             ...(placement.bottom !== undefined ? { bottom: placement.bottom } : {}),
             overflowY: 'auto',
-            zIndex: 9999,
             padding: 4,
             borderRadius: 'var(--tether-radius-md, 10px)',
-            boxShadow: 'var(--tether-glass-shadow, 0 12px 32px rgba(16, 24, 40, 0.18), 0 2px 6px rgba(16, 24, 40, 0.08))',
             display: 'grid',
             gap: 2
           }
         },
           useSearch ? h('input', {
             type: 'text',
+            className: 'tether-select-search',
             value: query,
             autoFocus: true,
             placeholder: '筛选…',
@@ -386,7 +388,7 @@ export function createUiControls(React) {
               boxSizing: 'border-box',
               border: '1px solid ' + border,
               borderRadius: 'var(--tether-radius-sm, 6px)',
-              background: 'var(--dsw-alias-bg-base, #ffffff)',
+              background: 'var(--dsw-specific-input-major, var(--dsw-alias-bg-base, #ffffff))',
               color: ink,
               fontSize: 12,
               outline: 'none'
@@ -428,7 +430,11 @@ export function createUiControls(React) {
             )
           }) : h('div', { style: { padding: '8px 10px', color: mute, fontSize: 12, textAlign: 'center' } }, '无匹配项')
         )
-        const layer = h(React.Fragment, null, backdropEl, menuEl)
+        const layer = h('div', {
+          // Portal events otherwise bubble through the owning FloatingWindow in React.
+          onPointerDown: (event) => event.stopPropagation(),
+          style: { position: 'fixed', inset: 0, zIndex: TETHER_MENU_Z_INDEX }
+        }, backdropEl, menuEl)
         return portalFn ? portalFn(layer, document.body) : layer
       })() : null
     )

@@ -296,8 +296,8 @@ def _use_lockstep_release_fixture(builder, monkeypatch, version: str) -> None:
         def __getattr__(self, name):
             return getattr(self.archive, name)
 
-    def add_tree_with_fixture(archive, source, prefix, *, plugin_version=None):
-        return add_tree(LockstepArchive(archive), source, prefix, plugin_version=plugin_version)
+    def add_tree_with_fixture(archive, source, prefix):
+        return add_tree(LockstepArchive(archive), source, prefix)
 
     def add_file_with_fixture(archive, relative, prefix):
         if relative == "version.json":
@@ -2856,23 +2856,31 @@ def test_the_block_pair_clears_once_the_feed_answers_again(
     assert persisted["blocked_reason"] == "" and persisted["blocked_by"] == "", persisted
     assert reopened["blocked_reason"] == "" and reopened["blocked_by"] == "", reopened
 
-def test_preview_follows_deployment_but_an_explicit_stable_selection_still_blocks(
+def test_preview_feed_requires_an_explicit_channel_selection(
         artifact_server, tmp_path, monkeypatch):
+    """默认 stable 通道会挡住 preview 清单；显式选择 preview 后才遵循并准备它。"""
     root = tmp_path / "install"
     seed_version(root)
     archive = make_zip("app")
     url = _signed_manifest(artifact_server, "app", archive, channel="preview")
+
+    # 默认通道已从 preview 切为 stable：不设置环境变量时 preview 清单必须被挡下。
     monkeypatch.delenv("TETHER_UPDATE_CHANNEL", raising=False)
-    manager = _strict_manager(root, url, tmp_path / "state")
-    checked = manager.check()
-    assert checked["ok"] and checked["channel"] == manager.status()["channel"] == "preview"
-    prepared = manager.prepare()
-    assert prepared["ok"], prepared
-    monkeypatch.setenv("TETHER_UPDATE_CHANNEL", "stable")
-    stable = _strict_manager(root, url, tmp_path / "state")
-    assert stable.status()["blocked_reason"] == "channel_not_selected"
-    assert stable.check()["error_code"] == "channel_not_selected"
-    assert stable.apply(prepared["prepared_id"])["error_code"] == "channel_not_selected"
+    defaulted = _strict_manager(root, url, tmp_path / "state")
+    assert defaulted.channel == "stable"
+    blocked = defaulted.check(force=True)
+    assert blocked["ok"] is False and blocked["error_code"] == "channel_not_selected", blocked
+    assert blocked["blocked_reason"] == "channel_not_selected", blocked
+    assert defaulted.prepare()["error_code"] == "channel_not_selected"
+
+    # 显式选择 preview 后，同一条清单被遵循，并且能准备出 preview 包。
+    monkeypatch.setenv("TETHER_UPDATE_CHANNEL", "preview")
+    preview = _strict_manager(root, url, tmp_path / "state")
+    assert preview.channel == "preview"
+    checked = preview.check(force=True)
+    assert checked["ok"] is True and checked["channel"] == "preview", checked
+    prepared = preview.prepare()
+    assert prepared["ok"] is True and prepared["to_version"] == "0.2.1", prepared
 
 
 def test_signed_wheel_install_and_node_rollback_restore_the_running_venv(artifact_server, tmp_path, monkeypatch):

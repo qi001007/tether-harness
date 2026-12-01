@@ -45,10 +45,9 @@ import {
 } from "@/components/ui/context-menu"
 import {
   defineMonacoThemes,
-  MONACO_UNICODE_HIGHLIGHT_OPTIONS,
   useMonacoWorkspaceTheme,
 } from "@/lib/monaco-themes"
-import { useZoomLevel, useEditorFont } from "@/hooks/use-appearance"
+import { useMonacoEditorOptions } from "@/hooks/use-monaco-editor-options"
 import { useImeSafeEditorValue } from "@/hooks/use-ime-safe-editor-value"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
@@ -856,14 +855,8 @@ function FileWorkspacePanelBody() {
   useEffect(() => {
     if (editorMonaco) trackMonacoModel(editorModelPath, editorMonaco)
   }, [editorModelPath, editorMonaco, trackMonacoModel])
-  const { zoomLevel } = useZoomLevel()
-  const {
-    editorFontStack,
-    editorFontSize,
-    editorLigatures,
-    editorWordWrap,
-    setEditorWordWrap,
-  } = useEditorFont()
+  const { baseOptions, editorWordWrap, setEditorWordWrap } =
+    useMonacoEditorOptions()
   // The Alt+Z toggle action is registered once at mount, so it reads the live
   // word-wrap preference through a ref to dodge a stale closure (same tactic as
   // tRef / attachContextRef). `setEditorWordWrap` from context is stable.
@@ -2114,24 +2107,17 @@ function FileWorkspacePanelBody() {
                 </div>
               }
               options={{
+                ...baseOptions,
                 // Lock the editor while a refresh is in flight. Otherwise
                 // keystrokes that arrive during the refresh window survive
                 // in Monaco's internal model but get clobbered by the
                 // value-prop sync when the fetch resolves, silently
                 // dropping user input.
                 readOnly: !canEdit || activeFileTab.loading,
-                minimap: { enabled: false },
-                automaticLayout: true,
-                fontSize: (editorFontSize * zoomLevel) / 100,
-                fontFamily: editorFontStack,
-                fontLigatures: editorLigatures,
                 lineNumbersMinChars,
                 lineDecorationsWidth: 10,
-                wordWrap: editorWordWrap ? "on" : "off",
-                scrollBeyondLastLine: false,
                 scrollBeyondLastColumn: 8,
                 renderLineHighlight: "line",
-                unicodeHighlight: MONACO_UNICODE_HIGHLIGHT_OPTIONS,
                 scrollbar: {
                   horizontal: "auto",
                 },

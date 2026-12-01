@@ -139,8 +139,10 @@ def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, mon
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from tether import release
 
-    version, plugin = "0.9.9", "0.2.93"
-    dist = _draft(tmp_path, version, plugin, architectures=())
+    version = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))["components"]["app"]
+    tag = f"v{version}" if channel == "stable" else f"v{version}-preview.1"
+    base = f"https://github.com/o/r/releases/download/{tag}"
+    dist = _draft(tmp_path, version, version, architectures=())
     inputs = tmp_path / "inputs"
     key = Ed25519PrivateKey.generate()
     seed_bytes = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
@@ -148,12 +150,11 @@ def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, mon
     monkeypatch.setenv("TETHER_RELEASE_PRIVATE_KEY", base64.b64encode(seed_bytes).decode())
     public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     monkeypatch.setattr(release, "PUBLIC_KEY_HEX", public.hex())
-    seed = module.assemble(dist, version, plugin, channel, BASE, plugin_base_url="https://example.org/v0.2.93")
+    seed = module.assemble(dist, version, version, channel, base)
     seed["components"]["app"]["rollout"] = {"percent": 0, "include": [], "exclude": []}
     seed["withdrawn"] = {"node": ["0.9.7"]}
     seed["signature"] = base64.b64encode(key.sign(release.canonical_bytes(seed))).decode()
     (dist / "tether-update.json").write_text(json.dumps(seed), encoding="utf-8")
-    (dist / f"tether-plugin-{plugin}.zip").unlink()  # plugin is served from its independent release
 
     for target, extension, suffix in [
         ("windows-x64", ".exe", ""), ("linux-x64", ".AppImage", "-linux"),
@@ -174,12 +175,15 @@ def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, mon
             (directory / f"{feed}{suffix}.yml").write_text(yaml.safe_dump({"version": version, "files": files}))
 
     monkeypatch.setattr(sys, "argv", ["assemble_release_manifest", "matrix", "--inputs", str(inputs),
-                                     "--dist", str(dist), "--version", version, "--channel", channel, "--base-url", BASE])
+                                     "--dist", str(dist), "--version", version, "--channel", channel, "--base-url", base])
     assert module.main() == 0
     manifest = json.loads((dist / "tether-update.json").read_bytes())
     release.verify_signature(manifest)
     assert module.validate(manifest) == []
     assert manifest["components"]["plugin"] == seed["components"]["plugin"]
+    plugin_zip = dist / f"tether-plugin-{version}.zip"
+    assert manifest["components"]["plugin"]["url"] == f"{base}/{plugin_zip.name}"
+    assert manifest["components"]["plugin"]["sha256"] == module.digest(plugin_zip)
     assert manifest["components"]["app"]["rollout"] == seed["components"]["app"]["rollout"]
     assert manifest["withdrawn"] == seed["withdrawn"]
     for slot in ("platforms", "debian"):

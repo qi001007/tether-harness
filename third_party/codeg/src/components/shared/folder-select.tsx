@@ -239,7 +239,7 @@ export function FolderSelect({
               // clearing the filter is the one action that must never require
               // scrolling back up. `forceMount` + a stable, plain value (no
               // folder name/path) keep it reachable under any search too.
-              <div className="sticky top-0 z-10 bg-popover">
+              <div className="sticky top-0 z-10 bg-popover/85 backdrop-blur-md">
                 <CommandGroup forceMount>
                   <CommandItem
                     value="__all_folders__"

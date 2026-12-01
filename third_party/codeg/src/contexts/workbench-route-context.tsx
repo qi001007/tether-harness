@@ -45,6 +45,7 @@ interface WorkbenchRouteContextValue {
   }) => void
   requestedAgentType: AgentType | null
   requestedProjectId: number | null
+  selectProject: (projectId: number) => void
   requestedTargetGroup: string | null
   requestedConfigTab: AgentsHomeConfigTab | null
   clearRequestedConfigTab: () => void
@@ -130,7 +131,6 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
 
   const setRoute = useCallback((id: WorkbenchRouteId) => {
     setRequestedAgentType(null)
-    if (id === "conversations") setRequestedProjectId(null)
     setRequestedTargetGroup(null)
     setRequestedConfigTab(null)
     setRouteId(id)
@@ -142,7 +142,7 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
     configTab?: AgentsHomeConfigTab
   }) => {
     setRequestedAgentType(options?.agentType ?? null)
-    setRequestedProjectId(options?.projectId ?? null)
+    if (options?.projectId != null) setRequestedProjectId(options.projectId)
     setRequestedTargetGroup(options?.targetGroup ?? null)
     setRequestedConfigTab(options?.configTab ?? null)
     setRouteId("agents")
@@ -152,7 +152,6 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
   }, [])
   const openConversations = useCallback(() => {
     setRequestedAgentType(null)
-    setRequestedProjectId(null)
     setRequestedTargetGroup(null)
     setRequestedConfigTab(null)
     setRouteId("conversations")
@@ -166,6 +165,7 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
       openAgentsHome,
       requestedAgentType,
       requestedProjectId,
+      selectProject: setRequestedProjectId,
       requestedTargetGroup,
       requestedConfigTab,
       clearRequestedConfigTab,

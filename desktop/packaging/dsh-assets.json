@@ -13,13 +13,5 @@
       "fflate": { "version": "0.8.3", "advisory": "GHSA-px8p-9vwx-vf98", "scope": "DSH production lock" },
       "zod": { "version": "4.6.7", "advisory": "GHSA-mrhx-c7xc-m3w5", "scope": "DSH production lock" }
     }
-  },
-  "frozen_plugin": {
-    "name": "tether-plugin-0.2.93.zip",
-    "version": "0.2.93",
-    "url": "https://github.com/qi001007/tether-harness/releases/download/v0.2.93/tether-plugin-0.2.93.zip",
-    "size": 1366561,
-    "sha256": "08f33b371de45895316a3e132f40c11976ed30cdd2fceebc38bcab2608c1f9df",
-    "source": "https://github.com/qi001007/tether-harness/releases/tag/v0.2.93"
   }
 }

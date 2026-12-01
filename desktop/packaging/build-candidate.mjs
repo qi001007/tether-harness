@@ -148,6 +148,18 @@ export function replaceCandidateOutputSetting(baseConfig, builderOutput) {
   return baseConfig.replace(settings[0][0], `${settings[0][1]}"${builderOutput}"`)
 }
 
+export function verifyCandidatePlugin(pluginDirectory, version) {
+  const metadata = JSON.parse(readFileSync(path.join(pluginDirectory, 'asset.json'), 'utf8'))
+  const expectedName = `tether-plugin-${version}.zip`
+  if (metadata.component !== 'Tether DSH plugin' || metadata.version !== version || metadata.asset !== expectedName) {
+    throw new Error(`Invalid packaged DSH plugin metadata for ${version}.`)
+  }
+  const payload = readFileSync(path.join(pluginDirectory, expectedName))
+  if (metadata.size !== payload.length || metadata.sha256 !== createHash('sha256').update(payload).digest('hex')) {
+    throw new Error(`Packaged DSH plugin archive differs from asset.json: ${expectedName}.`)
+  }
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 const packagingDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(packagingDir, '../..')
@@ -170,10 +182,10 @@ const semverPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\
 if (typeof expectedVersion !== 'string' || !semverPattern.test(expectedVersion)) {
   throw new Error(`version.json components.app must contain a valid semantic version; found ${expectedVersion}.`)
 }
-if (appPackage.version !== expectedVersion || version.components?.node !== expectedVersion) {
-  throw new Error(`Candidate versions must be synchronized to ${expectedVersion}; packaging found app=${appPackage.version}, version.json=${version.components?.app}/${version.components?.node}.`)
+if (appPackage.version !== expectedVersion || version.components?.node !== expectedVersion
+    || version.components?.plugin !== expectedVersion) {
+  throw new Error(`Candidate APP, Node and plugin versions must all match ${expectedVersion}.`)
 }
-if (version.components.plugin !== '0.2.93') throw new Error('Candidate must retain the frozen DSH plugin version 0.2.93.')
 
 const defaultRuntimeRoot = path.join(repoRoot, '.runtime/desktop-candidate')
 const runtimeRoot = path.resolve(process.env.TETHER_CANDIDATE_RUNTIME_ROOT || defaultRuntimeRoot)
@@ -215,6 +227,7 @@ for (const icon of ['assets/tether-app-s.ico', 'assets/tether-app-s.png']) {
   if (!existsSync(path.join(runtimeRoot, icon))) throw new Error(`Missing packaged app resource: ${icon}`)
 }
 const componentDir = path.join(runtimeRoot, 'components')
+verifyCandidatePlugin(path.join(componentDir, 'dsh-plugin'), expectedVersion)
 for (const component of ['codeg', 'easytier', 'sftpgo', 'caddy', 'rclone', 'meshcentral', 'meshagent']) {
   if (!existsSync(path.join(componentDir, component))) throw new Error(`Missing assembled runtime component: ${component}`)
 }
@@ -264,9 +277,9 @@ const nodeBinSetting = runtimeSetting + '/node-bin'
 if (baseConfig.split(runtimeSetting).length !== 3 || baseConfig.split(nodeBinSetting).length !== 2) {
   throw new Error('electron-builder runtime resource mapping changed unexpectedly.')
 }
-const channel = process.env.TETHER_RELEASE_CHANNEL || 'preview'
+const channel = process.env.TETHER_RELEASE_CHANNEL || 'stable'
 const config = replaceCandidateOutputSetting(baseConfig, builderOutput)
-  .replace('channel: preview', `channel: ${channel === 'stable' ? 'latest' : 'preview'}`)
+  .replace('channel: latest', `channel: ${channel === 'stable' ? 'latest' : 'preview'}`)
   .replace(nodeBinSetting, `from: "${runtimeRoot.replaceAll('\\', '/')}/node-bin"`)
   .replace(runtimeSetting, `from: "${runtimeRoot.replaceAll('\\', '/')}"`)
   .replace('appId: com.tether.app', `appId: com.tether.app\nelectronVersion: ${electronVersion}\nelectronDist: "${electronDist.replaceAll('\\', '/')}"`)

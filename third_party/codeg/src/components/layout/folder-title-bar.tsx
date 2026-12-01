@@ -1,14 +1,13 @@
 "use client"
 
 import { useCallback } from "react"
-import {
-  Menu,
-  PanelRight,
-  Search,
-  SquarePen,
-  SquareTerminal,
-} from "lucide-react"
+import { Search, SquarePen, SquareTerminal } from "lucide-react"
 import { useTranslations } from "next-intl"
+import {
+  TETHER_NAV_ICON_CLASS,
+  TetherPanelLeftIcon,
+  TetherPanelRightIcon,
+} from "@/components/icons/tether-icons"
 import { isDesktop } from "@/lib/platform"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
@@ -82,7 +81,7 @@ export function FolderTitleBar() {
           title={tTitleBar(sidebarOpen ? "hideSidebar" : "showSidebar")}
           aria-label={tTitleBar(sidebarOpen ? "hideSidebar" : "showSidebar")}
         >
-          <Menu className="h-4 w-4" />
+          <TetherPanelLeftIcon className={TETHER_NAV_ICON_CLASS} />
         </Button>
         {/* Mobile's counterpart to the search button in the desktop
             `LeftEdgeChrome`: this bar and the sidebar are the only chrome here,
@@ -146,7 +145,7 @@ export function FolderTitleBar() {
               title={tTitleBar("toggleAuxPanel")}
               aria-label={tTitleBar("toggleAuxPanel")}
             >
-              <PanelRight className="h-4 w-4" />
+              <TetherPanelRightIcon className={TETHER_NAV_ICON_CLASS} />
             </Button>
           </>
         )}

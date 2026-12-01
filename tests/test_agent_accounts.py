@@ -68,6 +68,35 @@ def test_profile_ids_are_validated(tmp_path) -> None:
         raise AssertionError("bad id should fail")
 
 
+def test_codex_cancel_rejects_a_late_native_completion(tmp_path):
+    from types import SimpleNamespace
+
+    accounts = AgentAccounts(tmp_path / "data", home=tmp_path / "home")
+    live = accounts.codex_home / "auth.json"
+    _write(live, "original-live-state")
+    profile_id, profile_home = accounts._make_profile("codex", "saved")
+    _write(profile_home / "auth.json", "original-profile")
+    home = accounts.root / "codex" / ".login-staging"
+    _write(home / "auth.json", "late-native-credential")
+    cancellations = []
+    server = SimpleNamespace(
+        login_cancel=cancellations.append,
+        close=lambda: None,
+        wait_notification=lambda *_args: {"loginId": "challenge", "success": True},
+        account_read=lambda: {"account": {"type": "chatgpt", "email": "new@example.com"}},
+        rate_limits=lambda: {},
+    )
+    accounts.logins["challenge"] = {"loginId": "challenge", "status": "pending", "server": server}
+    assert accounts.login_cancel("other-node-challenge")["status"] == "unknown"
+    assert accounts.login_cancel("challenge")["status"] == "cancelled"
+    accounts._wait_login("challenge", profile_id, home, server)
+    assert accounts.login_status("challenge")["status"] == "cancelled"
+    assert cancellations == ["challenge"]
+    assert live.read_text(encoding="utf-8") == "original-live-state"
+    assert (profile_home / "auth.json").read_text(encoding="utf-8") == "original-profile"
+    assert not home.exists()
+
+
 def _jwt(claims):
     import base64
     enc = lambda value: base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()

@@ -1,3 +1,5 @@
+import { TAB_MOTION_EASING, TAB_MOTION_MS } from '../../../third_party/codeg/src/lib/tether-tab-motion.mjs'
+
 // Single-source Design Tokens aligned with Owner UI Design & Codeg visual scales.
 export const TYPOGRAPHY_SCALE = Object.freeze({
   fontSans: '"Inter Variable", system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
@@ -57,9 +59,16 @@ export const RADIUS_SCALE = Object.freeze({
 })
 
 export const MOTION_TOKENS = Object.freeze({
-  ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
-  fast: '150ms',
+  ease: TAB_MOTION_EASING,
+  fast: TAB_MOTION_MS + 'ms',
   normal: '200ms'
+})
+
+export const FEEDBACK_DURATIONS = Object.freeze({
+  success: 2500,
+  info: 3000,
+  warning: 6000,
+  error: 12000
 })
 
 export const SURFACE_PALETTES = Object.freeze({
@@ -140,15 +149,43 @@ export const LIQUID_GLASS_STYLE = Object.freeze({
   darkBorder: '1px solid rgba(255,255,255,0.12)'
 })
 
+export const DIALOG_TOKENS = Object.freeze({
+  enterMs: 180,
+  exitMs: 140,
+  enter: '180ms',
+  exit: '140ms',
+  ease: TAB_MOTION_EASING,
+  radius: RADIUS_SCALE.lg,
+  cardRadius: RADIUS_SCALE.md,
+  controlRadius: RADIUS_SCALE.sm,
+  backdropLight: 'rgba(15, 23, 42, 0.42)',
+  backdropDark: 'rgba(8, 10, 14, 0.58)',
+  backdropFilter: 'blur(6px)',
+  lightSurface: 'rgba(255, 255, 255, 0.92)',
+  darkSurface: 'rgba(37, 41, 49, 0.92)',
+  lightBorder: 'rgba(16, 24, 40, 0.12)',
+  darkBorder: 'rgba(255, 255, 255, 0.14)',
+  lightHighlight: 'inset 0 1px 0 rgba(255, 255, 255, 0.72)',
+  darkHighlight: 'inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+  lightShadow: '0 24px 60px -12px rgba(16, 24, 40, 0.28), 0 4px 16px rgba(16, 24, 40, 0.10)',
+  darkShadow: '0 28px 64px -12px rgba(0, 0, 0, 0.62), 0 4px 16px rgba(0, 0, 0, 0.36)',
+  dangerFill: '#dc2626',
+  dangerHover: '#b91c1c',
+  dangerTextLight: '#b42318',
+  dangerTextDark: '#fca5a5'
+})
+
 export const DESIGN_TOKENS = Object.freeze({
   typography: TYPOGRAPHY_SCALE,
   icons: ICON_METRICS,
   spacing: SPACING_SCALE,
   radius: RADIUS_SCALE,
   motion: MOTION_TOKENS,
+  feedback: FEEDBACK_DURATIONS,
   surfaces: SURFACE_PALETTES,
   osNodes: OS_NODE_PALETTE,
-  liquidGlass: LIQUID_GLASS_STYLE
+  liquidGlass: LIQUID_GLASS_STYLE,
+  dialog: DIALOG_TOKENS
 })
 
 export const GLOBAL_SCROLLBAR_CSS = `
@@ -258,6 +295,12 @@ export function injectDesignTokenVars(rootEl) {
     '--tether-ease': MOTION_TOKENS.ease,
     '--tether-duration-fast': MOTION_TOKENS.fast,
     '--tether-duration-normal': MOTION_TOKENS.normal,
+    '--tether-dialog-enter': DIALOG_TOKENS.enter,
+    '--tether-dialog-exit': DIALOG_TOKENS.exit,
+    '--tether-feedback-success': FEEDBACK_DURATIONS.success + 'ms',
+    '--tether-feedback-info': FEEDBACK_DURATIONS.info + 'ms',
+    '--tether-feedback-warning': FEEDBACK_DURATIONS.warning + 'ms',
+    '--tether-feedback-error': FEEDBACK_DURATIONS.error + 'ms',
     '--tether-icon-stroke': String(ICON_METRICS.strokeWidth),
     '--tether-glass-blur': LIQUID_GLASS_STYLE.backdropFilter
   }

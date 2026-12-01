@@ -36,6 +36,7 @@ const h = vi.hoisted(() => ({
   closeTabsByFolder: vi.fn(),
 }))
 
+
 // The folder-delete branch reaches into the tab store imperatively; stub it so
 // this suite stays on the workspace store (the real action is exercised by the
 // sidebar's own remove-folder path).

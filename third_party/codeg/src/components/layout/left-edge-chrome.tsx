@@ -1,7 +1,10 @@
 "use client"
 
 import { Search } from "lucide-react"
-import { TetherPanelLeftIcon } from "@/components/icons/tether-icons"
+import {
+  TETHER_TOOLBAR_ICON_CLASS,
+  TetherPanelLeftIcon,
+} from "@/components/icons/tether-icons"
 import { useTranslations } from "next-intl"
 import { isDesktop } from "@/lib/platform"
 import { Button } from "@/components/ui/button"
@@ -66,19 +69,19 @@ export function LeftEdgeChrome() {
           // Ghost's own hover is `bg-muted` — identical to the strip, so it
           // reads as no hover at all. Darken past it (and lighten in dark mode)
           // so the hover is actually visible.
-          className="h-6 w-6 hover:bg-foreground/10 hover:text-foreground/80 dark:hover:bg-foreground/10"
+          className="tether-toolbar-tone h-6 w-6 hover:bg-foreground/10 hover:text-foreground/80 dark:hover:bg-foreground/10"
           onClick={toggle}
           title={tTitleBar("withShortcut", {
             label: tTitleBar(isOpen ? "hideSidebar" : "showSidebar"),
             shortcut: formatShortcutLabel(shortcuts.toggle_sidebar, isMac),
           })}
         >
-          <TetherPanelLeftIcon className="h-[18px] w-[18px]" strokeWidth={1.75} />
+          <TetherPanelLeftIcon className={TETHER_TOOLBAR_ICON_CLASS} />
         </Button>
         <Button
           variant="ghost"
           size="icon"
-          className="h-6 w-6 hover:bg-foreground/10 hover:text-foreground/80 dark:hover:bg-foreground/10"
+          className="tether-toolbar-tone h-6 w-6 hover:bg-foreground/10 hover:text-foreground/80 dark:hover:bg-foreground/10"
           onClick={() => setSearchOpen(true)}
           title={tTitleBar("withShortcut", {
             label: tTitleBar("search"),
@@ -86,7 +89,7 @@ export function LeftEdgeChrome() {
           })}
           aria-label={tTitleBar("search")}
         >
-          <Search aria-hidden="true" className="h-3.5 w-3.5" />
+          <Search aria-hidden="true" className={TETHER_TOOLBAR_ICON_CLASS} strokeWidth={1.75} />
         </Button>
       </div>
       {/* Empty tail is a window-drag region. */}

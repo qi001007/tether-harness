@@ -1,6 +1,7 @@
 'use strict'
 
 const crypto = require('node:crypto')
+const http = require('node:http')
 const net = require('node:net')
 const os = require('node:os')
 const tls = require('node:tls')
@@ -82,7 +83,7 @@ function legacyRuntimeUrl(value) {
 }
 
 function legacyGuestNext(record) {
-  const contents = record && record.guestPrepared && record.guestContents
+  const contents = record?.guest?.prepared && record.guest.contents
   if (!contents || contents.isDestroyed && contents.isDestroyed()
       || contents.session !== record.serviceSession || typeof contents.getURL !== 'function') return '/workspace?tether_home=1'
   try {
@@ -95,6 +96,9 @@ function legacyGuestNext(record) {
   } catch (_) { /* an invalid or uncommitted guest route opens the default home */ }
   return '/workspace?tether_home=1'
 }
+
+const CODEG_AUTH_RECOVERY_HASH = '#tether_action=refresh_codeg_auth'
+const CODEG_WORKBENCH_REOPEN_HASH = '#tether_action=reopen_codeg_workbench'
 
 function legacyCodegService(status, targetId, options = {}) {
   const base = { id: 'codeg', agent_busy: false, view_only_reason: '', updated_at: null,
@@ -168,7 +172,10 @@ async function postJson(fetcher, url, body, { signal } = {}) {
     try {
       const payload = await response.json()
       const detail = payload && payload.detail
-      if (detail && typeof detail === 'object' && typeof detail.code === 'string') error.code = detail.code
+      const code = detail && typeof detail === 'object' ? detail.code : payload && payload.code
+      const message = detail && typeof detail === 'object' ? detail.error : payload && payload.error
+      if (typeof code === 'string') error.code = code
+      if (typeof message === 'string' && message) error.message = message
     } catch (_) { /* preserve only a structured error code */ }
     throw error
   }
@@ -400,6 +407,8 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
   const recentCatalogs = new Map()
   const RECENT_CATALOG_TTL_MS = 10_000
   const managedSessions = new WeakSet()
+  const guestAuthRecoveryAttempted = new WeakSet()
+  const guestAuthReopenInFlight = new WeakSet()
   const clearingActors = new Set()
   const revocationFailures = new Set()
   const VIEW_HEARTBEAT_MS = 60000
@@ -478,7 +487,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       descriptor: { pid: descriptor.pid, origin: descriptor.origin.origin },
       public: { targetId, serviceId, grantId, endpoint: descriptor.auth.toString(), partition,
         nativeEndpoint: descriptor.endpoint.toString(), localDirect: true,
-        surface: { origin: descriptor.origin.origin, pid: descriptor.pid,
+        surface: { origin: descriptor.origin.origin, pid: descriptor.pid, port: Number(descriptor.origin.port),
           profile: descriptor.profile, instance_kind: descriptor.profile === 'desktop' ? 'desktop' : 'node-bundled-web' } }
     }
     active.set(key, record)
@@ -662,7 +671,9 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       const record = { actorId, targetId, serviceId, dshSurface: true, generation, grantId, endpoint,
         serviceSession, partition, legacy: true, lastUiAt: 0,
         public: { targetId, serviceId, grantId,
-          endpoint: endpoint.toString(), partition } }
+          endpoint: endpoint.toString(), partition,
+          surface: { profile: descriptor.profile, pid: descriptor.pid, port: descriptor.port,
+            pid_started_at: descriptor.pid_started_at, instance_kind: descriptor.instance_kind } } }
       active.set(key, record)
       return record.public
     } catch (_) {
@@ -949,6 +960,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
   }
 
   async function openLegacyCodeg(targetId, options = {}) {
+    const { recoveryRecord, recoveryGuest, recoveryGuestUrl, signal } = options
     if (typeof targetId !== 'string' || !targetId) throw new TypeError('invalid target')
     const actorId = await getActorId(targetId)
     if (typeof actorId !== 'string' || !actorId) throw new Error('Controller 登录身份尚未就绪。')
@@ -962,6 +974,14 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     }
     const key = tupleKey(actorId, targetId, 'codeg')
     const cached = active.get(key)
+    const checkRecovery = () => {
+      signal?.throwIfAborted()
+      if (recoveryRecord && (active.get(key) !== recoveryRecord
+          || recoveryRecord.guest.contents !== recoveryGuest || recoveryGuest.getURL() !== recoveryGuestUrl)) {
+        throw new Error('工作台授权已变化。')
+      }
+    }
+    checkRecovery()
     if (cached && (cached.legacy !== true || cached.generation !== generation)) {
       throw new Error('目标 Codeg 已由其他工作台模式打开。')
     }
@@ -978,7 +998,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     let catalogResult = options.catalogResult || null
     let legacy = legacyCatalogEntry(actorId, targetId)
     if (!legacy) {
-      if (!catalogResult) catalogResult = await catalog(targetId)
+      if (!catalogResult) catalogResult = await catalog(targetId, { signal })
       if ((actorGenerations.get(actorId) || 0) !== generation || clearingActors.has(actorId)) {
         throw new Error('工作台账号已切换，请重新打开服务。')
       }
@@ -1000,7 +1020,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       let modernOwnerProof = null
       if (allowModernOwnedEasyTier) {
         const stateResponse = await loginSession.fetch(new URL('/api/state', base).toString(), {
-          method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error'
+          method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error', signal
         })
         let state
         try { state = await stateResponse.json() } catch (_) { throw new Error('Controller 返回了无效的设备快照。') }
@@ -1019,7 +1039,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         }
 
         const networksResponse = await loginSession.fetch(new URL('/api/networks', base).toString(), {
-          method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error'
+          method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error', signal
         })
         let networksPayload
         try { networksPayload = await networksResponse.json() } catch (_) { throw new Error('Controller 返回了无效的网络目录。') }
@@ -1059,10 +1079,11 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         if (runtimePort !== port || !token) return null
         return strictLegacyCodegUrl('http://127.0.0.1:' + port + '/token.html?token=' + encodeURIComponent(token))
       }
-      let status = await nodeCall(targetId, 'agents_runtime_status')
+      let status = await nodeCall(targetId, 'agents_runtime_status', {}, { signal })
+      checkRecovery()
       let localFallbackUrl = localCodegFallbackUrl(status)
       let current = legacyCodegService(status, targetId, { allowLoopback: allowModernLocal, fallbackUrl: localFallbackUrl })
-      if ((allowModernLocal || modernOwnerProof) && current.state === 'stopped') {
+      if (!recoveryRecord && (allowModernLocal || modernOwnerProof) && current.state === 'stopped') {
         if ((actorGenerations.get(actorId) || 0) !== generation || clearingActors.has(actorId)) {
           throw new Error('工作台账号已切换，请重新打开服务。')
         }
@@ -1083,12 +1104,19 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       const tokenUrl = loopbackTokenUrl || meshTokenUrl
       const localLoopback = !!loopbackTokenUrl && (!meshTokenUrl || tokenUrl === loopbackTokenUrl)
       if (current.state !== 'ready' || !tokenUrl) throw new Error(current.reason || '目标 Codeg 尚未运行。')
+      if (recoveryRecord && tokenUrl.origin !== recoveryRecord.endpoint.origin) {
+        throw new Error('工作台地址已变化，请重新打开。')
+      }
       const currentRuntimeUrl = legacyRuntimeUrl(tokenUrl.toString())
       const previousRuntimeUrl = cached && (cached.legacyRuntimeUrl
         || (cached.legacyTokenUrl && legacyRuntimeUrl(cached.legacyTokenUrl)))
       const runtimeChanged = !cached || previousRuntimeUrl !== currentRuntimeUrl || options.forceBootstrapRevision === true
       const bootstrapUrl = runtimeChanged ? new URL(tokenUrl) : new URL(cached.legacyTokenUrl)
-      if (runtimeChanged) bootstrapUrl.searchParams.set('next', legacyGuestNext(cached))
+      if (runtimeChanged) {
+        const next = new URL(legacyGuestNext(cached), tokenUrl.origin)
+        next.searchParams.set('tether_auth_recovery', '1')
+        bootstrapUrl.searchParams.set('next', next.pathname + next.search)
+      }
       if ((actorGenerations.get(actorId) || 0) !== generation || clearingActors.has(actorId)) {
         throw new Error('工作台账号已切换，请重新打开服务。')
       }
@@ -1104,7 +1132,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
           networks = modernOwnerProof.networks
         } else {
         const networksResponse = await loginSession.fetch(new URL('/api/networks', base).toString(), {
-          method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error'
+          method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error', signal
         })
         let networksPayload
         try { networksPayload = await networksResponse.json() } catch (_) { throw new Error('Controller 返回了无效的网络目录。') }
@@ -1137,7 +1165,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
             }
           } else {
             const stateResponse = await loginSession.fetch(new URL('/api/state', base).toString(), {
-              method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error'
+              method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error', signal
             })
             let state
             try { state = await stateResponse.json() } catch (_) { throw new Error('Controller 返回了无效的设备快照。') }
@@ -1155,12 +1183,14 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         throw new Error('工作台账号已切换，请重新打开服务。')
       }
       const partition = 'persist:tether-wb-' + sha256(key + '\u0000' + generation + '\u0000legacy-codeg').slice(0, 40)
+      checkRecovery()
       serviceSession = getServiceSession(partition)
       if (!serviceSession || typeof serviceSession.fetch !== 'function') throw new Error('Electron 服务隔离会话不可用。')
       managedSessions.add(serviceSession)
       installLegacyOriginGuard(serviceSession, tokenUrl)
       if (sourceRoute) await configureSocksProxy(serviceSession, sourceRoute)
       else await resetServiceSession(serviceSession)
+      checkRecovery()
       if ((actorGenerations.get(actorId) || 0) !== generation || clearingActors.has(actorId)) {
         throw new Error('工作台账号已切换，请重新打开服务。')
       }
@@ -1171,13 +1201,12 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         ? (cached.bootstrapRevision || 0) + (runtimeChanged ? 1 : 0)
         : 1
       const publicResult = { targetId, serviceId: 'codeg', grantId: effectiveGrantId, endpoint: endpoint.toString(),
-        partition, legacy: true, bootstrapRevision }
+        partition, legacy: true, bootstrapRevision, managedBootstrap: true }
       // legacy marks the existing token-URL bootstrap flow, not the target Node version.
       active.set(key, { actorId, targetId, serviceId: 'codeg', generation, legacy: true,
         grantId: effectiveGrantId, endpoint, legacyRuntimeUrl: currentRuntimeUrl,
         legacyTokenUrl: bootstrapUrl.toString(), bootstrapRevision,
-        guestPrepared: runtimeChanged ? false : cached.guestPrepared,
-        guestContents: runtimeChanged ? null : cached.guestContents,
+        guest: runtimeChanged ? { contents: null, prepared: false } : cached.guest,
         serviceSession, sourceRoute, partition, public: publicResult, viewTimer: null,
         refreshOptions: { allowModernLocal, allowModernOwnedEasyTier,
           sourceDeviceId: allowModernOwnedEasyTier ? options.sourceDeviceId : '' } })
@@ -1243,12 +1272,80 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     if (!record) return { managed: false, prepared: false }
     if (record.dshSurface === true) return { managed: true, prepared: false }
     if (record.legacy !== true) return { managed: true, prepared: false }
-    if (record.guestPrepared) return { managed: true, prepared: false }
+    const guest = record.guest
+    if (guest.contents === contents) return { managed: true, prepared: false }
     if (typeof contents.loadURL !== 'function') throw new Error('工作台 guest 无法加载目标页面。')
-    await contents.loadURL(record.legacyTokenUrl)
-    record.guestContents = contents
-    record.guestPrepared = true
+    guest.contents = contents
+    guest.prepared = false
+    try {
+      await contents.loadURL(record.legacyTokenUrl)
+    } catch (error) {
+      const sameOriginRedirectAbort = (error?.code === 'ERR_ABORTED' || error?.errno === -3
+        || /ERR_ABORTED|\(-3\)/i.test(String(error?.message || '')))
+        && (() => {
+          try {
+            const cur = String(contents.getURL() || '')
+            return cur === '' || cur === 'about:blank' || new URL(cur).origin === record.endpoint.origin
+          } catch (_) { return false }
+        })()
+      if (!sameOriginRedirectAbort) {
+        if (guest.contents === contents) guest.contents = null
+        throw error
+      }
+    }
+    if (guest.contents === contents) guest.prepared = true
     return { managed: true, prepared: true }
+  }
+
+  async function recoverGuestAuth(contents, eventUrl, isMainFrame) {
+    if (!isMainFrame || guestAuthReopenInFlight.has(contents)) return false
+    let record
+    let explicitReopen
+    try {
+      record = managedGuestRecord(contents)
+      const url = new URL(eventUrl)
+      explicitReopen = url.hash === CODEG_WORKBENCH_REOPEN_HASH
+      if (!record?.legacy || record.serviceId !== 'codeg' || !record.guest.prepared
+          || record.guest.contents !== contents || contents.getURL() !== eventUrl
+          || url.origin !== record.endpoint.origin || !['/workspace', '/workspace/'].includes(url.pathname)
+          || url.searchParams.get('tether_auth_recovery') !== '1'
+          || (!explicitReopen && (url.hash !== CODEG_AUTH_RECOVERY_HASH || guestAuthRecoveryAttempted.has(contents)))) return false
+    } catch (_) { return false }
+
+    if (!explicitReopen) guestAuthRecoveryAttempted.add(contents)
+    guestAuthReopenInFlight.add(contents)
+    const signal = AbortSignal.timeout(6000)
+    try {
+      const reopened = await openLegacyCodeg(record.targetId, {
+        expectedActorId: record.actorId, expectedGeneration: record.generation,
+        recoveryRecord: record, recoveryGuest: contents, recoveryGuestUrl: eventUrl,
+        forceBootstrapRevision: true, signal
+      })
+      signal.throwIfAborted()
+      const current = managedGuestRecord(contents)
+      if (!reopened || !current || current.public !== reopened || current.grantId !== record.grantId
+          || current.bootstrapRevision <= record.bootstrapRevision || contents.getURL() !== eventUrl) return false
+      // Navigation starts here. The fresh document reconnects itself; don't
+      // wait for page load or replay any failed guest command in this handler.
+      void prepareGuest(contents).catch(() => {
+        // If navigation failed before leaving the dialog, let its button try again.
+        if (!current.guest.contents) {
+          try {
+            if (managedGuestRecord(contents)?.guest === current.guest && contents.getURL() === eventUrl) {
+              current.guest.contents = contents
+              current.guest.prepared = true
+            }
+          } catch (_) { /* guest detached */ }
+        }
+        logSafe('native-workbench-auth-bootstrap-failed', { targetId: record.targetId, serviceId: 'codeg' })
+      })
+      return true
+    } catch (_) {
+      logSafe('native-workbench-auth-recovery-unavailable', { targetId: record.targetId, serviceId: 'codeg' })
+      return false
+    } finally {
+      guestAuthReopenInFlight.delete(contents)
+    }
   }
 
   async function close(targetId, serviceId, grantId) {
@@ -1256,6 +1353,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     const record = active.get(tupleKey(actorId, targetId, serviceId))
     const recordGrantId = record && record.legacy === true ? record.grantId : record && record.descriptor && record.descriptor.grant_id
     if (!record || !grantId || recordGrantId !== grantId) throw new Error('找不到本次工作台授权视图。')
+    cancelDshAccountLogin(grantId)
     if (record.viewTimer) { clearInterval(record.viewTimer); record.viewTimer = null }
     if (record.legacy === true) {
       active.delete(tupleKey(actorId, targetId, serviceId))
@@ -1519,9 +1617,27 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     return false
   }
 
+  function allowCodegPreload(params) {
+    const { partition, src } = params || {}
+    if (!allowGuest(partition, src)) return false
+    const origin = new URL(src).origin
+    const records = [...active.values()].filter((record) =>
+      record.partition === partition && record.endpoint.origin === origin)
+    const [record] = records
+    return records.length === 1 && record.serviceId === 'codeg'
+      && !clearingActors.has(record.actorId)
+      && record.generation === (actorGenerations.get(record.actorId) || 0)
+  }
+
   async function clearActor(actorId) {
     if (typeof actorId !== 'string' || !actorId) throw new TypeError('invalid actor')
     clearingActors.add(actorId)
+    for (const attempt of codexLogins.values()) {
+      if (!attempt.actorId || attempt.actorId === actorId) void attempt.cancel()
+    }
+    for (const record of active.values()) {
+      if (record.actorId === actorId && record.grantId) cancelDshAccountLogin(record.grantId)
+    }
     actorGenerations.set(actorId, (actorGenerations.get(actorId) || 0) + 1)
     const pendingOpens = [...pending.entries()]
       .filter(([key]) => key.startsWith(actorId + '\u0000'))
@@ -1566,20 +1682,334 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     return { ok: errors.length === 0, cleared: records.length, errors }
   }
 
-  async function accountStatus(targetId) {
+  const codexLogins = new Map()
+
+  async function startCodexAccountLogin(targetId, profile, mode, requestId, openExternal) {
+    if (typeof targetId !== 'string' || !targetId || targetId.length > 200) throw new Error('invalid target')
+    if (typeof profile !== 'string' || profile.length > 128 || !['device', 'loopback'].includes(mode)) throw new Error('invalid login')
+    if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId) || codexLogins.has(requestId)) throw new Error('invalid request')
+    const attempt = { targetId, actorId: '', loginId: '', server: null, timer: null, state: '', callback: null, consumed: false }
+    const call = (action, args) => postJson(loginSession.fetch.bind(loginSession), apiUrl(base, targetId, 'agents_account_login_' + action),
+      args, { signal: AbortSignal.timeout(24_000) })
+    const isCurrent = () => codexLogins.get(requestId) === attempt
+    const stop = async () => {
+      if (isCurrent()) codexLogins.delete(requestId)
+      clearTimeout(attempt.timer)
+      attempt.server?.close()
+      if (attempt.loginId) {
+        const loginId = attempt.loginId
+        attempt.loginId = ''
+        await call('cancel', { login_id: loginId }).catch(() => {})
+      }
+    }
+    attempt.cancel = stop
+    codexLogins.set(requestId, attempt)
+    // The guest waits 35s for startup. Ignore late replies and cancel the exact target login.
+    attempt.timer = setTimeout(() => void stop(), 28_000)
+    try {
+      attempt.actorId = await getActorId(targetId)
+      if (!attempt.actorId || !isCurrent()) throw new Error('cancelled')
+      const remoteLoopback = mode === 'loopback' && targetId !== await getLocalDeviceId()
+      if (!isCurrent()) throw new Error('cancelled')
+      if (remoteLoopback) {
+        attempt.server = http.createServer(async (req, res) => {
+          const end = (status, text) => res.writeHead(status, {
+            'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer', Connection: 'close',
+          }).end(text)
+          const origin = attempt.callback?.origin
+          if (!origin) return end(400, 'Invalid callback')
+          let url
+          try { url = new URL(req.url, origin) } catch (_) { return end(400, 'Invalid callback') }
+          const code = url.searchParams.get('code')
+          const state = url.searchParams.get('state')
+          if (req.method !== 'GET' || req.headers.host !== attempt.callback.host || !req.url.startsWith('/auth/callback?')
+              || url.origin !== origin || url.pathname !== '/auth/callback' || url.hash
+              || !isCurrent() || !attempt.state || attempt.state !== state
+              || [...url.searchParams].length !== 2 || !code || code.length > 2048) {
+            return end(400, 'Invalid callback')
+          }
+          if (attempt.consumed) return end(410, 'Callback already received')
+          attempt.consumed = true
+          try {
+            const result = await call('callback', { login_id: attempt.loginId, code, state })
+            if (result.device_id !== targetId || result.loginId !== attempt.loginId
+                || !['pending', 'success'].includes(result.status)) throw new Error('callback not confirmed')
+            end(200, 'Return to Tether to check the target Codex account.')
+            attempt.server.close()
+          } catch (_) {
+            end(400, 'The target Codex did not confirm the callback.')
+            void stop()
+          }
+        })
+        await new Promise((done, fail) => {
+          attempt.server.once('error', fail)
+          attempt.server.listen(1455, '127.0.0.1', done)
+        })
+      }
+      if (!isCurrent()) throw new Error('cancelled')
+      const result = await call('start', { id: 'codex', profile, mode })
+      if (result?.device_id !== targetId || typeof result.loginId !== 'string' || !result.loginId) throw new Error('invalid target')
+      attempt.loginId = result.loginId
+      if (!isCurrent() || result.mode !== mode) throw new Error('cancelled')
+      const url = new URL(result.url)
+      if (mode === 'loopback') {
+        attempt.state = url.searchParams.get('state')
+        const redirectUri = url.searchParams.get('redirect_uri')
+        if (url.origin !== 'https://auth.openai.com' || url.pathname !== '/oauth/authorize' || url.hash
+            || url.username || url.password || !attempt.state
+            || !['http://127.0.0.1:1455/auth/callback', 'http://localhost:1455/auth/callback'].includes(redirectUri)) {
+          throw new Error('invalid redirect')
+        }
+        if (remoteLoopback) attempt.callback = new URL(redirectUri)
+      } else if (result.url !== 'https://auth.openai.com/codex/device' || !result.code) {
+        throw new Error('invalid device challenge')
+      }
+      await openExternal(url.href)
+      if (!isCurrent()) throw new Error('cancelled')
+      clearTimeout(attempt.timer)
+      attempt.timer = setTimeout(() => void stop(), 300_000)
+      return { mode, status: 'pending', loginId: attempt.loginId, profileId: result.profileId,
+        ...(mode === 'device' && { code: result.code }) }
+    } catch (error) {
+      void stop()
+      if (error.code === 'EADDRINUSE') throw new Error('主控设备的 1455 端口正在使用，请完成该登录后重试或改用设备码。')
+      if (error.code === 'codex_callback_busy') throw new Error('目标 Codex 的 1455 端口正在使用，请完成目标设备上已有的登录后重试或改用设备码。')
+      if (mode === 'loopback') throw new Error('未完成 Codex 浏览器登录，请重新发起或在目标设备使用官方登录。')
+      throw new Error('未完成 Codex 设备码登录，请检查目标 Codex 或改用浏览器登录。')
+    }
+  }
+
+  async function cancelCodexAccountLogin(targetId, requestId) {
+    const attempt = codexLogins.get(requestId)
+    if (attempt?.targetId === targetId) await attempt.cancel()
+  }
+
+  const dshAccountLogins = new Map()
+
+  function findDshAccountRecord(actorId, targetId, grantId) {
+    if (!grantId) return null
+    const actors = [actorId]
+    if (targetId && actorId !== 'local:' + targetId) actors.push('local:' + targetId)
+    for (const candidateActor of actors) {
+      const hit = ['dsh-native', 'dsh'].map((id) => active.get(tupleKey(candidateActor, targetId, id)))
+        .find((item) => item && (candidateActor === actorId || item.localSurface === true)
+          && (item.grantId === grantId || item.descriptor?.grant_id === grantId))
+      if (hit) return hit
+    }
+    return null
+  }
+
+  async function resolveDshAccountRecord(actorId, targetId, grantId, instance) {
+    const tracked = findDshAccountRecord(actorId, targetId, grantId)
+    if (tracked) return tracked
+    if (typeof grantId === 'string' && grantId.startsWith('local:') && hasLocalNodeApi()
+        && targetId === await getLocalDeviceId()
+        && instance?.profile && Number.isInteger(instance?.pid) && Number.isInteger(instance?.port)) {
+      return {
+        localSurface: true,
+        ephemeralLocal: true,
+        serviceId: 'dsh-native',
+        grantId,
+        public: {
+          surface: {
+            profile: instance.profile,
+            pid: instance.pid,
+            port: instance.port,
+            ...(instance.pid_started_at ? { pid_started_at: instance.pid_started_at } : {}),
+          }
+        }
+      }
+    }
+    return null
+  }
+
+  async function dshAccountNodeCall(targetId, record, operation, body, options) {
+    if (record?.localSurface && hasLocalNodeApi()) {
+      try {
+        const localOrigin = new URL(getLocalNodeApiBase()).origin
+        return await postJson(localApiSession.fetch.bind(localApiSession),
+          apiUrl(localOrigin, targetId, operation), body, options)
+      } catch (err) {
+        if (!/^unexpected local request:/i.test(String(err?.message || ''))) throw err
+      }
+    }
+    return postJson(loginSession.fetch.bind(loginSession), apiUrl(base, targetId, operation), body, options)
+  }
+
+  async function dshAccountInstance(record) {
+    const projected = record.public?.surface
+    if (projected?.profile && projected.pid && projected.port) return projected
+    if (!record.endpoint || !record.serviceSession?.fetch) return null
+    const response = await record.serviceSession.fetch(new URL('/tether-dsh-account-instance', record.endpoint).href, {
+      credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(3000),
+    })
+    if (!response.ok) return null
+    const instance = await response.json()
+    return instance?.profile && Number.isInteger(instance?.pid) && Number.isInteger(instance?.port) ? instance : null
+  }
+
+  async function startDshAccountLogin(targetId, grantId, instance, openExternal) {
+    if (!grantId) return { ok: false, code: 'account_login_unavailable' }
+    if (dshAccountLogins.has(grantId)) return { ok: false, code: 'account_login_busy' }
+    const requestId = crypto.randomBytes(16).toString('hex')
+    let actorId, generation, record
+    const call = async (action, fields = {}, timeout = 8000) => {
+      const result = await dshAccountNodeCall(targetId, record, 'dsh_account_login',
+        { action, instance, request_id: requestId, ...fields }, { signal: AbortSignal.timeout(timeout) })
+      if (result?.device_id !== targetId || !matchesDshAccountInstance(instance, result.instance)) {
+        throw Object.assign(new Error('Wrong DSH instance'), { code: 'host_changed' })
+      }
+      return result
+    }
+    let open = false
+    let started = false
+    let expectedState
+    let callbackPending = false
+    let timer
+    let outcome = { ok: false, code: 'account_cancelled' }
+    let resolve
+    const finished = new Promise((done) => { resolve = done })
+    const valid = () => dshAccountLogins.get(grantId) === cancel
+      && (actorGenerations.get(actorId) || 0) === generation
+      && (record?.ephemeralLocal === true || findDshAccountRecord(actorId, targetId, grantId) === record)
+    const stop = (result, cancelTarget = true) => {
+      if (dshAccountLogins.get(grantId) !== cancel) return
+      outcome = result
+      dshAccountLogins.delete(grantId)
+      clearTimeout(timer)
+      server.close()
+      if (cancelTarget && started && (actorGenerations.get(actorId) || 0) === generation) void call('cancel').catch(() => {})
+      resolve(outcome)
+    }
+    const cancel = () => stop({ ok: false, code: 'account_cancelled' })
+    const server = http.createServer(async (req, res) => {
+      const end = (status, body) => res.writeHead(status, {
+        'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer', Connection: 'close',
+      }).end(body)
+      if (!server.listening) return end(410, 'Sign-in has ended')
+      const origin = 'http://127.0.0.1:' + server.address().port
+      let url
+      try { url = new URL(req.url, origin) } catch (_) { return end(400, 'Invalid callback') }
+      const code = url.searchParams.get('code')
+      const state = url.searchParams.get('state')
+      if (req.method !== 'GET' || req.headers.host !== new URL(origin).host || !req.url.startsWith('/oauth/callback?')
+          || url.origin !== origin || url.pathname !== '/oauth/callback' || url.hash || !open || !valid()
+          || [...url.searchParams].length !== 2 || !code || code.length > 2048 || !state || state.length > 512
+          || (expectedState != null && state !== expectedState)) {
+        return end(400, 'Invalid callback')
+      }
+      if (callbackPending) return end(409, 'Callback in progress')
+      callbackPending = true
+      try {
+        const result = await call('callback', { code, state }, 30_000)
+        if (valid() && result.phase === 'waiting-browser' && result.callback_rejected === true) {
+          callbackPending = false
+          return end(400, 'Invalid callback')
+        }
+        if (!valid() || result.phase !== 'succeeded') throw new Error('sign-in not confirmed')
+        end(200, 'DSH authorization complete. Return to Tether.')
+        stop({ ok: true }, false)
+      } catch (_) {
+        end(400, 'DSH authorization was not confirmed. Return to Tether.')
+        stop({ ok: false, code: 'account_exchange_failed' })
+      }
+    })
+    dshAccountLogins.set(grantId, cancel)
+    timer = setTimeout(() => stop({ ok: false, code: 'account_timeout' }), 180_000)
+    try {
+      actorId = await Promise.race([getActorId(targetId), finished.then(() => null)])
+      if (dshAccountLogins.get(grantId) !== cancel) return outcome
+      record = await resolveDshAccountRecord(actorId, targetId, grantId, instance)
+      if (!record) { stop({ ok: false, code: 'account_login_unavailable' }); return outcome }
+      generation = actorGenerations.get(actorId) || 0
+      const bound = await dshAccountInstance(record)
+      if (!valid()) { cancel(); return outcome }
+      if (!bound || (instance && !matchesDshAccountInstance(instance, bound))) {
+        stop({ ok: false, code: 'account_login_unavailable' })
+        return outcome
+      }
+      instance = { profile: bound.profile, pid: bound.pid, port: bound.port,
+        ...(bound.pid_started_at ? { pid_started_at: bound.pid_started_at } : {}) }
+      const port = await new Promise((done, fail) => {
+        server.once('error', fail)
+        server.listen(0, '127.0.0.1', () => done(server.address().port))
+      })
+      if (!valid()) { cancel(); server.close(); return outcome }
+      started = true
+      await call('start', { callback_origin: 'http://127.0.0.1:' + port })
+      if (!valid()) {
+        cancel()
+        if ((actorGenerations.get(actorId) || 0) === generation) void call('cancel').catch(() => {})
+        return outcome
+      }
+      for (let read = 0; read < 20 && valid(); read += 1) {
+        const challenge = await call('challenge')
+        if (!valid()) { cancel(); return outcome }
+        if (challenge.phase === 'waiting-browser') {
+          const url = new URL(challenge.authorize_url)
+          if (url.origin !== 'https://platform.deepseek.com' || url.pathname !== '/dsh/authorize'
+              || url.username || url.password || url.hash) throw new Error('invalid authorization origin')
+          // Some official challenges carry only an authorization ID. In that
+          // case the target's native callback checks its private OAuth state.
+          expectedState = url.searchParams.get('state')
+          open = true
+          await openExternal(url.href)
+          return finished
+        }
+        if (challenge.phase !== 'initializing') break
+        await new Promise((done) => setTimeout(done, 300))
+      }
+      stop({ ok: false, code: 'account_login_unavailable' })
+    } catch (error) {
+      const allowed = ['host_changed', 'host_unreachable', 'account_login_busy', 'account_cancelled']
+      stop({ ok: false, code: allowed.includes(error?.code) ? error.code : 'account_login_unavailable' })
+    }
+    return outcome
+  }
+
+  function cancelDshAccountLogin(grantId) {
+    dshAccountLogins.get(grantId)?.()
+  }
+
+  function matchesDshAccountInstance(left, right) {
+    return !!left && !!right && ['profile', 'pid', 'port'].every((key) => left[key] && left[key] === right[key])
+      && (!left.pid_started_at || !right.pid_started_at || left.pid_started_at === right.pid_started_at)
+  }
+
+  async function accountStatus(targetId, instance, grantId) {
     if (typeof targetId !== 'string' || !targetId) throw new TypeError('invalid target')
     const actorId = await getActorId(targetId)
     if (typeof actorId !== 'string' || !actorId) return { ok: true, state: 'unknown', reason: 'identity_unavailable' }
     const generation = actorGenerations.get(actorId) || 0
     try {
-      const result = await postJson(loginSession.fetch.bind(loginSession),
-        apiUrl(base, targetId, 'dsh_account_status'), {}, { signal: AbortSignal.timeout(6000) })
+      const record = await resolveDshAccountRecord(actorId, targetId, grantId, instance)
+      const bound = record && await dshAccountInstance(record).catch(() => null)
+      if (!bound || (instance && ['profile', 'pid', 'port', 'pid_started_at'].some((key) =>
+        instance[key] && bound[key] && instance[key] !== bound[key]))) {
+        return { ok: true, state: 'unknown', reason: 'host_changed' }
+      }
+      instance = { profile: bound.profile, pid: bound.pid, port: bound.port,
+        ...(bound.pid_started_at ? { pid_started_at: bound.pid_started_at } : {}) }
+      const result = await dshAccountNodeCall(targetId, record,
+        'dsh_account_status', { instance }, { signal: AbortSignal.timeout(6000) })
       if ((actorGenerations.get(actorId) || 0) !== generation) {
         return { ok: true, state: 'unknown', reason: 'identity_changed' }
       }
-      const state = ['logged_in', 'logged_out', 'unknown'].includes(result && result.state) ? result.state : 'unknown'
+      const stillTracked = record.ephemeralLocal === true || record === findDshAccountRecord(actorId, targetId, grantId)
+      if (!stillTracked || result?.device_id !== targetId
+          || !matchesDshAccountInstance(instance, result.instance)) {
+        return { ok: true, state: 'unknown', reason: result?.reason === 'account_rpc_unavailable' ? result.reason : 'host_changed' }
+      }
+      const state = ['logged_in', 'logged_out', 'unknown'].includes(result.state)
+        ? result.state : 'unknown'
       return {
         ok: true, state,
+        instance: result?.device_id === targetId && result.instance ? {
+          profile: result.instance.profile, pid: result.instance.pid, port: result.instance.port,
+          ...(result.instance.pid_started_at ? { pid_started_at: result.instance.pid_started_at } : {}),
+        } : null,
         reason: String(result && result.reason || 'account_op').slice(0, 80),
         attempt_phase: typeof result.attempt_phase === 'string' ? result.attempt_phase.slice(0, 64) : null,
         error_code: typeof result.error_code === 'string' ? result.error_code.slice(0, 64) : null
@@ -1590,7 +2020,8 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
   }
 
   return {
-    catalog, open, accountStatus, openLegacyCodeg, openDshSurface, guestPolicy, prepareGuest, close, view, requestFiles, allowGuest, clearActor,
+    catalog, open, accountStatus, startCodexAccountLogin, cancelCodexAccountLogin, startDshAccountLogin, cancelDshAccountLogin,
+    openLegacyCodeg, openDshSurface, guestPolicy, prepareGuest, recoverGuestAuth, close, view, requestFiles, allowGuest, allowCodegPreload, clearActor,
     activeServicePartitions: () => [...active.values()].map((record) => record.partition).filter(Boolean),
     activeDshInstances: () => [...active.values()].filter((record) => record.serviceId === 'dsh').map((record) => ({
       partition: record.partition, targetId: record.targetId, endpoint: record.endpoint,

@@ -1,15 +1,17 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { useTranslations } from "next-intl"
 import { useTheme } from "next-themes"
 import { useAppI18n } from "@/components/i18n-provider"
+import { DelegationSettingsSection } from "@/components/settings/delegation-settings"
+import { FontSettingsSection } from "@/components/settings/font-settings-section"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useAppearance } from "@/hooks/use-appearance"
 import {
-  getDelegationSettings,
   getSystemCloseBehaviorSettings,
   getSystemTerminalSettings,
-  setDelegationSettings,
   updateSystemCloseBehaviorSettings,
   updateSystemTerminalSettings,
 } from "@/lib/api"
@@ -19,7 +21,10 @@ import {
   saveDesktopNotificationPrefs,
   type NotifyWhen,
 } from "@/lib/desktop-notification-prefs"
+import { isValidFontId, isValidFontSize, sanitizeFontFamily } from "@/lib/font-presets"
 import { isDesktop } from "@/lib/platform"
+import { tetherPickMode } from "@/lib/tether-folder-pick"
+import { setHostHerdrTheme } from "@/lib/terminal/herdr"
 import {
   THEME_COLORS,
   ZOOM_LEVELS,
@@ -44,6 +49,14 @@ const VALID_THEME_COLORS = new Set<string>(THEME_COLORS)
 const VALID_ZOOM_LEVELS = new Set<number>(ZOOM_LEVELS)
 const VALID_CLOSE_BEHAVIORS = new Set<string>(["ask", "minimize", "exit"])
 const VALID_NOTIFY_WHEN = new Set<string>(NOTIFY_WHEN_IDS)
+
+function replaceSettingsHash(hash: string) {
+  const action = new URLSearchParams(window.location.hash.slice(1)).get("tether_action")
+  // The main process validates the exact URL until its navigation takes over.
+  // The replacement document will restart the settings handshake.
+  if (action === "refresh_codeg_auth" || action === "reopen_codeg_workbench") return
+  window.location.replace(hash)
+}
 
 function normalizeSyncedThemeColor(raw: unknown): ThemeColor | null {
   if (typeof raw !== "string") return null
@@ -133,45 +146,28 @@ async function syncCloseBehavior(raw: unknown) {
   }
 }
 
-async function syncDelegationSettings(raw: unknown) {
-  if (!raw || typeof raw !== "object") return
-  const patch = raw as Record<string, unknown>
-  const hasEnabled = typeof patch.enabled === "boolean"
-  const hasDepth =
-    typeof patch.depth_limit === "number" &&
-    Number.isFinite(patch.depth_limit) &&
-    patch.depth_limit >= 1 &&
-    patch.depth_limit <= 8
-  const hasCache =
-    typeof patch.completed_cache_max_mb === "number" &&
-    Number.isFinite(patch.completed_cache_max_mb) &&
-    patch.completed_cache_max_mb >= 0
-  if (!hasEnabled && !hasDepth && !hasCache) return
-  try {
-    const current = await getDelegationSettings()
-    const nextEnabled = hasEnabled ? (patch.enabled as boolean) : current.enabled
-    const nextDepth = hasDepth
-      ? Math.trunc(patch.depth_limit as number)
-      : current.depth_limit
-    const nextCache = hasCache
-      ? Math.trunc(patch.completed_cache_max_mb as number)
-      : current.completed_cache_max_mb
-    if (
-      nextEnabled === current.enabled &&
-      nextDepth === current.depth_limit &&
-      nextCache === current.completed_cache_max_mb
-    ) {
-      return
-    }
-    await setDelegationSettings({
-      ...current,
-      enabled: nextEnabled,
-      depth_limit: nextDepth,
-      completed_cache_max_mb: nextCache,
-    })
-  } catch {
-    // Ignore transient backend failures during background sync.
-  }
+function TetherNativeSettings({ kind, open, onOpenChange }: {
+  kind: "delegation" | "editor"
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const t = useTranslations("AcpAgentSettings.multiAgent")
+  const appearance = useTranslations("AppearanceSettings")
+
+  return (
+    <Dialog modal={false} open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        aria-describedby={undefined}
+        className={kind === "editor" ? "max-h-[90dvh] max-w-2xl overflow-y-auto pt-12" : "max-w-2xl pt-12"}
+        onInteractOutside={(event) => event.preventDefault()}
+      >
+        <DialogTitle className="sr-only">
+          {kind === "editor" ? appearance("fonts.sectionTitle") : t("title")}
+        </DialogTitle>
+        {kind === "editor" ? <FontSettingsSection includeInterface={false} /> : <DelegationSettingsSection />}
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 /**
@@ -179,23 +175,99 @@ async function syncDelegationSettings(raw: unknown) {
  * - `{type:"tether:new-session", id, agent}` opens the shared Agent home with that agent selected.
  * - `{type:"tether:show-home"}` returns to Agents Home.
  * - `{type:"tether:sync-settings", ...}` synchronizes appearance, GeneralSettings (defaultShell,
- *   colorizeCommandOutput, desktopNotifications, closeBehavior), and DelegationSettingsSection
- *   from Tether Settings.
+ *   colorizeCommandOutput, desktopNotifications, closeBehavior) from Tether Settings.
+ * - The native settings requests open the corresponding section in the same dialog.
  */
 export function TetherSessionBridge() {
+  const [settings, setSettings] = useState<{ kind: "delegation" | "editor"; open: boolean } | null>(null)
+  const settingsRequests = useRef(new Set<string>())
+  const editorBaseline = useRef<string | null>(null)
+  const editorBinding = useRef("")
+  const editorHostOrigin = useRef("")
   const { openAgentsHome } = useWorkbenchRoute()
   const { setLanguageSettings } = useAppI18n()
   const { setTheme } = useTheme()
   const {
     setThemeColor,
     setZoomLevel,
+    setHostFontScale,
     setChatAnimations,
     setChatContentWidth,
+    editorFont,
+    editorFontSize,
+    editorLigatures,
+    editorWordWrap,
+    setEditorFont,
+    setEditorFontSize,
+    setEditorLigatures,
+    setEditorWordWrap,
   } = useAppearance()
+
+  const editorPreferences = JSON.stringify({
+    fontId: editorFont.id,
+    customFont: sanitizeFontFamily(editorFont.custom),
+    fontSize: editorFontSize,
+    ligatures: editorLigatures,
+    wordWrap: editorWordWrap,
+  })
+
+  const sendEditorPreferences = useEffectEvent((value: string, initial: boolean) => {
+    const binding = editorBinding.current
+    if (!binding) return
+    const mode = tetherPickMode()
+    if (mode === "iframe") {
+      window.parent.postMessage(
+        { type: "tether:editor-preferences", editorBinding: binding, editorPreferences: JSON.parse(value), initial },
+        editorHostOrigin.current === "null" ? "*" : editorHostOrigin.current
+      )
+    } else if (mode === "hash") {
+      replaceSettingsHash("#" + new URLSearchParams({
+        tether_action: "editor_preferences",
+        binding,
+        value,
+        initial: initial ? "1" : "0",
+      }))
+    }
+  })
+
+  // Null requests one seed from existing CodeG preferences. Applying a
+  // concrete host snapshot must not send the same change back.
+  const syncEditorPreferences = useEffectEvent((raw: unknown, origin: string, binding: string) => {
+    if (editorBinding.current !== binding) {
+      editorBinding.current = binding
+      editorBaseline.current = null
+    }
+    editorHostOrigin.current = origin
+    if (raw === null) {
+      editorBaseline.current = editorPreferences
+      sendEditorPreferences(editorPreferences, true)
+      return
+    }
+    if (!raw || typeof raw !== "object") return
+    const { fontId, customFont, fontSize, ligatures, wordWrap } = raw as Record<string, unknown>
+    if (typeof fontId !== "string" || !isValidFontId(fontId) ||
+        typeof customFont !== "string" || customFont.length > 64 ||
+        typeof fontSize !== "number" || !isValidFontSize(fontSize) ||
+        typeof ligatures !== "boolean" || typeof wordWrap !== "boolean") return
+    const custom = sanitizeFontFamily(customFont)
+    editorBaseline.current = JSON.stringify({ fontId, customFont: custom, fontSize, ligatures, wordWrap })
+    if (editorBaseline.current === editorPreferences) return
+    if (fontId !== editorFont.id || custom !== editorFont.custom) setEditorFont(fontId, custom)
+    if (fontSize !== editorFontSize) setEditorFontSize(fontSize)
+    if (ligatures !== editorLigatures) setEditorLigatures(ligatures)
+    if (wordWrap !== editorWordWrap) setEditorWordWrap(wordWrap)
+  })
+
+  useEffect(() => {
+    if (editorBaseline.current === null || editorBaseline.current === editorPreferences) return
+    editorBaseline.current = editorPreferences
+    sendEditorPreferences(editorPreferences, false)
+  }, [editorPreferences])
 
   useEffect(() => {
     const seen = new Set<string>()
     const applySyncedSettings = (payload: Record<string, unknown>) => {
+      if (typeof payload.herdrTheme === "string") setHostHerdrTheme(payload.herdrTheme)
       if (payload.locale === "zh_cn" || payload.locale === "en") {
         try {
           window.localStorage.setItem("tether.locale", payload.locale)
@@ -221,6 +293,13 @@ export function TetherSessionBridge() {
       ) {
         setZoomLevel(payload.zoomLevel as ZoomLevel)
       }
+      if (
+        typeof payload.fontScale === "number" &&
+        Number.isFinite(payload.fontScale) &&
+        payload.fontScale >= 80
+      ) {
+        setHostFontScale(payload.fontScale)
+      }
       if (typeof payload.chatAnimations === "boolean") {
         setChatAnimations(payload.chatAnimations)
       }
@@ -238,9 +317,6 @@ export function TetherSessionBridge() {
       if ("closeBehavior" in payload) {
         void syncCloseBehavior(payload.closeBehavior)
       }
-      if ("delegation" in payload) {
-        void syncDelegationSettings(payload.delegation)
-      }
     }
 
     const onMessage = (event: MessageEvent) => {
@@ -248,12 +324,50 @@ export function TetherSessionBridge() {
       if (!data || typeof data !== "object") return
       const payload = data as Record<string, unknown>
 
+      if (payload.type === "tether:open-delegation-settings" || payload.type === "tether:open-editor-settings") {
+        const mode = tetherPickMode()
+        const fromParent = mode === "iframe" && event.source === window.parent
+        const fromGuestHost = mode === "hash" &&
+          event.source === window && event.origin === window.location.origin
+        if ((!fromParent && !fromGuestHost) || typeof payload.id !== "string" ||
+            !payload.id || payload.id.length > 128) return
+
+        if (!settingsRequests.current.has(payload.id)) {
+          settingsRequests.current.add(payload.id)
+          setSettings({
+            kind: payload.type === "tether:open-editor-settings" ? "editor" : "delegation",
+            open: true,
+          })
+        }
+        if (fromParent) {
+          window.parent.postMessage(
+            {
+              type: payload.type + "-ack", id: payload.id,
+              targetId: payload.targetId, bootstrapRevision: payload.bootstrapRevision, openRevision: payload.openRevision,
+            },
+            event.origin === "null" ? "*" : event.origin
+          )
+        } else {
+          // The Electron host dispatches a cancelable message inside this guest.
+          event.preventDefault()
+        }
+        return
+      }
       if (payload.type === "tether:show-home") {
         openAgentsHome()
         return
       }
       if (payload.type === "tether:sync-settings") {
+        const fromParent = window.parent !== window && event.source === window.parent
+        const fromGuestHost = event.source === window && event.origin === window.location.origin
+        if (!fromParent && !fromGuestHost) return
         applySyncedSettings(payload)
+        if (typeof payload.editorBinding === "string" && /^[a-f0-9]{32}$/.test(payload.editorBinding)) {
+          syncEditorPreferences(payload.editorPreferences, event.origin, payload.editorBinding)
+        } else if (fromGuestHost && payload.editorBindingVersion === 1 &&
+                   !editorBinding.current && tetherPickMode() === "hash") {
+          replaceSettingsHash("#tether_action=settings_ready&editor_binding=1")
+        }
         return
       }
       if (payload.type !== "tether:new-session") {
@@ -282,10 +396,27 @@ export function TetherSessionBridge() {
     setChatAnimations,
     setChatContentWidth,
     setLanguageSettings,
+    setHostFontScale,
     setTheme,
     setThemeColor,
     setZoomLevel,
   ])
 
-  return null
+  useEffect(() => {
+    const mode = tetherPickMode()
+    if (mode === "iframe") {
+      window.parent.postMessage({ type: "tether:settings-ready", editorBindingVersion: 1 }, "*")
+    } else if (mode === "hash") {
+      // Electron forwards same-document navigation across the guest boundary.
+      // Keep the first hash compatible with hosts that only sync appearance.
+      replaceSettingsHash("#tether_action=settings_ready")
+    }
+  }, [])
+
+  return settings === null ? null : (
+    <TetherNativeSettings
+      {...settings}
+      onOpenChange={(open) => setSettings((current) => current && { ...current, open })}
+    />
+  )
 }

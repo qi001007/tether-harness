@@ -36,7 +36,9 @@ vi.mock("motion/react", () => {
     "drag",
     "dragControls",
     "dragListener",
-    "whileDrag",
+    "layoutScroll",
+    "layout",
+    "transition",
     "value",
   ])
   const passthrough = ({
@@ -51,7 +53,10 @@ vi.mock("motion/react", () => {
       {children}
     </div>
   )
-  return { Reorder: { Group: passthrough, Item: passthrough } }
+  return {
+    Reorder: { Group: passthrough, Item: passthrough },
+    useReducedMotion: () => false,
+  }
 })
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceView: () => h.view,
@@ -238,6 +243,7 @@ describe("TabBar — maximize/restore", () => {
   it("sits flush right, after the drag spacer", () => {
     renderStrip({ maximizeControl: true })
     const button = maximizeButton()!
+    expect(screen.getByRole("tablist")).not.toContainElement(button)
     expect(button.nextElementSibling).toBeNull()
     const spacer = button.previousElementSibling
     expect(spacer).toHaveAttribute("data-tauri-drag-region")

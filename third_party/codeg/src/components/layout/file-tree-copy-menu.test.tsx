@@ -83,6 +83,16 @@ describe("FileTreeCopySubContent", () => {
     mocks.copyFilesToClipboard.mockResolvedValue(undefined)
   })
 
+  it("renders the glass menu in a portal and dismisses it on window blur", async () => {
+    renderMenu()
+    const menu = screen.getByRole("menu", { name: "copy" })
+    expect(menu).toHaveClass("tether-menu-surface")
+    expect(screen.getByTestId("target")).not.toContainElement(menu)
+
+    fireEvent.blur(window)
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument())
+  })
+
   it("copies the workspace-relative path, not the absolute one", async () => {
     renderMenu()
     fireEvent.click(item("copyRelativePath"))

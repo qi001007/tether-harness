@@ -19,11 +19,10 @@ from typing import Any
 
 import psutil
 
+from .dsh_plugin import PACKAGE_DIR_MAP, _read_json
 from .mesh_runtime import MeshRuntimeError, secure_private_directory
 
 DSH_VERSION = "0.2.1-rc.5"
-PLUGIN_VERSION = "0.2.93"
-PLUGIN_SHA256 = "08f33b371de45895316a3e132f40c11976ed30cdd2fceebc38bcab2608c1f9df"
 SUPPORTED_SYSTEMS = {"Windows", "Linux", "Darwin"}
 # DSH Web ships a node-pty prebuild per platform and there is no linux-arm64 one,
 # so a Pi has to be told the capability is unavailable instead of being offered an
@@ -59,8 +58,7 @@ class DshWeb:
         self.package_json = (self.runtime_dir / "node_modules" / "@deepseek-ai" / "dsh" / "package.json"
                              if self.runtime_dir else None)
         self.lockfile = self.runtime_dir / "package-lock.json" if self.runtime_dir else None
-        self.plugin_archive = (self.runtime_dir.parent / "dsh-plugin" / "tether-plugin-0.2.93.zip"
-                               if self.runtime_dir else None)
+        self.plugin_asset = self.runtime_dir.parent / "dsh-plugin" / "asset.json" if self.runtime_dir else None
         self.process: subprocess.Popen[str] | None = None
         self._lock = threading.RLock()
         self._starting = False
@@ -93,18 +91,42 @@ class DshWeb:
             return "dsh_runtime_version", "The bundled DeepSeek Harness version does not match this Node"
         if self.lockfile is None or not self.lockfile.is_file():
             return "dsh_lock_missing", "The fixed DeepSeek Harness dependency lock is missing"
-        if self.plugin_archive is None or not self.plugin_archive.is_file():
-            return "dsh_plugin_bundle_missing", "The frozen Tether DSH plugin bundle is missing"
+        try:
+            self._verified_plugin_bundle()
+        except RuntimeError as exc:
+            return str(exc), self._message_for(str(exc))
+        return None
+
+    def _verified_plugin_bundle(self) -> tuple[Path, str]:
+        if self.plugin_asset is None or not self.plugin_asset.is_file():
+            raise RuntimeError("dsh_plugin_bundle_missing")
+        metadata = _read_json(self.plugin_asset)
+        version = metadata.get("version")
+        asset = metadata.get("asset")
+        size = metadata.get("size")
+        sha256 = metadata.get("sha256")
+        if (metadata.get("component") != "Tether DSH plugin"
+                or not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+                or not isinstance(asset, str) or Path(asset).name != asset
+                or asset != f"tether-plugin-{version}.zip"
+                or type(size) is not int or size <= 0
+                or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+            raise RuntimeError("dsh_plugin_bundle_invalid")
+        archive_path = self.plugin_asset.parent / asset
         digest = hashlib.sha256()
         try:
-            with self.plugin_archive.open("rb") as archive:
+            with archive_path.open("rb") as archive:
+                if os.fstat(archive.fileno()).st_size != size:
+                    raise RuntimeError("dsh_plugin_bundle_invalid")
                 for chunk in iter(lambda: archive.read(1024 * 1024), b""):
                     digest.update(chunk)
-        except OSError:
-            return "dsh_plugin_bundle_unreadable", "The frozen Tether DSH plugin bundle cannot be read"
-        if digest.hexdigest() != PLUGIN_SHA256:
-            return "dsh_plugin_bundle_invalid", "The frozen Tether DSH plugin bundle failed its SHA-256 check"
-        return None
+        except FileNotFoundError as exc:
+            raise RuntimeError("dsh_plugin_bundle_missing") from exc
+        except OSError as exc:
+            raise RuntimeError("dsh_plugin_bundle_unreadable") from exc
+        if digest.hexdigest() != sha256:
+            raise RuntimeError("dsh_plugin_bundle_invalid")
+        return archive_path, version
 
     def _bundle_error(self) -> tuple[str, str] | None:
         supported, reason = self._platform_support()
@@ -195,6 +217,8 @@ class DshWeb:
             if not current["running"]:
                 self._error_code, self._error = "dsh_not_running", "Start DeepSeek Harness Web before repairing its plugin"
                 return self.status()
+            if not current["installed"]:
+                return current
             if not self._stop_owned():
                 return self.status()
             self._error_code = self._error = ""
@@ -208,8 +232,8 @@ class DshWeb:
     def _start_worker(self, repair_plugin: bool = False) -> None:
         try:
             self._prepare_private_home()
-            plugin_root = self._extract_frozen_plugin()
-            self._install_frozen_plugin(plugin_root, force=repair_plugin)
+            plugin_archive, plugin_version = self._verified_plugin_bundle()
+            self._install_bundled_plugin(plugin_archive, plugin_version, force=repair_plugin)
             env = self._child_env()
             kwargs: dict[str, Any] = {
                 "cwd": str(self.workspace), "env": env,
@@ -279,27 +303,28 @@ class DshWeb:
             env["PATH"] = node_dir + (os.pathsep + path if path else "")
         return env
 
-    def _extract_frozen_plugin(self) -> Path:
-        if self.plugin_archive is None:
-            raise RuntimeError("dsh_plugin_bundle_missing")
-        target = self.root / "plugin-source" / PLUGIN_VERSION
-        package = target / "tether-plugin-0.2.93" / "packages" / "dsh-plugin-tether" / "package.json"
-        if package.is_file():
-            try:
-                data = json.loads(package.read_text(encoding="utf-8"))
-                if data.get("version") == PLUGIN_VERSION:
-                    return package.parent
-            except (OSError, ValueError):
-                pass
+    @staticmethod
+    def _plugin_packages_match(root: Path, version: str, *, extracted: bool = False) -> bool:
+        for package_name, source_dir in PACKAGE_DIR_MAP:
+            package_dir = root / (source_dir if extracted else package_name)
+            package = _read_json(package_dir / "package.json")
+            if package.get("name") != package_name or package.get("version") != version:
+                return False
+        return True
+
+    def _extract_bundled_plugin(self, archive_path: Path, version: str) -> Path:
+        target = self.root / "plugin-source" / version
+        packages = Path(f"tether-plugin-{version}") / "packages"
         staging = target.with_name(target.name + ".tmp-" + str(os.getpid()))
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
         try:
-            with zipfile.ZipFile(self.plugin_archive) as archive:
+            with zipfile.ZipFile(archive_path) as archive:
                 for info in archive.infolist():
                     member = PurePosixPath(info.filename)
-                    if (member.is_absolute() or ".." in member.parts or "\\" in info.filename or
+                    if (member.is_absolute() or ".." in member.parts or "\\" in info.filename
+                            or ":" in info.filename or
                             (info.external_attr >> 16) & 0o170000 == 0o120000):
                         raise RuntimeError("dsh_plugin_bundle_invalid")
                     destination = staging.joinpath(*member.parts)
@@ -309,27 +334,24 @@ class DshWeb:
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         with archive.open(info) as source, destination.open("wb") as output:
                             shutil.copyfileobj(source, output)
-            extracted = staging / "tether-plugin-0.2.93" / "packages" / "dsh-plugin-tether" / "package.json"
-            data = json.loads(extracted.read_text(encoding="utf-8"))
-            if data.get("name") != "tether-dsh-plugin" or data.get("version") != PLUGIN_VERSION:
+            if not self._plugin_packages_match(staging / packages, version, extracted=True):
                 raise RuntimeError("dsh_plugin_bundle_invalid")
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.exists():
                 shutil.rmtree(target)
             os.replace(staging, target)
-            return target / "tether-plugin-0.2.93" / "packages" / "dsh-plugin-tether"
+            return target / packages / "dsh-plugin-tether"
+        except zipfile.BadZipFile as exc:
+            raise RuntimeError("dsh_plugin_bundle_invalid") from exc
         finally:
             if staging.exists():
                 shutil.rmtree(staging, ignore_errors=True)
 
-    def _install_frozen_plugin(self, plugin_package: Path, *, force: bool = False) -> None:
-        installed = self.dsh_home / "profiles" / "web" / "node_modules" / "tether-dsh-plugin" / "package.json"
-        if installed.is_file() and not force:
-            try:
-                if json.loads(installed.read_text(encoding="utf-8")).get("version") == PLUGIN_VERSION:
-                    return
-            except (OSError, ValueError):
-                pass
+    def _install_bundled_plugin(self, archive_path: Path, version: str, *, force: bool = False) -> None:
+        installed = self.dsh_home / "profiles" / "web" / "node_modules"
+        if not force and self._plugin_packages_match(installed, version):
+            return
+        plugin_package = self._extract_bundled_plugin(archive_path, version)
         command = [str(self.node_executable), str(self.entry), "plugin", "--profile", "web",
                    "add", "file:" + str(plugin_package)]
         try:
@@ -342,13 +364,7 @@ class DshWeb:
             raise RuntimeError("dsh_plugin_install_timeout") from exc
         except (OSError, subprocess.CalledProcessError) as exc:
             raise RuntimeError("dsh_plugin_install_failed") from exc
-        if not installed.is_file():
-            raise RuntimeError("dsh_plugin_install_failed")
-        try:
-            version = json.loads(installed.read_text(encoding="utf-8")).get("version")
-        except (OSError, ValueError):
-            version = None
-        if version != PLUGIN_VERSION:
+        if not self._plugin_packages_match(installed, version):
             raise RuntimeError("dsh_plugin_install_failed")
 
     def _read_output(self, process: subprocess.Popen[str]) -> None:
@@ -513,7 +529,9 @@ class DshWeb:
         return {
             "dsh_start_timeout": "DeepSeek Harness Web did not publish its local endpoint in time",
             "dsh_start_failed": "DeepSeek Harness Web failed its local startup check",
-            "dsh_plugin_install_timeout": "The frozen Tether DSH plugin install timed out",
-            "dsh_plugin_install_failed": "The frozen Tether DSH plugin could not be installed",
-            "dsh_plugin_bundle_invalid": "The frozen Tether DSH plugin bundle is invalid",
+            "dsh_plugin_install_timeout": "The bundled Tether DSH plugin install timed out",
+            "dsh_plugin_install_failed": "The bundled Tether DSH plugin could not be installed",
+            "dsh_plugin_bundle_missing": "The Tether DSH plugin bundle is missing",
+            "dsh_plugin_bundle_unreadable": "The Tether DSH plugin bundle cannot be read",
+            "dsh_plugin_bundle_invalid": "The Tether DSH plugin bundle failed validation",
         }.get(code, "DeepSeek Harness Web failed to start")

@@ -2,7 +2,7 @@
 """Entry point for the v1 release pipeline.
 
 `status` and `plan` inspect the checkout and print what would be built.
-`bump` rewrites the four version sources; it is a dry run unless --write is
+`bump` rewrites the version sources; it is a dry run unless --write is
 passed. `run` drives the whole chain in order — bump, build, test, gate,
 publish, pin — by calling the entry points that already exist (the matrix
 workflow, `scripts/release_gate.py`, the Hub pin route). It does not invent a
@@ -37,14 +37,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Windows 控制台默认 GBK，中文提示会乱码；强制 UTF-8 输出。
-for _stream in (sys.stdout, sys.stderr):
-    if hasattr(_stream, "reconfigure"):
-        _stream.reconfigure(encoding="utf-8", errors="replace")
-
 API = "https://api.github.com"
 STAGES = ("bump", "build", "test", "gate", "publish", "pin")
 CONCLUSION_OK = ("success", "skipped")
+PLUGIN_PACKAGES = (
+    "dsh-plugin-tether",
+    "dsh-plugin-tether-client",
+    "tether-dsh-native-ui",
+    "tether-dsh-surface",
+)
+PLUGIN_VERSION_JSON = Path("packages/dsh-plugin-tether-client/version.json")
+PLUGIN_CLIENT = Path("packages/dsh-plugin-tether-client/lib/client.js")
+PLUGIN_VERSION_PATTERN = r"""(\bconst\s+PLUGIN_VERSION\s*=\s*)(['"])([^'"\r\n]*)\2"""
+PACKAGE_VERSIONS = (
+    Path("apps/tether-app/package.json"),
+    *(Path("packages") / name / "package.json" for name in PLUGIN_PACKAGES),
+    PLUGIN_VERSION_JSON,
+)
 
 # target -> (runner, electron, node_only, reason)
 MATRIX = {
@@ -52,27 +61,52 @@ MATRIX = {
     "linux-x64": ("ubuntu-22.04", True, True, "P0"),
     "macos-x64": ("macos-15-intel", True, True, "P0"),
     "macos-arm64": ("macos-15", True, True, "P0"),
-    "linux-arm64": ("ubuntu-24.04-arm", False, True, "P1 Node-only"),
+    "linux-arm64": ("ubuntu-22.04-arm", False, True, "P1 Node-only"),
     "windows-arm64": ("windows-11-arm", False, False, "blocked: codeg-server/herdr"),
 }
 
 
-def _version_json() -> dict:
-    return json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
+def _version_rows(root: Path, overrides: dict[Path, str] | None = None) -> list[tuple[str, str | None]]:
+    def read(relative: Path) -> str:
+        path = root / relative
+        if overrides is not None:
+            return overrides[path]
+        return path.read_text(encoding="utf-8")
+
+    components = json.loads(read(Path("version.json"))).get("components")
+    if not isinstance(components, dict) or set(components) != {"app", "node", "plugin"}:
+        raise ValueError("version.json must define app, node, and plugin versions")
+    lock = json.loads(read(Path("apps/tether-app/package-lock.json")))
+    pyproject = tomllib.loads(read(Path("pyproject.toml")))
+    client_version = re.search(PLUGIN_VERSION_PATTERN, read(PLUGIN_CLIENT))
+    return [
+        *((f"version.json {name}", components[name]) for name in ("app", "node", "plugin")),
+        ("pyproject.toml", pyproject["project"]["version"]),
+        *((path.as_posix(), json.loads(read(path)).get("version")) for path in PACKAGE_VERSIONS),
+        ("package-lock.json", lock.get("version")),
+        ("package-lock root packages", lock.get("packages", {}).get("", {}).get("version")),
+        (PLUGIN_CLIENT.as_posix(), client_version.group(3) if client_version else None),
+    ]
 
 
-def _pyproject_version() -> str:
-    with (ROOT / "pyproject.toml").open("rb") as stream:
-        return str(tomllib.load(stream)["project"]["version"])
+def _version_problems(rows: list[tuple[str, str | None]], expect: str | None = None) -> list[str]:
+    app = rows[0][1]
+    problems = []
+    if not isinstance(app, str) or not re.fullmatch(r"\d+\.\d+\.\d+", app):
+        problems.append(f"APP version is not X.Y.Z: {app!r}")
+    problems.extend(f"{name} ({value}) differs from APP ({app})"
+                    for name, value in rows[1:] if value != app)
+    if expect and app != expect:
+        problems.append(f"expected {expect}, found {app}")
+    return problems
 
 
-def _app_version() -> str:
-    return str(json.loads((ROOT / "apps" / "tether-app" / "package.json").read_text(encoding="utf-8"))["version"])
-
-
-def _lock_versions() -> tuple[str, str]:
-    lock = json.loads((ROOT / "apps" / "tether-app" / "package-lock.json").read_text(encoding="utf-8"))
-    return str(lock.get("version") or ""), str((lock.get("packages") or {}).get("", {}).get("version") or "")
+def validate_versions(root: Path = ROOT) -> dict[str, str]:
+    rows = _version_rows(root)
+    problems = _version_problems(rows)
+    if problems:
+        raise ValueError("; ".join(problems))
+    return dict.fromkeys(("app", "node", "plugin"), str(rows[0][1]))
 
 
 def _tag(version: str, channel: str) -> str:
@@ -80,46 +114,16 @@ def _tag(version: str, channel: str) -> str:
 
 
 def status(expect: str | None) -> int:
-    version = _version_json()
-    components = version.get("components") or {}
-    app = str(components.get("app") or "")
-    node = str(components.get("node") or "")
-    plugin = str(components.get("plugin") or "")
-    pyproject = _pyproject_version()
-    packaged = _app_version()
-    lock_top, lock_root = _lock_versions()
-    rows = [
-        ("version.json app", app),
-        ("version.json node", node),
-        ("version.json plugin", plugin),
-        ("pyproject.toml", pyproject),
-        ("apps/tether-app/package.json", packaged),
-        ("package-lock.json", lock_top),
-        ("package-lock root packages", lock_root),
-    ]
+    rows = _version_rows(ROOT)
     for name, value in rows:
         print(f"{name:32} {value}")
-    problems = []
-    if not re.fullmatch(r"\d+\.\d+\.\d+", app):
-        problems.append(f"APP version is not X.Y.Z: {app!r}")
-    if node != app:
-        problems.append(f"APP ({app}) and Node ({node}) versions differ")
-    if pyproject != app:
-        problems.append(f"pyproject.toml ({pyproject}) differs from APP ({app})")
-    if packaged != app:
-        problems.append(f"package.json ({packaged}) differs from APP ({app})")
-    if lock_top != app or lock_root != app:
-        problems.append(f"package-lock.json ({lock_top}/{lock_root}) differs from APP ({app})")
-    if plugin != "0.2.93":
-        problems.append(f"plugin {plugin} is not the frozen 0.2.93 channel")
-    if expect and app != expect:
-        problems.append(f"expected {expect}, found {app}")
+    problems = _version_problems(rows, expect)
     if problems:
         print("\nFAIL")
         for problem in problems:
             print(f"- {problem}")
         return 1
-    print(f"\nOK: all version sources agree on {app}")
+    print(f"\nOK: all version sources agree on {rows[0][1]}")
     return 0
 
 
@@ -137,9 +141,12 @@ def plan(version: str, channel: str) -> int:
     print("\nartifacts")
     print(f"  Tether-{version}-win-x64.exe")
     for arch in ("x64", "arm64"):
-        print(f"  Tether-{version}-mac-{arch}.dmg|.zip|preview-mac-{arch}.yml")
+        print(f"  Tether-{version}-mac-{arch}.dmg|.zip")
     print(f"  Tether-{version}-linux-x64.AppImage|.deb")
+    feed = "latest" if channel == "stable" else "preview"
+    print(f"  {feed}.yml | {feed}-mac.yml | {feed}-linux.yml")
     print(f"  tether-node-{version}.zip (legacy universal x64)")
+    print(f"  tether-plugin-{version}.zip")
     print(f"  tether-node-{version}-linux-arm64.tar.gz|.deb (Node-only, P1)")
     print(f"  tether-update.json (Ed25519 signature)")
     print("\nrequired secrets: TETHER_RELEASE_PRIVATE_KEY")
@@ -163,17 +170,23 @@ def _bump_plan(root: Path, version: str) -> list[tuple[Path, str, str]]:
     version_json = root / "version.json"
     text = version_json.read_bytes().decode("utf-8")
     components = json.loads(text).get("components")
-    if not isinstance(components, dict) or "app" not in components or "node" not in components:
-        raise SystemExit(f"{version_json}: components.app and components.node are required")
+    if not isinstance(components, dict) or set(components) != {"app", "node", "plugin"}:
+        raise SystemExit(f"{version_json}: components.app, .node and .plugin are required")
     updated = text
-    for key in ("app", "node"):
+    for key in ("app", "node", "plugin"):
         updated = _replace_once(updated, rf'("{key}"\s*:\s*")[^"]*(")', rf"\g<1>{version}\g<2>", version_json)
     plan.append((version_json, text, updated))
 
-    package = root / "apps" / "tether-app" / "package.json"
-    text = package.read_bytes().decode("utf-8")
-    updated = _replace_once(text, r'(?m)^(\s*"version"\s*:\s*")[^"]*(")', rf"\g<1>{version}\g<2>", package)
-    plan.append((package, text, updated))
+    for relative in PACKAGE_VERSIONS:
+        package = root / relative
+        text = package.read_bytes().decode("utf-8")
+        updated = _replace_once(text, r'(?m)^([ \t]*"version"\s*:\s*")[^"]*(")', rf"\g<1>{version}\g<2>", package)
+        plan.append((package, text, updated))
+
+    client = root / PLUGIN_CLIENT
+    text = client.read_bytes().decode("utf-8")
+    updated = _replace_once(text, PLUGIN_VERSION_PATTERN, rf"\g<1>'{version}'", client)
+    plan.append((client, text, updated))
 
     lock = root / "apps" / "tether-app" / "package-lock.json"
     text = lock.read_bytes().decode("utf-8")
@@ -192,27 +205,11 @@ def _bump_plan(root: Path, version: str) -> list[tuple[Path, str, str]]:
     text = pyproject.read_bytes().decode("utf-8")
     updated = _replace_once(text, r'(?m)^(version = ")[^"]*("\r?)$', rf"\g<1>{version}\g<2>", pyproject)
     plan.append((pyproject, text, updated))
-    _check_bump(plan, version)
-    return plan
-
-
-def _check_bump(plan: list[tuple[Path, str, str]], version: str) -> None:
-    contents = {path.name: json.loads(after) for path, _, after in plan if path.suffix == ".json"}
-    problems = []
-    if contents["version.json"].get("components", {}).get("app") != version:
-        problems.append("version.json components.app")
-    if contents["version.json"].get("components", {}).get("node") != version:
-        problems.append("version.json components.node")
-    if contents["package.json"].get("version") != version:
-        problems.append("apps/tether-app/package.json")
-    lock = contents["package-lock.json"]
-    if lock.get("version") != version or (lock.get("packages") or {}).get("", {}).get("version") != version:
-        problems.append("apps/tether-app/package-lock.json")
-    pyproject = next(after for path, _, after in plan if path.name == "pyproject.toml")
-    if tomllib.loads(pyproject).get("project", {}).get("version") != version:
-        problems.append("pyproject.toml")
+    rows = _version_rows(root, {path: after for path, _, after in plan})
+    problems = _version_problems(rows, version)
     if problems:
         raise SystemExit("bump would not align: " + ", ".join(problems))
+    return plan
 
 
 def bump(root: Path, version: str, write: bool) -> int:
@@ -220,9 +217,9 @@ def bump(root: Path, version: str, write: bool) -> int:
     current = str(json.loads(plan[0][1])["components"].get("app") or "?")
     print(f"bump {current} -> {version}")
     for path, _, _ in plan:
-        print(f"  {path.relative_to(root).as_posix()}: {current} -> {version}")
+        print(f"  {path.relative_to(root).as_posix()} -> {version}")
     if not write:
-        print("\ndry run: nothing written; pass --write to update all four files")
+        print("\ndry run: nothing written; pass --write to update the version sources")
         return 0
     for path, _, after in plan:
         path.write_bytes(after.encode("utf-8"))
@@ -249,6 +246,26 @@ def _github(method: str, path: str, body: dict | None = None) -> tuple[int, obje
             return response.status, (json.loads(raw) if raw else {})
     except urllib.error.HTTPError as exc:
         return exc.code, str(exc.read()[:400], "utf-8", "replace")
+
+
+def _find_release_by_tag(repo: str, tag: str) -> tuple[int, object]:
+    # The tag endpoint excludes drafts. Authenticated release listings include both.
+    path = f"/repos/{repo}/releases?per_page=100"
+    page = 1
+    while True:
+        status, releases = _github("GET", path if page == 1 else f"{path}&page={page}")
+        if status != 200:
+            return status, releases
+        if not isinstance(releases, list) or any(not isinstance(release, dict) for release in releases):
+            return 502, "invalid GitHub releases response"
+        matches = [release for release in releases if release.get("tag_name") == tag]
+        if len(matches) > 1:
+            return 409, f"multiple releases found for {tag}"
+        if matches:
+            return 200, matches[0]
+        if len(releases) < 100:
+            return 200, None
+        page += 1
 
 
 def _hub(method: str, path: str, body: dict | None = None) -> tuple[int, object]:
@@ -306,7 +323,7 @@ def _record(version: str, stage: str, status: str, **extra) -> None:
 
 def stage_build(version: str, channel: str, ref: str, sign: bool, poll: float, timeout: float,
                 approve: bool = True) -> int:
-    """Reuse an existing preview draft, or dispatch the matrix workflow when asked."""
+    """Reuse an existing release, or dispatch the matrix workflow when asked."""
     tag = _tag(version, channel)
     # A dispatch burns CI minutes and creates a draft release, so a bare `run`
     # does not do it. The unattended chain is a local readiness report.
@@ -315,10 +332,12 @@ def stage_build(version: str, channel: str, ref: str, sign: bool, poll: float, t
                 reason="pass --approve build; this dispatches CI and creates a draft")
         return 2
     repo = _repo()
-    status, release = _github("GET", f"/repos/{repo}/releases/tags/{tag}")
-    if status == 200:
-        _record(version, "build", "existing", tag=tag,
-                url=str((release or {}).get("html_url", "")))
+    status, release = _find_release_by_tag(repo, tag)
+    if status != 200:
+        _record(version, "build", "failed", http=status, tag=tag, detail=str(release)[:200])
+        return 1
+    if release is not None:
+        _record(version, "build", "existing", tag=tag, url=release.get("html_url", ""))
         return 0
     _record(version, "build", "running", workflow="release-matrix.yml", tag=tag)
     dispatched = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -374,7 +393,7 @@ def stage_gate(version: str, commit: str) -> int:
     return 0 if result.returncode == 0 else 1
 
 
-def stage_publish(version: str, channel: str, approve: bool) -> int:
+def stage_publish(version: str, channel: str, approve: bool, *, commit: str = "") -> int:
     tag = _tag(version, channel)
     # Refuse before the first request: an unapproved run must not even look at
     # GitHub, and a missing tag must not be reported as a failed publish.
@@ -383,16 +402,28 @@ def stage_publish(version: str, channel: str, approve: bool) -> int:
                 reason="pass --approve publish; a public release is visible to every device")
         return 2
     repo = _repo()
-    status, releases = _github("GET", f"/repos/{repo}/releases/tags/{tag}")
+    status, release = _find_release_by_tag(repo, tag)
     if status != 200:
-        _record(version, "publish", "failed", http=status, tag=tag, detail=str(releases)[:200])
+        _record(version, "publish", "failed", http=status, tag=tag, detail=str(release)[:200])
         return 1
-    release = releases
+    if release is None:
+        _record(version, "publish", "failed", tag=tag, reason="release not found")
+        return 1
     if not release.get("draft"):
         _record(version, "publish", "already-public", tag=tag)
         return 0
+    release_id = release.get("id")
+    target = release.get("target_commitish")
+    if type(release_id) is not int or release_id <= 0:
+        _record(version, "publish", "failed", tag=tag, reason="draft has an invalid release id")
+        return 1
+    if not commit or target != commit:
+        _record(version, "publish", "failed", tag=tag, release_id=release_id,
+                reason="draft target_commitish does not match the gated commit",
+                target_commitish=target, expected_commit=commit)
+        return 1
     publication = {"draft": False, "make_latest": "true" if channel == "stable" else "false"}
-    status, payload = _github("PATCH", f"/repos/{repo}/releases/{release['id']}", publication)
+    status, payload = _github("PATCH", f"/repos/{repo}/releases/{release_id}", publication)
     ok = status == 200
     _record(version, "publish", "success" if ok else "failed", tag=tag, http=status,
             url=(payload or {}).get("html_url") if ok else str(payload)[:200])
@@ -456,7 +487,7 @@ def run_chain(version: str, channel: str, until: str, approve: set[str], ref: st
             if code != 0:
                 print("\nPUBLISH-BLOCKED：查看上方失败项和对应日志。")
         elif stage == "publish":
-            code = stage_publish(version, channel, "publish" in approve)
+            code = stage_publish(version, channel, "publish" in approve, commit=commit)
         elif stage == "pin":
             code = stage_pin(version, channel, "pin" in approve)
         else:
@@ -492,13 +523,13 @@ def main(argv: list[str] | None = None) -> int:
     status_parser.add_argument("--expect")
     plan_parser = sub.add_parser("plan", help="print matrix and artifact names")
     plan_parser.add_argument("--version", required=True)
-    plan_parser.add_argument("--channel", default="preview", choices=("preview", "stable"))
-    bump_parser = sub.add_parser("bump", help="rewrite the four version sources (dry run by default)")
+    plan_parser.add_argument("--channel", default="stable", choices=("preview", "stable"))
+    bump_parser = sub.add_parser("bump", help="rewrite the version sources (dry run by default)")
     bump_parser.add_argument("--version", required=True)
     bump_parser.add_argument("--write", action="store_true", help="apply the rewrite")
     run_parser = sub.add_parser("run", help="bump -> build -> test -> gate -> publish -> pin")
     run_parser.add_argument("--version", required=True)
-    run_parser.add_argument("--channel", default="preview", choices=("preview", "stable"))
+    run_parser.add_argument("--channel", default="stable", choices=("preview", "stable"))
     run_parser.add_argument("--until", default="gate", choices=STAGES,
                             help="last stage to attempt (default gate: nothing externally visible)")
     run_parser.add_argument("--approve", default="",
@@ -509,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("build", "promote"):
         command = sub.add_parser(name, help="retired stub; prints the run command")
         command.add_argument("--version", default="")
-        command.add_argument("--channel", default="preview", choices=("preview", "stable"))
+        command.add_argument("--channel", default="stable", choices=("preview", "stable"))
     args = parser.parse_args(argv)
     if args.command == "status":
         return status(args.expect)
@@ -527,4 +558,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Windows 控制台默认 GBK，中文提示会乱码；强制 UTF-8 输出。
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     raise SystemExit(main())

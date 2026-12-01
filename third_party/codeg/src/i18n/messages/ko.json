@@ -736,6 +736,8 @@
     },
     "market": {
       "selectMarketplace": "마켓플레이스 선택",
+      "search": "검색",
+      "retry": "다시 시도",
       "searchPlaceholder": "MCP 검색...",
       "searchFailed": "검색 실패: {message}",
       "loadingList": "MCP 목록을 불러오는 중...",
@@ -2275,6 +2277,10 @@
         "noConversationsWorkspace": "작업 공간에 대화가 없습니다.",
         "noMatchingConversations": "필터에 일치하는 대화가 없습니다.",
         "confirmDeleteTitle": "{count}개 대화를 삭제하시겠습니까?",
+        "archiveSelected": "선택 항목 보관",
+        "archiveAndDeleteSelected": "선택 항목 보관 및 삭제",
+        "confirmArchiveDescription": "보관된 대화는 DSH에서 복원할 수 있습니다.",
+        "confirmArchiveAndDeleteDescription": "보관된 DSH 대화는 DSH에서 복원할 수 있습니다. 다른 대화는 영구 삭제됩니다.",
         "confirmDeleteDescription": "이 작업은 되돌릴 수 없습니다.",
         "toastDeleted": "{count}개 대화를 삭제했습니다",
         "toastStatusUpdated": "{count}개 대화의 상태를 업데이트했습니다",
@@ -2410,6 +2416,8 @@
       "importing": "가져오는 중...",
       "renameConversation": "대화 이름 변경",
       "deleteConversationTitle": "대화를 삭제할까요?",
+      "archiveDshConversationTitle": "대화 보관",
+      "archiveDshConversationDescription": "“{title}”을 보관할까요? DSH에서 복원할 수 있습니다.",
       "deleteConversationDescription": "\"{title}\"을(를) 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
       "cancel": "취소",
       "save": "저장",
@@ -7769,10 +7777,13 @@
     "extensions": {
       "mcp": "MCP Servers",
       "skills": "Skills",
-      "overviewTitle": "Cross-Agent Read-Only Overview",
-      "readonly": "Read-only",
-      "mcpCount": "{count} MCP",
-      "skillsCount": "{count} Skills"
+      "overviewTitle": "구성 파일 개요",
+      "overviewScope": "이 기기의 구성 파일입니다. 세션에 동적으로 추가된 도구는 포함하지 않습니다",
+      "overviewNotDetected": "감지되지 않음",
+      "overviewMcpIncomplete": "MCP · 읽기 미완료",
+      "overviewSkillsIncomplete": "Skills · 읽기 미완료",
+      "mcpCount": "MCP 구성 {count}개",
+      "skillsCount": "Skills 구성 {count}개"
     }
   }
 }

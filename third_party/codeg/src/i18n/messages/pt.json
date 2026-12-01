@@ -736,6 +736,8 @@
     },
     "market": {
       "selectMarketplace": "Selecionar marketplace",
+      "search": "Pesquisar",
+      "retry": "Tentar novamente",
       "searchPlaceholder": "Pesquisar MCP...",
       "searchFailed": "Falha na busca: {message}",
       "loadingList": "Carregando lista de MCP...",
@@ -2275,6 +2277,10 @@
         "noConversationsWorkspace": "Sem conversas na área de trabalho.",
         "noMatchingConversations": "Nenhuma conversa corresponde aos filtros.",
         "confirmDeleteTitle": "Excluir {count} conversa(s)?",
+        "archiveSelected": "Arquivar seleção",
+        "archiveAndDeleteSelected": "Arquivar e excluir seleção",
+        "confirmArchiveDescription": "Você pode restaurar as conversas arquivadas no DSH.",
+        "confirmArchiveAndDeleteDescription": "Você pode restaurar no DSH as conversas do DSH arquivadas. As demais serão excluídas permanentemente.",
         "confirmDeleteDescription": "Esta ação não pode ser desfeita.",
         "toastDeleted": "{count} conversa(s) excluída(s)",
         "toastStatusUpdated": "Status atualizado para {count} conversa(s)",
@@ -2410,6 +2416,8 @@
       "importing": "Importando...",
       "renameConversation": "Renomear conversa",
       "deleteConversationTitle": "Excluir conversa?",
+      "archiveDshConversationTitle": "Arquivar conversa",
+      "archiveDshConversationDescription": "Arquivar “{title}”? Você pode restaurá-la no DSH.",
       "deleteConversationDescription": "Isso excluirá \"{title}\". Esta ação não pode ser desfeita.",
       "cancel": "Cancelar",
       "save": "Salvar",
@@ -7769,10 +7777,13 @@
     "extensions": {
       "mcp": "MCP Servers",
       "skills": "Skills",
-      "overviewTitle": "Cross-Agent Read-Only Overview",
-      "readonly": "Read-only",
-      "mcpCount": "{count} MCP",
-      "skillsCount": "{count} Skills"
+      "overviewTitle": "Visão geral dos arquivos de configuração",
+      "overviewScope": "Arquivos de configuração neste dispositivo, sem as ferramentas adicionadas dinamicamente às sessões",
+      "overviewNotDetected": "Não detectado",
+      "overviewMcpIncomplete": "MCP · Leitura incompleta",
+      "overviewSkillsIncomplete": "Skills · Leitura incompleta",
+      "mcpCount": "{count} entradas de MCP",
+      "skillsCount": "{count} entradas de Skills"
     }
   }
 }

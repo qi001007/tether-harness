@@ -27,6 +27,7 @@ import {
   SidebarConversationList,
   type SidebarConversationListHandle,
 } from "@/components/conversations/sidebar-conversation-list"
+import { TETHER_TOOLBAR_ICON_CLASS } from "@/components/icons/tether-icons"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -263,12 +264,12 @@ export function Sidebar() {
           <Button
             variant="ghost"
             size="icon"
-            className="hidden h-6 w-6 shrink-0 text-muted-foreground"
+            className="hidden h-6 w-6 shrink-0 tether-toolbar-tone"
             onClick={() => listRef.current?.scrollToActive()}
             title={t("locateActiveConversation")}
             aria-label={t("locateActiveConversation")}
           >
-            <Crosshair aria-hidden="true" className="h-3.5 w-3.5" />
+            <Crosshair aria-hidden="true" className={TETHER_TOOLBAR_ICON_CLASS} strokeWidth={1.75} />
           </Button>
           {/* Expand/collapse-all is an icon-only header button on every
               viewport (it used to be a labelled row inside the view-options
@@ -279,15 +280,15 @@ export function Sidebar() {
           <Button
             variant="ghost"
             size="icon"
-            className="h-6 w-6 shrink-0 text-muted-foreground"
+            className="h-6 w-6 shrink-0 tether-toolbar-tone"
             onClick={handleToggleExpandAll}
             title={toggleExpandLabel}
             aria-label={toggleExpandLabel}
           >
             {allExpanded ? (
-              <ListChevronsDownUp aria-hidden="true" className="h-3.5 w-3.5" />
+              <ListChevronsDownUp aria-hidden="true" className={TETHER_TOOLBAR_ICON_CLASS} strokeWidth={1.75} />
             ) : (
-              <ListChevronsUpDown aria-hidden="true" className="h-3.5 w-3.5" />
+              <ListChevronsUpDown aria-hidden="true" className={TETHER_TOOLBAR_ICON_CLASS} strokeWidth={1.75} />
             )}
           </Button>
           <DropdownMenu
@@ -298,7 +299,7 @@ export function Sidebar() {
               <Button
                 variant="ghost"
                 size="icon"
-                className="hidden h-6 w-6 shrink-0 text-muted-foreground"
+                className="hidden h-6 w-6 shrink-0 tether-toolbar-tone"
                 title={viewOptionsLabel}
                 aria-label={viewOptionsLabel}
               >
@@ -306,7 +307,7 @@ export function Sidebar() {
                     list shows and in what order. Its one filter, by tags, wears
                     the funnel on its own row, and a filter that is on announces
                     itself in the strip above the list. */}
-                <Eye aria-hidden="true" className="h-3.5 w-3.5" />
+                <Eye aria-hidden="true" className={TETHER_TOOLBAR_ICON_CLASS} strokeWidth={1.75} />
               </Button>
             </DropdownMenuTrigger>
             {/* Wider than the shared `min-w-48`: the section-order rows carry a
@@ -372,7 +373,6 @@ export function Sidebar() {
                 checked={tabsFollowFolder}
                 onCheckedChange={setTabsFollowFolder}
                 onSelect={(event) => event.preventDefault()}
-                title={t("tabsFollowFolderHint")}
               >
                 <FolderSync className="text-muted-foreground" />
                 {t("tabsFollowFolder")}
