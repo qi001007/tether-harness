@@ -14,14 +14,14 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const shared = fs.readFileSync(path.join(root, 'packages/tether-ui/src/app.js'), 'utf8').replace(/\r\n/g, '\n')
-const plugin = fs.readFileSync(path.join(root, 'packages/dsh-plugin-tether-client/lib/client.js'), 'utf8')
+const plugin = fs.readFileSync(path.join(root, 'packages/dsh-plugin-tether-client/lib/client.js'), 'utf8').replace(/\r\n/g, '\n')
 const connectionPanel = fs.readFileSync(path.join(root, 'packages/tether-ui/src/connection-panel.js'), 'utf8').replace(/\r\n/g, '\n')
-const settingsPanel = fs.readFileSync(path.join(root, 'packages/tether-ui/src/settings-panel.js'), 'utf8')
-const transferPage = fs.readFileSync(path.join(root, 'packages/tether-ui/src/transfer-page.js'), 'utf8')
-const monacoRuntime = fs.readFileSync(path.join(root, 'packages/tether-ui/src/monaco-runtime.js'), 'utf8')
-const targetExplorer = fs.readFileSync(path.join(root, 'packages/tether-ui/src/target-file-explorer.js'), 'utf8')
-const dshHost = fs.readFileSync(path.join(root, 'packages/tether-ui/src/hosts/dsh.js'), 'utf8')
-const tetherGlyph = fs.readFileSync(path.join(root, 'packages/tether-ui/src/tether-glyph.js'), 'utf8')
+const settingsPanel = fs.readFileSync(path.join(root, 'packages/tether-ui/src/settings-panel.js'), 'utf8').replace(/\r\n/g, '\n')
+const transferPage = fs.readFileSync(path.join(root, 'packages/tether-ui/src/transfer-page.js'), 'utf8').replace(/\r\n/g, '\n')
+const monacoRuntime = fs.readFileSync(path.join(root, 'packages/tether-ui/src/monaco-runtime.js'), 'utf8').replace(/\r\n/g, '\n')
+const targetExplorer = fs.readFileSync(path.join(root, 'packages/tether-ui/src/target-file-explorer.js'), 'utf8').replace(/\r\n/g, '\n')
+const dshHost = fs.readFileSync(path.join(root, 'packages/tether-ui/src/hosts/dsh.js'), 'utf8').replace(/\r\n/g, '\n')
+const tetherGlyph = fs.readFileSync(path.join(root, 'packages/tether-ui/src/tether-glyph.js'), 'utf8').replace(/\r\n/g, '\n')
 
 test('DSH plugin bundle is up to date with the shared tether-ui source', () => {
   const bundledPanel = connectionPanel.replace(/^export /gm, '').trim()
@@ -1039,7 +1039,7 @@ test('mapped DSH directory picks route to the Tether host explorer only under te
   assert.match(snippet, /sidebar\.workspaces\.directoryFlow/)
   assert.match(snippet, /priority: -1000/)
   assert.match(snippet, /tether_action: 'pick_folder'/)
-  const py = fs.readFileSync(path.join(root, 'tether/node/native_surface.py'), 'utf8')
+  const py = fs.readFileSync(path.join(root, 'tether/node/native_surface.py'), 'utf8').replace(/\r\n/g, '\n')
   const anchor = py.match(/DIRECTORY_FLOW_ANCHOR = "(.+)"/)[1]
   assert.equal(plugin.split(anchor).length - 1, 1, 'proxy anchor stays unique in the bundle')
   assert.ok(py.includes('tether_dsh_directory_flow.js'), 'proxy reads the shared snippet file')
