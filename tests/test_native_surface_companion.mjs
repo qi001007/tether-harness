@@ -207,7 +207,7 @@ test('owner attaches one existing DSH ID through the workspace SDK', async () =>
   const oldHome = process.env.DSH_HOME
   process.env.DSH_HOME = home
   const ctx = context('http://127.0.0.1:3080')
-  const canonical = fs.realpathSync(home)
+  const canonical = fs.realpathSync.native(home)
   const original = { id: 'original', cwd: canonical }
   const workspace = {
     id: 'native-workspace', path: canonical, sessionIds: [],
