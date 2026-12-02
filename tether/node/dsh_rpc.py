@@ -530,11 +530,14 @@ class DshRpcClient:
             archived = self._archived_ids(registry)
             if archived is not None:
                 listed = {item.get("sessionId") for item in sessions}
+                drafts = {item.get("sessionId") for item in sessions if item.get("blank") is True
+                          and not item.get("parentSessionId") and item.get("origin") != "subagent"
+                          and item.get("formatStatus") != "migration-required"}
                 result["archiveState"] = {
                     "archivedSessionIds": archived,
                     "members": [
                         {"sessionId": session_id, "projectPath": workspaces[0]["path"],
-                         "listed": session_id in listed}
+                         "listed": session_id in listed, **({"draft": True} if session_id in drafts else {})}
                         for session_id, workspaces in self._memberships(registry).items()
                         if len(workspaces) == 1
                     ],
@@ -547,6 +550,12 @@ class DshRpcClient:
         return ids if isinstance(ids, list) and all(isinstance(item, str) for item in ids) else None
 
     def archive_session(self, session_id: str, project_path: str) -> None:
+        self._set_session_archived(session_id, project_path, archived=True)
+
+    def restore_session(self, session_id: str, project_path: str) -> None:
+        self._set_session_archived(session_id, project_path, archived=False)
+
+    def _set_session_archived(self, session_id: str, project_path: str, *, archived: bool) -> None:
         self._session_address(session_id)
         project = self._project_key(project_path)
         with self._session_host(False):
@@ -556,10 +565,12 @@ class DshRpcClient:
             members = self._memberships(registry).get(session_id, [])
             if len(members) != 1 or self._project_key(members[0]["path"]) != project:
                 raise DshRpcError("native DSH session belongs to a different or ambiguous project", "forbidden")
-            # The Host verifies the exact ID and atomically refuses active sessions.
-            receipt = self.rpc("workspace/archiveSession", {"request": {"sessionId": session_id}})
-            if session_id not in (self._archived_ids(receipt) or []):
-                raise DshRpcError("native DSH archive was not confirmed", "bad_response")
+            # The Host verifies the exact ID and atomically refuses archiving active sessions.
+            endpoint = "workspace/archiveSession" if archived else "workspace/unarchiveSession"
+            receipt = self.rpc(endpoint, {"request": {"sessionId": session_id}})
+            ids = self._archived_ids(receipt)
+            if ids is None or (session_id in ids) != archived:
+                raise DshRpcError("native DSH archive state was not confirmed", "bad_response")
 
     def _title_host_binding(self) -> str:
         # Distinguish a replacement on the same port without returning its auth URL.
@@ -608,6 +619,9 @@ class DshRpcClient:
         if not isinstance(receipt, dict) or not isinstance(receipt.get("sessionId"), str) or not receipt["sessionId"]:
             raise DshRpcError("native DSH creation receipt malformed", "bad_response")
         return {**receipt, "workspaceId": workspace["workspaceId"], "projectPath": workspace["path"]}
+
+    def session_cwd(self, session_id: str) -> str:
+        return self._session_snapshot(session_id)["header"].get("cwd") or ""
 
     def _session_snapshot(self, session_id: str) -> dict[str, Any]:
         snapshot = self._opening("session/follow", {"request": {"address": self._session_address(session_id),
@@ -783,7 +797,7 @@ class DshRpcClient:
 
     # -- writer API --------------------------------------------------------
     def workspace_registration(self, session_id: str, project_path: str, *,
-                               attach_to: str | None = None) -> dict[str, str]:
+                               attach_to: str | None = None, allow_draft: bool = False) -> dict[str, str]:
         """Preview or attach one existing session against the same running Host."""
         if attach_to is not None and (not isinstance(attach_to, str) or not attach_to.strip()):
             raise DshRpcError("workspaceId is required", "bad_args")
@@ -807,7 +821,8 @@ class DshRpcClient:
                 raise DshRpcError("Native DSH session belongs to a different or ambiguous project", "forbidden")
 
             identity = {"sessionId": session_id, "workspaceId": workspace_id}
-            inspected = self.rpc(INSPECT_ATTACHMENT_ENDPOINT, identity)
+            request = {**identity, "allowDraft": True} if allow_draft else identity
+            inspected = self.rpc(INSPECT_ATTACHMENT_ENDPOINT, request)
             if (not isinstance(inspected, dict) or any(inspected.get(key) != val for key, val in identity.items())
                     or type(inspected.get("delegationDepth")) is not int):
                 raise DshRpcError("Native DSH attachment preview malformed", "bad_response")
@@ -817,7 +832,7 @@ class DshRpcClient:
                 return {**identity, "state": "registered"}
             if attach_to is None:
                 return {**identity, "state": "eligible"}
-            receipt = self.rpc(ATTACH_ENDPOINT, identity)
+            receipt = self.rpc(ATTACH_ENDPOINT, request)
             if receipt != identity:
                 raise DshRpcError("Native DSH attachment receipt malformed", "bad_response")
             return {**identity, "state": "registered"}

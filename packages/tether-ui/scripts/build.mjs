@@ -152,6 +152,9 @@ ${shared}
           localPluginRpc = ctx.connection.rpc
         }
         if (typeof ctx.effect === 'function') {
+          ctx.inject(['sessions', 'workspaces'], scope => {
+            scope.effect(() => watchDshWorkspaceSessions(scope.get('sessions'), scope.get('workspaces')))
+          })
           const stopHotReload = createDshPluginHotReloadWatch({
             getRpc: () => localPluginRpc,
             reloadSurface: () => host.reloadLocalPluginSurface(),

@@ -16,12 +16,13 @@ function killTree(pid) {
 }
 
 class Supervisor {
-  constructor({ repoRoot, dataDir, env, managedNode, spawnChild = spawn, preserveManagedNodeOnExit = false }) {
+  constructor({ repoRoot, dataDir, env, managedNode, fetchImpl, spawnChild = spawn, preserveManagedNodeOnExit = false }) {
     this.repoRoot = repoRoot
     this.dataDir = dataDir
     this.logsDir = path.join(dataDir, 'logs')
     this.baseEnv = env
     this.spawnChild = spawnChild
+    this.fetchImpl = fetchImpl
     this.preserveManagedNodeOnExit = preserveManagedNodeOnExit
     this.port = Number(env.TETHER_PORT || 18890)
     this.remoteUrl = (env.TETHER_CONTROLLER_URL || '').replace(/\/+$/, '')
@@ -105,11 +106,26 @@ class Supervisor {
     try { const url = new URL(value); return url.origin + url.pathname.replace(/\/$/, '') } catch (_) { return '本机 Controller' }
   }
 
-  requestState(timeout = 2500, onFailure) {
+  async requestState(timeout = 2500, onFailure) {
     const url = new URL(this.baseUrl() + '/api/state')
     const client = url.protocol === 'https:' ? https : http
     const headers = {}
     if (this.accessToken) headers.authorization = 'Bearer ' + this.accessToken
+    // Keep the standalone controller and explicit insecure-TLS configurations
+    // on the existing transport with its per-request certificate setting.
+    if (this.remoteUrl && this.fetchImpl && !this.insecureTls) {
+      try {
+        const response = await this.fetchImpl(url, {
+          headers, redirect: 'error', signal: AbortSignal.timeout(timeout * 2)
+        })
+        if (response.status === 200) return await response.json()
+        await response.body?.cancel()
+        onFailure?.(response.status === 401 || response.status === 403 ? 'auth' : 'unreachable')
+      } catch (_) {
+        onFailure?.('unreachable')
+      }
+      return null
+    }
     return new Promise((resolve) => {
       const req = client.get({
         hostname: url.hostname,
@@ -320,10 +336,13 @@ class Supervisor {
     }
     const identity = this.processIdentity(state.pid)
     if (!identity) return null
-    let expectedPath
-    try { expectedPath = fs.realpathSync(this.childPython) } catch (_) { return null }
+    let expectedPath, actualPath
+    try {
+      expectedPath = fs.realpathSync.native(this.childPython)
+      actualPath = fs.realpathSync.native(identity.path)
+    } catch (_) { return null }
     const correctPath = process.platform === 'win32'
-      ? identity.path.toLowerCase() === expectedPath.toLowerCase() : identity.path === expectedPath
+      ? actualPath.toLowerCase() === expectedPath.toLowerCase() : actualPath === expectedPath
     if (!correctPath) return null
     // Only Windows reports both creation times in the same clock. A record
     // without a saved OS identity can only attach to its original process.
@@ -413,10 +432,17 @@ class Supervisor {
   }
 
   async start() {
+    if (this.startPromise) return this.startPromise
+    this.startPromise = this.startServices()
+    try { return await this.startPromise } finally { this.startPromise = null }
+  }
+
+  async startServices() {
     if (this.controller.state === 'online' || this.controller.state === 'starting') return this.snapshot()
     if (this.remoteUrl) {
       this.mode = 'hub'
       const probe = await this.healthy()
+      if (this.shuttingDown) return this.snapshot()
       this.onlineDeviceCount = this.onlineDevices(probe)
       const parsed = new URL(this.remoteUrl)
       this.controller = {
@@ -441,6 +467,7 @@ class Supervisor {
             return this.snapshot()
           }
         }
+        if (this.shuttingDown) return this.snapshot()
         if (attached) {
           this.startPolling()
           return this.snapshot()
@@ -467,6 +494,7 @@ class Supervisor {
     }
     fs.mkdirSync(this.logsDir, { recursive: true })
     const state = await this.healthy()
+    if (this.shuttingDown) return this.snapshot()
     this.onlineDeviceCount = this.onlineDevices(state)
     if (state) {
       this.mode = 'external'
@@ -503,6 +531,7 @@ class Supervisor {
     while (Date.now() < deadline) {
       if (!this.procs.controller) break
       const probe = await this.healthy()
+      if (!this.procs.controller) return this.snapshot()
       if (probe) { ready = true; break }
       await new Promise((resolve) => setTimeout(resolve, 400))
     }
@@ -562,6 +591,7 @@ class Supervisor {
   }
 
   async stop() {
+    if (this.remoteUrl) await this.startPromise?.catch(() => {})
     if (this.timer) { clearInterval(this.timer); this.timer = null }
     for (const name of ['node', 'controller']) {
       const child = this.procs[name]
@@ -588,6 +618,7 @@ class Supervisor {
   }
 
   stopSync() {
+    this.shuttingDown = true
     for (const name of ['node', 'controller']) {
       const child = this.procs[name]
       if (child && name === 'node' && this.preserveManagedNodeOnExit && this.mode === 'hub') {

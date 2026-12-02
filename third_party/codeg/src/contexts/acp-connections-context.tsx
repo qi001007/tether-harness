@@ -38,6 +38,7 @@ import {
   acpDisconnect,
   acpTouchConnection,
   acpGetSessionSnapshot,
+  getFolderConversation,
   acpFindConnectionForConversation,
   openSettingsWindow,
 } from "@/lib/api"
@@ -8019,6 +8020,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       if (!conn) return
       lastActivityRef.current.set(contextKey, Date.now())
       try {
+        if (conn.agentType === "deepseek" && opts?.conversationId && opts.conversationId > 0) {
+          // The server may open a new session when the requested DSH session has a writer.
+          // Sending through that connection would replace the saved conversation's external ID.
+          const [saved, live] = await Promise.all([
+            getFolderConversation(opts.conversationId, { tailTurns: 1 }),
+            acpGetSessionSnapshot(conn.connectionId),
+          ])
+          if (saved.summary.external_id && saved.summary.external_id !== live?.external_id) {
+            throw new Error(t("backendErrors.sessionLoadBusy", { agent: "DSH" }))
+          }
+        }
         await acpPrompt(
           conn.connectionId,
           blocks,
@@ -8037,7 +8049,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         throw e
       }
     },
-    [markConnectionGone]
+    [markConnectionGone, t]
   )
 
   const setMode = useCallback(async (contextKey: string, modeId: string) => {

@@ -1830,6 +1830,23 @@ class FsService:
     def _op_agents_runtime_status(self, _args: dict[str, Any]) -> Any:
         return self._agents_runtime_surface(self.agents_runtime.status())
 
+    def _op_agents_native_dsh(self, request: dict[str, Any]) -> Any:
+        from .dsh_rpc import DshRpcError
+        try:
+            return self.project_sync.native_session(request.get("command"), request.get("args"))
+        except DshRpcError as exc:
+            raise FsError(str(exc), exc.code) from exc
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            raise FsError("Native conversation service unavailable", "native_session_unavailable") from exc
+
+    def _op_agents_restore_linked_sessions(self, args: dict[str, Any]) -> Any:
+        from .dsh_rpc import DshRpcError
+        try:
+            restored = self.project_sync.restore_linked_sessions(args.get("sessionIds"))
+        except (ValueError, OSError, sqlite3.Error, DshRpcError) as exc:
+            raise FsError("Could not restore the selected project sessions", "session_restore_failed") from exc
+        return {"restored": restored}
+
     def _op_agents_runtime_start(self, args: dict[str, Any]) -> Any:
         try:
             result = self.agents_runtime.start(str(args.get("agent") or ""))

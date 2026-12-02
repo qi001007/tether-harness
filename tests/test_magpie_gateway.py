@@ -43,14 +43,14 @@ def _start_server(status_code: int, payload: object) -> tuple[ThreadingHTTPServe
 
 class TestMagpieGateway(unittest.TestCase):
     def test_rejects_non_loopback_env_override(self) -> None:
-        with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": "https://evil.example:9999"}):
+        with mock.patch.object(os, "environ", {**os.environ, "TETHER_MAGPIE_URL": "https://evil.example:9999"}):
             base_url, host, port = magpie_gateway.resolve_magpie_url()
         self.assertEqual((base_url, host, port), ("http://127.0.0.1:3425", "127.0.0.1", 3425))
 
     def test_unverified_404_http_server_is_reachable_not_running(self) -> None:
         server, port = _start_server(404, {"error": "not found"})
         try:
-            with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
+            with mock.patch.object(os, "environ", {**os.environ, "TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
                 with mock.patch("tether.node.magpie_gateway.shutil.which", return_value=None):
                     status = magpie_gateway.magpie_status(use_cache=False)
             self.assertFalse(status["installed"])
@@ -66,7 +66,7 @@ class TestMagpieGateway(unittest.TestCase):
         for payload in ({"hello": "world"}, {"object": "list", "data": []}):
             server, port = _start_server(200, payload)
             try:
-                with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
+                with mock.patch.object(os, "environ", {**os.environ, "TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
                     status = magpie_gateway.magpie_status(use_cache=False)
                 self.assertTrue(status["reachable"])
                 self.assertFalse(status["verified"])
@@ -81,7 +81,7 @@ class TestMagpieGateway(unittest.TestCase):
             {"object": "list", "data": [{"id": "gpt-6.2-sol"}, {"id": "claude-opus-5-5"}]},
         )
         try:
-            with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
+            with mock.patch.object(os, "environ", {**os.environ, "TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
                 status = magpie_gateway.magpie_status(use_cache=False)
             self.assertTrue(status["reachable"])
             self.assertTrue(status["verified"])
@@ -95,7 +95,7 @@ class TestMagpieGateway(unittest.TestCase):
         server, port = _start_server(200, {"data": []})
         server.shutdown()
         server.server_close()
-        with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
+        with mock.patch.object(os, "environ", {**os.environ, "TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}):
             status = magpie_gateway.magpie_status(timeout=0.1, use_cache=False)
         self.assertFalse(status["reachable"])
         self.assertFalse(status["verified"])
@@ -112,7 +112,7 @@ class TestMagpieGateway(unittest.TestCase):
 
             with tempfile.TemporaryDirectory() as tmp:
                 pid_path = Path(tmp) / "magpie.pid"
-                with mock.patch.dict(os.environ, {"TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}), \
+                with mock.patch.object(os, "environ", {**os.environ, "TETHER_MAGPIE_URL": f"http://127.0.0.1:{port}"}), \
                      mock.patch("tether.node.magpie_gateway._magpie_pid_file", return_value=pid_path), \
                      mock.patch("tether.node.magpie_gateway.shutil.which", return_value="C:/fake/magpie.exe"), \
                      mock.patch("tether.node.magpie_gateway.subprocess.Popen", return_value=fake_proc) as popen_mock:

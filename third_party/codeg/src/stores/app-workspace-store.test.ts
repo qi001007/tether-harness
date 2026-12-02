@@ -77,6 +77,22 @@ beforeEach(() => {
 describe("conversation refresh", () => {
   const list = vi.mocked(listAllConversations)
 
+  it("restores the native row only on a list requested after its deletion", async () => {
+    const native = makeSummary({ id: 9, agent_type: "deepseek", external_id: "native-9" })
+    let finish = (_: DbConversationSummary[]) => {}
+    list.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    const store = useAppWorkspaceStore.getState()
+    const pending = store.refreshConversations()
+    await Promise.resolve()
+    store.applyConversationRemove(native.id)
+    finish([native])
+    await pending
+    expect(useAppWorkspaceStore.getState().conversations).toEqual([])
+    list.mockResolvedValueOnce([native])
+    await store.refreshConversations()
+    expect(useAppWorkspaceStore.getState().conversations).toEqual([native])
+  })
+
   it("shares a read and makes one follow-up for changes that arrive during it", async () => {
     list.mockClear()
     let finish = (_: DbConversationSummary[]) => {}

@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import shutil
+import sqlite3
 import threading
 import time
+from contextlib import closing
 from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 
+from .dsh_rpc import DshRpcClient, DshRpcError
 from .dsh_sessions import DshSessionStore
 
 LOG = logging.getLogger("tether.project_sync")
@@ -118,7 +122,8 @@ def _stat_sig(path: Path) -> tuple[int, int]:
         return (0, 0)
 
 
-def _post_codeg(port: int, token: str, route: str, body: dict[str, Any] | None) -> Any:
+def _post_codeg(port: int, token: str, route: str, body: dict[str, Any] | None,
+                *, timeout: float = _HTTP_TIMEOUT_SECONDS) -> Any:
     payload = json.dumps(body if body is not None else {}).encode("utf-8")
     request = Request(
         "http://127.0.0.1:%d/api%s" % (port, route if route.startswith("/") else "/" + route),
@@ -131,9 +136,54 @@ def _post_codeg(port: int, token: str, route: str, body: dict[str, Any] | None) 
         },
     )
     opener = build_opener(ProxyHandler({}))
-    with opener.open(request, timeout=_HTTP_TIMEOUT_SECONDS) as response:
+    with opener.open(request, timeout=timeout) as response:
         raw = response.read()
     return json.loads(raw.decode("utf-8")) if raw else None
+
+
+def _codeg_deepseek_sessions(db_path: Path) -> dict[str, dict[str, Any]]:
+    # The public lists omit soft-deleted conversations. Read both states from
+    # the pinned CodeG schema, including the original project of a tombstone.
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("""
+            SELECT c.id, c.folder_id, c.external_id, c.title, c.title_locked, c.deleted_at,
+                   f.path, f.deleted_at AS folder_deleted_at
+            FROM conversation AS c
+            JOIN folder AS f ON f.id = c.folder_id
+            WHERE c.agent_type = 'deepseek' AND c.parent_id IS NULL
+              AND c.external_id IS NOT NULL AND c.external_id <> ''
+        """).fetchall()
+    return {row["external_id"]: dict(row) for row in rows}
+
+
+def _title_digest(title: Any) -> str:
+    return hashlib.sha256(title.encode()).hexdigest() if isinstance(title, str) and title.strip() else ""
+
+
+def _uses_project_alias(rpc: DshRpcClient, sid: str, path: str) -> bool:
+    cwd = rpc.session_cwd(sid)
+    return (bool(cwd) and _raw_norm_path(cwd) != _raw_norm_path(path)
+            and normalize_project_path(cwd) == normalize_project_path(path))
+
+
+def _restore_in_original_folder(db_path: Path, row: dict, port: int, token: str) -> None:
+    # An official selected import keys projects by the literal transcript cwd.
+    # For a known junction alias only clear this existing row's tombstone.
+    # Keep the original folder, conversation ID, title and message history.
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=rw", uri=True, timeout=2)) as db, db:
+        updated = db.execute("""
+            UPDATE conversation SET deleted_at = NULL
+            WHERE id = ? AND external_id = ? AND agent_type = 'deepseek' AND parent_id IS NULL
+              AND folder_id = ? AND deleted_at = ?
+              AND EXISTS (SELECT 1 FROM folder WHERE id = conversation.folder_id
+                          AND path = ? AND deleted_at IS NULL)
+            RETURNING status
+        """, (row["id"], row["external_id"], row["folder_id"], row["deleted_at"], row["path"])).fetchone()
+        if updated is None:
+            raise ValueError("CodeG conversation changed during restore")
+    # The native API broadcasts the refreshed conversation to connected sidebars.
+    _post_codeg(port, token, "/update_conversation_status", {"conversationId": row["id"], "status": updated[0]})
 
 
 class DshClient:
@@ -281,6 +331,7 @@ class ProjectSyncCoordinator:
         dsh_home: Path | None = None,
         workspaces_root: Path | None = None,
         node_workspace: Path | None = None,
+        fs_service: Any = None,
     ) -> None:
         self.runtime = runtime
         resolved_data = Path(data_dir) if data_dir is not None else Path(runtime.data_dir).parent
@@ -297,11 +348,17 @@ class ProjectSyncCoordinator:
             else Path(getattr(runtime, "workspace", self.data_dir)).resolve()
         )
         self.state_path = self.data_dir / "workspace-sync-state.json"
+        self.session_state_path = self.data_dir / "workspace-session-sync-state.json"
         self.dsh_store = DshSessionStore(self.dsh_home)
         self.dsh_client = DshClient(self.dsh_home / "storages" / "tether" / "native-surface.json")
+        self.dsh_rpc = DshRpcClient(self.dsh_home)
+        self._fs_service = fs_service
         self._lock = threading.RLock()
+        self._session_lock = threading.Lock()
         self._last_sig: tuple[Any, ...] | None = None
         self._last_sync_mono = 0.0
+        self._last_session_sig: tuple[Any, ...] | None = None
+        self._last_session_sync_mono = 0.0
 
     def _load_state(self) -> dict[str, Any]:
         data = _read_json(self.state_path)
@@ -489,17 +546,11 @@ class ProjectSyncCoordinator:
         self, port: int, token: str, path: str, title: str | None, all_rows: list[dict[str, Any]]
     ) -> int:
         key = normalize_project_path(path)
-        raw_wanted = _raw_norm_path(path)
-        # Clear closed history rows that used an older junction alias for the same realpath
-        for row in all_rows:
-            r_path = str(row.get("path") or "")
-            if not r_path or normalize_project_path(r_path) != key:
-                continue
-            if not row.get("is_open") and _raw_norm_path(r_path) != raw_wanted:
-                try:
-                    _post_codeg(port, token, "/remove_folder_from_history", {"path": r_path})
-                except Exception:
-                    pass
+        # Opening an existing spelling preserves all folder-linked state, even
+        # when DSH registered the same physical directory via another junction.
+        existing = next((row for row in all_rows if normalize_project_path(row["path"]) == key), None)
+        if existing:
+            path = str(existing["path"])
         folder = _post_codeg(port, token, "/open_folder", {"path": path}) or {}
         fid = int(folder.get("id") or 0)
         if fid and title:
@@ -541,6 +592,247 @@ class ProjectSyncCoordinator:
             return
         self.sync_once(force=False)
 
+    def restore_linked_sessions(self, session_ids: list[str]) -> list[dict[str, Any]]:
+        if (not isinstance(session_ids, list) or len(session_ids) > 1024
+                or any(not isinstance(sid, str) or not 0 < len(sid) <= 200 for sid in session_ids)):
+            raise ValueError("Invalid selected session IDs")
+        if not session_ids:
+            return []
+        with self._session_lock:
+            db_path = (Path(self.runtime.data_dir) / "codeg.db").resolve()
+            rpc = getattr(self._fs_service, "dsh_rpc", None) or self.dsh_rpc
+            port, token = self._codeg_endpoint()
+            if not port:
+                raise ValueError("CodeG is offline")
+            index = rpc.workspace_index()
+            archive = index.get("archiveState")
+            if not archive:
+                return []
+            members = {m["sessionId"]: m["projectPath"] for m in archive["members"]}
+            rows = _codeg_deepseek_sessions(db_path)
+            previous = _read_json(self.session_state_path)
+            restored = []
+            for sid in dict.fromkeys(session_ids):
+                row = rows.get(sid)
+                if not row or sid not in members or row["folder_deleted_at"] is not None:
+                    continue
+                if normalize_project_path(members[sid]) != normalize_project_path(row["path"]):
+                    continue
+                if not _uses_project_alias(rpc, sid, row["path"]):
+                    continue
+                if sid in archive["archivedSessionIds"]:
+                    rpc.restore_session(sid, members[sid])
+                if row["deleted_at"] is not None:
+                    _restore_in_original_folder(db_path, row, port, token)
+                previous[sid] = {
+                    **previous.get(sid, {}), "project": normalize_project_path(row["path"]),
+                    "archived": False, "deleted": False, "codeg_id": row["id"],
+                }
+                _write_json_atomic(self.session_state_path, previous)
+                restored.append({"externalId": sid, "folderId": row["folder_id"], "path": row["path"]})
+            return restored
+
+    def native_session(self, command: str, args: dict[str, Any]) -> Any:
+        from .native_codeg_sessions import dispatch_native_dsh
+        if not isinstance(command, str) or not isinstance(args, dict):
+            raise ValueError("Invalid native session request")
+        if command == "native_dsh_sync":
+            return {"refreshed": self.sync_sessions(force=True)}
+        port, token = self._codeg_endpoint()
+        if not port:
+            raise ValueError("CodeG is offline")
+        rpc = getattr(self._fs_service, "dsh_rpc", None) or self.dsh_rpc
+        creating = command in {"native_dsh_create", "native_dsh_prepare"}
+        if creating and not self.session_state_path.exists():
+            # Record existing placeholders before a new draft can start the change journal.
+            self.sync_sessions(force=True)
+        result = dispatch_native_dsh(
+            rpc, (Path(self.runtime.data_dir) / "codeg.db").resolve(),
+            lambda name, body: _post_codeg(port, token, name, body), command, args,
+        )
+
+        if creating and self.session_state_path.is_file():
+            session = result["session"]
+            with self._session_lock:
+                baseline = _read_json(self.session_state_path)
+                if session["sessionId"] not in baseline:
+                    baseline[session["sessionId"]] = {
+                        "project": normalize_project_path(session["projectPath"]), "archived": False,
+                        "deleted": False, "codeg_id": result["conversationId"], "dsh_title": "", "codeg_title": "",
+                    }
+                    try:
+                        _write_json_atomic(self.session_state_path, baseline)
+                    except OSError:
+                        LOG.debug("New native session index will be reconciled on the next scan")
+        return result
+
+    def sync_sessions(self, *, force: bool = False) -> bool:
+        # Import scans may block on CodeG's blocking pool. Keep workspace/list
+        # requests independent of the background session pass.
+        with self._session_lock:
+            db_path = (Path(self.runtime.data_dir) / "codeg.db").resolve()
+            port, token = self._codeg_endpoint()
+            if not port or not token or not db_path.is_file():
+                return False
+            now = time.monotonic()
+            sig = self._disk_watch_signature()
+            if not force and sig == self._last_session_sig and now - self._last_session_sync_mono < _FULL_VERIFY_SECONDS:
+                return False
+            self._last_session_sig = sig
+            self._last_session_sync_mono = now
+            rpc = getattr(self._fs_service, "dsh_rpc", None) or self.dsh_rpc
+            try:
+                index = rpc.workspace_index()
+                archive_state = index.get("archiveState")
+                if not isinstance(archive_state, dict):
+                    return False
+                codeg = _codeg_deepseek_sessions(db_path)
+                self._reconcile_sessions(rpc, index["sessions"], archive_state, codeg, db_path, port, token)
+                return True
+            except (DshRpcError, OSError, sqlite3.Error, ValueError) as exc:
+                LOG.debug("project session sync unavailable (%s)", getattr(exc, "code", type(exc).__name__))
+                return False
+
+    def _reconcile_sessions(
+        self, rpc: DshRpcClient, sessions: list[dict[str, Any]], archive_state: dict[str, Any],
+        codeg: dict[str, dict[str, Any]], db_path: Path, port: int, token: str,
+    ) -> None:
+        has_baseline = self.session_state_path.is_file()
+        archived = set(archive_state["archivedSessionIds"])
+        members = {item["sessionId"]: item["projectPath"] for item in archive_state["members"]}
+        drafts = {item["sessionId"] for item in archive_state["members"] if item.get("draft")}
+        active = {item["sessionId"]: item for item in sessions}
+        previous = _read_json(self.session_state_path)
+        current = {}
+        selections = []
+        _, workspaces, _ = _dsh_workspaces(self.dsh_home)
+
+        for sid, row in codeg.items():
+            if (sid in members or sid in archived or row["deleted_at"] is not None
+                    or row["folder_deleted_at"] is not None):
+                continue
+            project = workspaces.get(normalize_project_path(row["path"]))
+            if project:
+                try:
+                    # The native Host checks for a real turn. CodeG can still
+                    # report message_count=0 after an ACP prompt has finished.
+                    rpc.workspace_registration(sid, project["path"], attach_to=project["workspace_id"])
+                    current[sid] = {
+                        "project": normalize_project_path(project["path"]), "archived": False,
+                        "deleted": False, "codeg_id": row["id"],
+                        "dsh_title": None, "codeg_title": _title_digest(row["title"]),
+                    }
+                except DshRpcError as exc:
+                    LOG.debug("project session attachment deferred (%s)", exc.code)
+
+        for sid, path in members.items():
+            row = codeg.get(sid)
+            item = active.get(sid)
+            key = normalize_project_path(path)
+            if not key or (row and normalize_project_path(row["path"]) != key):
+                continue
+            old = previous.get(sid)
+            if not isinstance(old, dict) or old.get("project") != key:
+                old = {}
+            is_archived = sid in archived
+            deleted = row is not None and row["deleted_at"] is not None
+            dsh_title = item.get("title") if item else None
+            cg_title = row["title"] if row else None
+            try:
+                if sid in drafts and not is_archived and not row and has_baseline and sid not in previous:
+                    # Do not turn old, unused Host placeholders into sidebar conversations.
+                    # A newly registered draft, however, must open the same session in both views.
+                    from .native_codeg_sessions import index_draft
+                    folders = _post_codeg(port, token, "/list_open_folder_details", {})
+                    matches = [f for f in folders if normalize_project_path(f["path"]) == key]
+                    if len(matches) != 1:
+                        continue
+                    folder = matches[0]
+                    cid = index_draft(db_path, folder["id"], folder["path"], sid,
+                                      lambda name, body: _post_codeg(port, token, name, body))
+                    row = {"id": cid}
+                elif is_archived and row and not deleted:
+                    manual_restore = (old.get("archived") and old.get("deleted") is True
+                                      and old.get("codeg_id") == row["id"])
+                    if manual_restore:
+                        rpc.restore_session(sid, path)
+                        is_archived = False
+                    else:
+                        _post_codeg(port, token, "/delete_conversation", {"conversationId": row["id"]})
+                        deleted = True
+                elif (item or (sid in drafts and row)) and not is_archived:
+                    restore = deleted and old.get("archived")
+                    reverse_delete = (deleted and old.get("codeg_id") == row["id"]
+                                      and old.get("deleted") is False and not restore
+                                      and row["folder_deleted_at"] is None)
+                    if reverse_delete:
+                        rpc.archive_session(sid, path)
+                        is_archived = True
+                    elif restore and row["folder_deleted_at"] is None and (
+                        sid in drafts or _uses_project_alias(rpc, sid, row["path"])
+                    ):
+                        _restore_in_original_folder(db_path, row, port, token)
+                        deleted = False
+                    elif row is None or restore:
+                        selections.append({"agentType": "deepseek", "externalId": sid})
+                        if old:
+                            current[sid] = old
+                        continue
+                    elif not deleted:
+                        if old and _title_digest(dsh_title) != _title_digest(cg_title):
+                            # A user can rename a draft while DSH generates its first title.
+                            # A newly changed, explicitly locked CodeG name takes precedence.
+                            if (row["title_locked"] and cg_title and old.get("codeg_id") == row["id"]
+                                    and _title_digest(cg_title) != old.get("codeg_title")):
+                                with rpc.project_session(sid, path, start_host=False):
+                                    renamed = rpc.rename(sid, cg_title)
+                                dsh_title = renamed["title"]
+                            elif dsh_title and _title_digest(dsh_title) != old.get("dsh_title"):
+                                _post_codeg(port, token, "/update_conversation_title",
+                                            {"conversationId": row["id"], "title": dsh_title})
+                                cg_title = dsh_title
+            except (DshRpcError, OSError, ValueError) as exc:
+                LOG.debug("project session update deferred (%s)", getattr(exc, "code", type(exc).__name__))
+                if old:
+                    current[sid] = old
+                continue
+            current[sid] = {
+                "project": key, "archived": is_archived, "deleted": deleted,
+                "codeg_id": row["id"] if row else None,
+                "dsh_title": _title_digest(dsh_title), "codeg_title": _title_digest(cg_title),
+            }
+
+        if selections:
+            try:
+                _post_codeg(port, token, "/import_selected_sessions", {"selections": selections}, timeout=60)
+                imported = _codeg_deepseek_sessions(db_path)
+                for selection in selections:
+                    sid = selection["externalId"]
+                    row = imported.get(sid)
+                    item = active[sid]
+                    key = normalize_project_path(members[sid])
+                    if not row or row["deleted_at"] is not None or normalize_project_path(row["path"]) != key:
+                        continue
+                    title = item.get("title")
+                    cg_title = row["title"]
+                    if title and title != cg_title:
+                        try:
+                            _post_codeg(port, token, "/update_conversation_title",
+                                        {"conversationId": row["id"], "title": title})
+                            cg_title = title
+                        except (OSError, ValueError) as exc:
+                            LOG.debug("project session title deferred (%s)", type(exc).__name__)
+                            title = None  # Leave a baseline that retries the native title.
+                    current[sid] = {
+                        "project": key, "archived": False, "deleted": False, "codeg_id": row["id"],
+                        "dsh_title": _title_digest(title), "codeg_title": _title_digest(cg_title),
+                    }
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                LOG.debug("project session import deferred (%s)", type(exc).__name__)
+
+        if current != previous or not has_baseline:
+            _write_json_atomic(self.session_state_path, current)
+
     def sync_once(self, *, force: bool = True) -> tuple[int, int]:
         with self._lock:
             now = time.monotonic()
@@ -559,36 +851,17 @@ class ProjectSyncCoordinator:
             port, token = self._codeg_endpoint()
             codeg_ready = False
             current_codeg_open: dict[str, dict[str, Any]] = {}
-            duplicate_codeg_open: list[dict[str, Any]] = []
             current_codeg_all: list[dict[str, Any]] = []
 
             if port and token:
                 try:
-                    current_codeg_open, duplicate_codeg_open, current_codeg_all = _codeg_folders(port, token)
+                    current_codeg_open, _, current_codeg_all = _codeg_folders(port, token)
                     codeg_ready = True
                 except Exception as exc:
                     LOG.info("project sync: codeg folders unavailable: %s", exc)
 
             added_dsh = 0
             added_codeg = 0
-
-            # 0. Clean duplicate canonical-key open folders in CodeG (e.g. junction + real path both open)
-            if codeg_ready and duplicate_codeg_open:
-                for dup in duplicate_codeg_open:
-                    dup_id = int(dup.get("id") or 0)
-                    dup_path = str(dup.get("path") or "")
-                    if dup_id:
-                        try:
-                            _post_codeg(port, token, "/remove_folder_from_workspace", {"folderId": dup_id})
-                        except Exception:
-                            pass
-                    if dup_path:
-                        try:
-                            _post_codeg(port, token, "/remove_folder_from_history", {"path": dup_path})
-                        except Exception:
-                            pass
-                        if _is_reparse_or_link(Path(dup_path)) and _raw_norm_path(dup_path) not in raw_dsh_paths:
-                            _unlink_reparse_point(Path(dup_path))
 
             # 1. Flush pending removals queued while the peer runtime was offline
             if dsh_ready and pending_dsh_remove:
@@ -974,6 +1247,7 @@ def get_coordinator(
                 dsh_home=dsh_home or getattr(getattr(fs_service, "dsh_desktop", None), "dsh_home", None),
                 workspaces_root=getattr(fs_service, "workspaces_root", None),
                 node_workspace=getattr(fs_service, "workspace", None),
+                fs_service=fs_service,
             )
             _coordinators[key] = coord
         return coord
@@ -997,6 +1271,7 @@ def start(runtime: Any, interval: float = _SYNC_TICK_SECONDS, *, fs_service: Any
         while True:
             try:
                 coord.sync_once(force=False)
+                coord.sync_sessions()
             except Exception as exc:
                 LOG.info("project sync tick failed: %s", exc)
             time.sleep(interval)

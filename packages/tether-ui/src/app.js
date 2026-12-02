@@ -6,7 +6,7 @@ import { createSettingsPanel } from './settings-panel.js'
 import { createTeamManagementPage } from './team-management.js'
 import { createTransferPage } from './transfer-page.js'
 import { createTerminalDock } from './terminal-dock.js'
-import { CODEG_EDITOR_PREFERENCES_KEY, createAgentsPage, readCodegEditorPreferences } from './agents-page.js'
+import { CODEG_EDITOR_PREFERENCES_KEY, createAgentsPage, readCodegEditorPreferences, syncDeviceSessionIndex } from './agents-page.js'
 import { createUiControls } from './ui-controls.js'
 import { createFloatingWindow } from './floating-window.js'
 import { createSpreadsheetEditor, trimWorkbookForSave } from './spreadsheet-editor.js'
@@ -3533,6 +3533,21 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const documentStartedAtRef = React.useRef(0)
       const nativeGuestRef = React.useRef(null)
       const nativeIframeRef = React.useRef(null)
+      React.useEffect(() => {
+        if (!visible || currentState.deviceId !== deviceId) return
+        if (!['native-document-loaded', 'document-loaded'].includes(currentState.status)) return
+        const refresh = () => {
+          if (currentState.status === 'native-document-loaded') {
+            void nativeGuestRef.current?.executeJavaScript("window.dispatchEvent(new Event('tether:dsh-session-refresh'))").catch(() => {})
+          } else {
+            nativeIframeRef.current?.contentWindow?.postMessage('tether:dsh-session-refresh', new URL(currentState.url, window.location.href).origin)
+          }
+        }
+        let current = true
+        refresh()
+        void syncDeviceSessionIndex(post, deviceId).then(() => { if (current) refresh() }).catch(() => {})
+        return () => { current = false }
+      }, [visible, currentState.status, currentState.deviceId, currentState.url, deviceId])
       // 映射 DSH（tether_native=1 或宿主嵌入）页内发起的目录/文件选择：与 Codeg 服务窗同一桥协议，
       // 打开时固定设备、发起实例与授权标识；切设备/重载/关闭时自动取消，回执只交还原发起实例。
       // { id, mode: 'iframe' | 'webview', source, guest, deviceId, grantId, kind: 'folder' | 'file', multiple }

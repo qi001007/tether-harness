@@ -17,6 +17,53 @@ const HERDR_TERMINAL_FIELDS = {
   theme: ['session_id', 'herdr_theme'],
   stop: ['session_id', 'pane_id', 'cancel_pending']
 }
+// The guest may only name one of these native DeepSeek commands and the
+// arguments below; the host supplies the node token, device and active base.
+const NATIVE_DSH_REQUEST = 'tether:native-dsh'
+const NATIVE_DSH_REPLY = 'tether:native-dsh-reply'
+const NATIVE_DSH_FIELDS = {
+  native_dsh_capabilities: [],
+  native_dsh_create: ['folderId'],
+  native_dsh_prepare: ['folderId'],
+  native_dsh_history: ['conversationId', 'afterSeq', 'recheckArchive'],
+  native_dsh_prompt: ['conversationId', 'text', 'requestId'],
+  native_dsh_archive: ['conversationId'],
+  native_dsh_settings: ['folderId', 'conversationId', 'selection', 'planActive']
+}
+const SESSION_RESTORE_RESULT = 'tether:session-restore-result'
+const SESSION_RESTORE_MAX_IDS = 500
+const SESSION_RESTORE_ID_MAX = 512
+
+// The guest may only name sessions, never folders or paths: the Node decides
+// which sessions exist, which folders they belong to, and which are restorable.
+function normalizeSessionRestoreIds(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > SESSION_RESTORE_MAX_IDS) return null
+  const seen = new Set()
+  const ids = []
+  for (const value of raw) {
+    if (typeof value !== 'string') return null
+    const id = value.trim()
+    if (!id || id.length > SESSION_RESTORE_ID_MAX || id.includes('\0')) return null
+    if (!seen.has(id)) { seen.add(id); ids.push(id) }
+  }
+  return ids.length ? ids : null
+}
+
+function normalizeRestoredSessions(raw) {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set()
+  const restored = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const externalId = typeof item.externalId === 'string' ? item.externalId.trim() : ''
+    const path = typeof item.path === 'string' ? item.path.trim() : ''
+    if (!externalId || externalId.length > SESSION_RESTORE_ID_MAX || !path || seen.has(externalId)) continue
+    const folderId = Number(item.folderId)
+    seen.add(externalId)
+    restored.push({ externalId, folderId: Number.isFinite(folderId) ? folderId : 0, path })
+  }
+  return restored
+}
 
 function parseCodegEditorPreferences(raw) {
   if (!raw || typeof raw !== 'object') return null
@@ -106,6 +153,12 @@ export function createAgentsPage(props) {
       h(AgentTargetPage, { ...props, isActive: isActive && targetActive, isCurrentTarget: targetActive,
         initialDevice: target, activeDevice: target, onDeviceChange: onTargetChange }))
     }))
+}
+
+// A pane can become visible before the Node's next background scan.
+export function syncDeviceSessionIndex(post, device) {
+  return post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_native_dsh',
+    { command: 'native_dsh_sync', args: {} })
 }
 
 function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, isCurrentTarget = true, devices = [], localDevice = '', activeDevice = '', initialDevice = '', onDeviceChange, onOpenWorkbench, onError, codegSettingsRequest, onCodegSettingsSettled }) {
@@ -354,6 +407,55 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       sendReply({ type: 'tether:magpie-control', id, ok: true, status: nextStatus })
     } catch (error) {
       sendReply({ type: 'tether:magpie-control', id, ok: false, error: String((error && error.message) || error || 'Magpie 操作失败') })
+    }
+  }
+  // Relink a batch of DeepSeek sessions to their original Tether project before
+  // the upstream importer runs. The guest only supplies session ids; the device,
+  // pane and guest element are re-checked here, and the Node is the authority on
+  // which folders exist. Only an unknown fs operation (older Node) reports
+  // `unsupported` so the guest may fall back to the plain import; every other
+  // failure is a hard failure, because the restore may already have landed.
+  const runSessionRestoreBridge = async ({ id, sessionIds, mode, source, guest }) => {
+    const pane = codegScopeRef.current.pane
+    const element = mode === 'iframe' ? runtimeFrame.current : guest
+    const sameGuest = () => codegScopeRef.current.isCurrentTarget && codegScopeRef.current.pane === pane &&
+      (mode === 'iframe'
+        ? runtimeFrame.current === element && source === element?.contentWindow
+        : guest && guest === codegWebviewRef.current)
+    const sendReply = (reply) => {
+      if (!sameGuest()) return
+      if (mode === 'iframe') {
+        try {
+          const frame = runtimeFrame.current
+          if (source && (!frame || source === frame.contentWindow) && typeof source.postMessage === 'function') {
+            source.postMessage({ type: SESSION_RESTORE_RESULT, id, ...reply }, '*')
+          }
+        } catch (_) {}
+      } else if (guest && guest === codegWebviewRef.current && typeof guest.executeJavaScript === 'function') {
+        try { void guest.executeJavaScript('window.postMessage(' + JSON.stringify({ type: SESSION_RESTORE_RESULT, id, ...reply }) + ", '*')").catch(() => {}) } catch (_) {}
+      }
+    }
+    const ids = normalizeSessionRestoreIds(sessionIds)
+    if (!sameGuest()) return
+    if (!device) {
+      sendReply({ ok: false, error: { code: 'failed', message: '目标设备未就绪' } })
+      return
+    }
+    if (!ids) {
+      sendReply({ ok: false, error: { code: 'failed', message: '会话列表无效' } })
+      return
+    }
+    try {
+      const data = await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_restore_linked_sessions', { sessionIds: ids })
+      sendReply({ ok: true, restored: normalizeRestoredSessions(data && data.restored) })
+    } catch (error) {
+      const status = Number(error && error.status) || 0
+      const code = error && error.code
+      const unsupported = code === 'bad_op' || status === 404 || status === 405 || status === 501
+      sendReply({ ok: false, error: {
+        code: unsupported ? 'unsupported' : 'failed',
+        message: String((error && error.message) || error || '恢复会话失败')
+      } })
     }
   }
   // An open tether:pick-folder request from the embedded Codeg page:
@@ -943,6 +1045,25 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
           })
         }
       }
+      if (data && data.type === 'tether:session-restore') {
+        const id = String((data && data.id) || '')
+        if (id && id.length <= 128) {
+          void runSessionRestoreBridge({
+            id, sessionIds: data.sessionIds,
+            mode: 'iframe', source: event.source || null, guest: null
+          })
+        }
+      }
+      if (data && data.type === 'tether:host-capabilities-request') {
+        // The guest asked again: its first capability push may have arrived
+        // before its code was loaded. Source and origin are already verified.
+        try {
+          frame.contentWindow.postMessage({
+            type: 'tether:host-capabilities',
+            sessionRestoreBridge: true,
+          }, origin)
+        } catch (_) {}
+      }
       if (data && data.type === 'tether:refresh-extensions-overview') {
         void refreshHostExtensionsOverview()
       }
@@ -991,7 +1112,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     let capabilitiesRequest
 
     const onNavigation = (event) => {
-      if (iframe || event.isMainFrame) navigationRevision += 1
+      if (iframe || (event.isMainFrame && !event.isInPlace)) navigationRevision += 1
     }
     const guestHasOrigin = () => {
       try { return new URL(element.getURL()).origin === origin } catch (_) { return false }
@@ -1062,13 +1183,62 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         else await element.send(HERDR_TERMINAL_REPLY, { id, ...reply })
       } catch (_) { /* the guest may have detached */ }
     }
+    // Same guards as Herdr, but the six native DeepSeek commands go to the
+    // node's bounded adapter. Only named fields cross the boundary, so a guest
+    // cannot widen the target (device/base/token stay host-owned).
+    const dispatchNativeDsh = async (payload, source) => {
+      const { id, command, args } = payload || {}
+      if (typeof id !== 'string' || !id || id.length > 128
+          || typeof command !== 'string' || !Object.hasOwn(NATIVE_DSH_FIELDS, command)) return
+      const safeArgs = {}
+      if (args && typeof args === 'object' && !Array.isArray(args)) {
+        for (const field of NATIVE_DSH_FIELDS[command]) {
+          if (Object.hasOwn(args, field)) safeArgs[field] = args[field]
+        }
+      }
+      const pinnedBase = activeBase()
+      const revision = navigationRevision
+      const { key: paneKey } = codegPane
+      const current = () => {
+        const scope = codegScopeRef.current
+        return active && revision === navigationRevision && scope.isCurrentTarget
+          && scope.pane?.targetId === device && scope.pane.key === paneKey
+          && (scope.pane.service?.openRevision ?? 0) === codegOpenRevisionValue
+          && activeBase() === pinnedBase && matchesCodegGuest({ pane: codegPane, element })
+          && (iframe ? source === element.contentWindow : guestHasOrigin())
+      }
+      if (!current()) return
+      let reply
+      try {
+        reply = { ok: true, data: await codegScopeRef.current.post(
+          '/api/devices/' + encodeURIComponent(device) + '/fs/agents_native_dsh',
+          { command, args: safeArgs }, pinnedBase) }
+      } catch (error) {
+        if (error?.code === 'authority_changed') return
+        const status = error?.status || 0
+        reply = { ok: false, error: {
+          code: error?.code || (status && status < 500 ? 'request_failed' : 'network_error'),
+          message: String(error?.message || error || 'Native DeepSeek request failed'),
+          status
+        } }
+      }
+      if (!current()) return
+      try {
+        if (iframe) source.postMessage({ type: NATIVE_DSH_REPLY, id, ...reply }, origin)
+        else await element.send(NATIVE_DSH_REPLY, { id, ...reply })
+      } catch (_) { /* the guest may have detached */ }
+    }
     const onMessage = (event) => {
       if (iframe) {
         if (event.data?.type === HERDR_TERMINAL_REQUEST && event.origin === origin) {
           void dispatch(event.data, event.source)
+        } else if (event.data?.type === NATIVE_DSH_REQUEST && event.origin === origin) {
+          void dispatchNativeDsh(event.data, event.source)
         }
       } else if (event.channel === HERDR_TERMINAL_REQUEST) {
         void dispatch(event.args?.[0], null)
+      } else if (event.channel === NATIVE_DSH_REQUEST) {
+        void dispatchNativeDsh(event.args?.[0], null)
       }
     }
     const sender = iframe ? window : element
@@ -1537,10 +1707,31 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         clearActionHash()
         return
       }
-      if (action !== 'open_herdr' && action !== 'open_cli' && action !== 'pick_folder' && action !== 'agent_accounts' && action !== 'magpie_control') return
+      if (action !== 'open_herdr' && action !== 'open_cli' && action !== 'pick_folder' && action !== 'agent_accounts' && action !== 'magpie_control' && action !== 'session_restore') return
       const requestIds = params.getAll('request_id')
       const requestId = requestIds[0] || ''
       const actionKeys = Array.from(params.keys()).sort().join(',')
+      if (action === 'session_restore') {
+        // Exact key set: request id, one action and one payload — nothing else
+        // can ride in on the hash. The payload carries only session ids.
+        const validBridge = requestIds.length === 1 && /^[0-9a-f-]{36}$/i.test(requestId)
+          && actionKeys === 'payload,request_id,tether_action'
+          && params.getAll('tether_action').length === 1
+        if (validBridge && !handledAgentAccountRequests.current.has(requestId)) {
+          handledAgentAccountRequests.current.add(requestId)
+          if (handledAgentAccountRequests.current.size > 128) {
+            handledAgentAccountRequests.current.delete(handledAgentAccountRequests.current.values().next().value)
+          }
+          let sessionIds = null
+          try {
+            const parsed = JSON.parse(params.get('payload') || 'null')
+            if (parsed && typeof parsed === 'object' && Array.isArray(parsed.sessionIds)) sessionIds = parsed.sessionIds
+          } catch (_) { /* ignore malformed payload */ }
+          void runSessionRestoreBridge({ id: requestId, sessionIds, mode: 'webview', source: null, guest })
+        }
+        clearActionHash()
+        return
+      }
       if (action === 'magpie_control') {
         const op = params.get('op') || 'status'
         const validBridge = requestIds.length === 1 && /^[0-9a-f-]{36}$/i.test(requestId)
@@ -1647,6 +1838,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       herdrAvailable: !!herdrAvailable,
       herdrInstalled: !!herdrInstalled,
       agentAccountsBridge: true,
+      sessionRestoreBridge: true,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
       ...(extensionsOverview ? { extensionsOverview } : {}),
     }
@@ -1655,6 +1847,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       herdrAvailable: !!herdrAvailable,
       herdrInstalled: !!herdrInstalled,
       agentAccountsBridge: true,
+      sessionRestoreBridge: true,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
       ...(extensionsOverview ? { extensionsOverview } : {}),
     }
@@ -1783,13 +1976,27 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         return
       }
       const script = 'location.origin === ' + JSON.stringify(origin)
-        + ' && window.postMessage(' + JSON.stringify(payload) + ', location.origin)'
+        + ' && (window.__tetherNativeDshActive = ' + JSON.stringify(payload.active)
+        + ', window.postMessage(' + JSON.stringify(payload) + ', location.origin))'
       try { void element.executeJavaScript(script).catch(() => {}) } catch (_) { /* guest is attaching */ }
     }
     const loaded = iframe ? 'load' : 'did-finish-load'
+    const onReady = (event) => {
+      if (event.source === element.contentWindow && event.origin === origin
+          && event.data?.type === 'tether:codeg-guest-activity-request') send()
+    }
+    if (iframe) window.addEventListener('message', onReady)
     element.addEventListener(loaded, send)
     send()
-    return () => element.removeEventListener(loaded, send)
+    let current = true
+    if (payload.active) {
+      void syncDeviceSessionIndex(post, device).then(() => { if (current) send() }).catch(() => {})
+    }
+    return () => {
+      current = false
+      element.removeEventListener(loaded, send)
+      if (iframe) window.removeEventListener('message', onReady)
+    }
   }, [activePane, codegEndpoint, codegPane, isActive, workspaceOpen])
 
   const paneBody = (pane) => pane.kind === 'web'
@@ -1806,6 +2013,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
               herdrAvailable: !!herdrAvailable,
               herdrInstalled: !!herdrInstalled,
               agentAccountsBridge: true,
+              sessionRestoreBridge: true,
               ...(magpieStatus ? { magpie: magpieStatus } : {}),
               ...(extensionsOverview ? { extensionsOverview } : {}),
             }, origin)

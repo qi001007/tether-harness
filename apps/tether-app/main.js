@@ -5,6 +5,7 @@ const { PARTITION_PREFIX, PARTITION_CACHE_SUBDIRS, partitionBudgetReport,
   partitionDirectoryName, partitionHasCredentialEvidence } = require('./data-maintenance')
 const { pathToFileURL } = require('node:url')
 const { Supervisor } = require('./supervisor.js')
+const { createHubNetwork } = require('./hub-network.js')
 const { waitForSupervisorStart, waitForLocalNodeApi, getLocalMeshRoute } = require('./startup-readiness.js')
 const { createSftpRelayManager, requiresLocalRelayConsent } = require('./sftp-relay.js')
 const { UpdateService } = require('./update-service.js')
@@ -195,10 +196,16 @@ try {
 } catch (_) { /* optional device credential changes are also handled on enrollment */ }
 app.setPath('userData', path.join(dataDir, 'electron'))
 if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID)
-// Hub and mesh endpoints must be reached directly; a system proxy can silently
-// break them while leaving ordinary browsing intact.
+const hubNetwork = createHubNetwork({ rawEnv: { ...env },
+  getSession: (partition) => session.fromPartition(partition, { cache: false }), log })
+// Electron 33 can reapply command-line proxy switches when its network
+// service restarts. Set the direct default per session so the dedicated
+// Hub and updater sessions can configure their own routes.
 if (env.TETHER_USE_SYSTEM_PROXY !== '1') {
-  app.commandLine.appendSwitch('no-proxy-server')
+  app.on('session-created', (createdSession) => {
+    void createdSession.setProxy({ mode: 'direct' })
+      .catch(() => log('Electron session could not be configured for direct access'))
+  })
   for (const proxyKey of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
     delete process.env[proxyKey]
     delete env[proxyKey]
@@ -215,7 +222,8 @@ async function configureUpdaterNetwork() {
   } catch (_) { /* the direct default remains */ }
 }
 const { enrollmentDecision, newLocalDeviceId, canEnrollManagedNode, requestLocalPairing } = require('./enrollment.js')
-const supervisor = new Supervisor({ repoRoot, dataDir, env, managedNode, preserveManagedNodeOnExit: packaged })
+const supervisor = new Supervisor({ repoRoot, dataDir, env, managedNode,
+  fetchImpl: fetchSupervisorState, preserveManagedNodeOnExit: packaged })
 const updates = new UpdateService({ repoRoot, dataDir, python: supervisor.childPython, env, app,
   deviceId: supervisor.device,
   stopManagedNode: () => packaged ? supervisor.stopManagedNode() : Promise.resolve({ stopped: false }) })
@@ -225,16 +233,19 @@ const oidcAuth = createOidcAuth({
   redirectUri: 'http://127.0.0.1:18893/oauth/callback',
   storageFile: path.join(dataDir, 'oidc-session.json'),
   safeStorage,
+  fetchImpl: hubNetwork.fetch,
   log: (event) => log('authentication event=' + event),
   openExternal: candidateMode && String(env.TETHER_OIDC_BOOTSTRAP_CREDENTIALS_FILE || '').trim()
     ? createCandidateOidcOpenExternal({
       issuer: env.TETHER_OIDC_ISSUER || DEFAULT_OIDC_ISSUER,
-      credentialsFile: String(env.TETHER_OIDC_BOOTSTRAP_CREDENTIALS_FILE).trim()
+      credentialsFile: String(env.TETHER_OIDC_BOOTSTRAP_CREDENTIALS_FILE).trim(),
+      fetchImpl: hubNetwork.fetch
     })
     : (url) => shell.openExternal(url)
 })
 const legacyControllerSession = { fetch: (...args) => controllerFetch(...args) }
 let controllerAuthMode = ''
+let startupAuth
 let legacyUserToken = env.TETHER_USER_TOKEN || ''
 let appUpdateBridgeStarted = false
 let appUpdateBridgeRegistrationPromise = null
@@ -636,28 +647,30 @@ async function createWindow() {
       log('APP update bridge unavailable code=' + String(error && error.code || 'bridge_start_failed').slice(0, 64))
     }
   }
-  const startupResult = await waitForSupervisorStart(supervisor.start())
-  let localApiReady = false
-  if (!startupResult.completed) log('services startup wait timed out; loading UI')
-  else if (startupResult.error) log('services failed ' + (startupResult.error.stack || startupResult.error))
-  else if (startupResult.state) log('services ' + startupResult.state.mode + ' controller=' + startupResult.state.controller.state + ' node=' + startupResult.state.node.state)
-  if (startupResult.completed && startupResult.state && startupResult.state.mode === 'hub'
-      && (startupResult.state.node.state === 'running' || supervisor.nodeMode === 'external' && supervisor.externalLocalApiConfigured)) {
-    localApiReady = await waitForLocalNodeApi({
+  const servicesStarted = Promise.resolve().then(() => supervisor.start()).then((state) => {
+    log('services ' + state.mode + ' controller=' + state.controller.state + ' node=' + state.node.state)
+    return state
+  }, (error) => {
+    log('services failed ' + (error.stack || error))
+    return null
+  })
+  let localApiReady = null
+  const localApiStartup = (async () => {
+    if (!supervisor.remoteUrl) return null
+    if (supervisor.nodeMode === 'external') {
+      if (!supervisor.externalLocalApiConfigured) return null
+    } else if ((await servicesStarted)?.node.state !== 'running') return null
+    const api = {
       port: supervisor.consolePort,
       device: supervisor.device,
       token: supervisor.localApiToken
-    }, { timeoutMs: 3000 })
-    if (!localApiReady) log('local node API readiness timed out; loading UI')
-  }
+    }
+    if (await waitForLocalNodeApi(api, { timeoutMs: 3000 })) return api
+    log('local node API readiness timed out; loading UI')
+    return null
+  })().then((api) => { localApiReady = api })
 
   workbenchLoginSession = session.fromPartition('persist:tether-hub-login')
-  await oidcAuth.initialize()
-  try { await refreshWorkbenchAuthStatus() } catch (error) {
-    controllerAuthMode = ''
-    log('Controller authentication status unavailable code=' + String(error && error.code || 'status_failed').slice(0, 64))
-  }
-  void refreshAppUpdateBridgeRegistration()
   const localCodegRuntimePath = managedNode && managedNode.database
     ? path.join(path.dirname(managedNode.database), 'agents-runtime', 'runtime.json') : ''
   nativeWorkbench = createNativeWorkbench({
@@ -737,7 +750,14 @@ async function createWindow() {
     }
   })
 
+  startupAuth = oidcAuth.initialize().then(() => readWorkbenchAuthStatus()).catch((error) => {
+    controllerAuthMode = ''
+    log('Controller authentication status unavailable code=' + String(error && error.code || 'status_failed').slice(0, 64))
+    return { authenticated: false, retryable: true }
+  }).finally(() => { startupAuth = null })
+  const startupGrace = waitForSupervisorStart(Promise.all([servicesStarted, localApiStartup, startupAuth]), 1200)
   const { createWebServer } = await import(pathToFileURL(path.join(webRoot, 'server.mjs')).href)
+  if (!(await startupGrace).completed) log('services or authentication still starting; loading UI')
   webServer = createWebServer({
     root: webRoot,
     controller,
@@ -754,10 +774,13 @@ async function createWindow() {
     },
     accessToken: env.TETHER_ACCESS_TOKEN || '',
     insecureTls: ['1', 'true', 'yes'].includes(String(env.TETHER_INSECURE_TLS || '').toLowerCase()),
-    localApi: supervisor.remoteUrl && localApiReady && supervisor.hasLocalNodeApi()
-      ? { device: supervisor.device, port: supervisor.consolePort, token: supervisor.localApiToken }
-      : null
+    localApi: supervisor.remoteUrl && localApiReady && supervisor.hasLocalNodeApi() ? localApiReady : null
   })
+  void localApiStartup.then(() => {
+    const api = localApiReady
+    if (api && supervisor.hasLocalNodeApi() && supervisor.device === api.device
+        && supervisor.localApiToken === api.token) webServer.setLocalIdentity(api.device, api)
+  }).catch(() => log('local node API readiness check failed'))
   const url = await webServer.listen()
   uiOrigin = new URL(url).origin
   log('app start ' + app.getVersion() + ' ui ' + url + ' controller ' + controller)
@@ -1094,17 +1117,22 @@ function trustedControllerOrigin() {
 function oidcAuthorizationHeader() {
   return oidcAuth.authorizationHeader()
 }
+async function fetchSupervisorState(url, options) {
+  if (startupAuth) await startupAuth
+  return controllerAuthMode ? controllerFetch(url, options) : hubNetwork.fetch(url, options)
+}
 async function controllerFetch(input, init = {}) {
   const target = new URL(input && input.url ? input.url : String(input), trustedControllerOrigin())
   if (target.origin !== trustedControllerOrigin()) throw new Error('Controller API origin is not allowed')
   const headers = new Headers(init.headers || {})
+  if (!controllerAuthMode && startupAuth) await startupAuth
   if (controllerAuthMode === 'oidc') {
     return oidcAuth.fetch(target.toString(), { ...init, headers: Object.fromEntries(headers.entries()), redirect: 'error' })
   }
   if (readHubConfig().desktopAuthMode === 'oidc') throw new Error('Controller login required')
   if (controllerAuthMode === 'legacy-bearer' && legacyUserToken) {
     headers.set('Authorization', 'Bearer ' + legacyUserToken)
-    return fetch(target.toString(), { ...init, headers, credentials: 'omit', redirect: 'error' })
+    return hubNetwork.fetch(target.toString(), { ...init, headers, credentials: 'omit', redirect: 'error' })
   }
   if (!workbenchLoginSession) throw new Error('Controller session is unavailable')
   return workbenchLoginSession.fetch(target.toString(), { ...init, headers, credentials: 'include', redirect: 'error' })
@@ -1121,6 +1149,9 @@ async function validateControllerSession(fetcher) {
   return { authenticated: true, identityUnbound: false, user: { user_id: user.user_id, email: user.email || '' } }
 }
 async function refreshWorkbenchAuthStatus() {
+  return startupAuth || readWorkbenchAuthStatus()
+}
+async function readWorkbenchAuthStatus() {
   const oidcStatus = await oidcAuth.ensureSession()
   if (oidcStatus && oidcStatus.state === 'retryable') {
     controllerAuthMode = ''
@@ -1155,7 +1186,7 @@ async function refreshWorkbenchAuthStatus() {
     }
   }
   if (allowLegacyFallback && legacyUserToken) {
-    const result = await validateControllerSession((url, init = {}) => fetch(url, {
+    const result = await validateControllerSession((url, init = {}) => hubNetwork.fetch(url, {
       ...init, headers: { ...(init.headers || {}), Authorization: 'Bearer ' + legacyUserToken }, credentials: 'omit', redirect: 'error'
     }))
     if (result.authenticated) {
@@ -1299,6 +1330,7 @@ async function completeWorkbenchLogin(actorId) {
 }
 async function openWorkbenchLogin() {
   if (!oidcAuth) return { ok: false, error: '桌面身份认证不可用' }
+  await startupAuth
   workbenchBindingPending = false
   try {
     const login = await oidcAuth.beginLogin()
@@ -1322,6 +1354,7 @@ async function openWorkbenchLogin() {
 }
 async function openWorkbenchDeviceLogin({ writeResultToStdout = false } = {}) {
   if (!oidcAuth) return { ok: false, error: '桌面身份认证不可用' }
+  await startupAuth
   workbenchBindingPending = false
   try {
     const login = await oidcAuth.beginDeviceLogin(({ userCode, verificationUri, expiresIn }) => {
@@ -1419,6 +1452,7 @@ handleTrusted('tether:hub-events-unsubscribe', () => {
   return { ok: true }
 }, () => ({ ok: false }))
 handleTrusted('tether:workbench-logout', async () => {
+  await startupAuth
   setDesktopAuthMode('oidc')
   let actorId = workbenchActorId
   if (!actorId) { try { actorId = await currentWorkbenchActorId() } catch (_) { /* already signed out */ } }
@@ -1899,6 +1933,7 @@ if (!locked) {
     startupComplete = true
     await runInstalledSignIn()
     if (packaged && !candidateMode && process.platform === 'win32') {
+      await startupAuth
       void finishStandaloneUpgrade({ app, dataDir, resources: process.resourcesPath,
         device: supervisor.device, nodeMode: supervisor.nodeMode, updated: process.argv.includes('--updated'), log,
         restoreLoginStart: () => setAutoStartAtLogin(true),

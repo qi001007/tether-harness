@@ -22,6 +22,7 @@ const monacoRuntime = fs.readFileSync(path.join(root, 'packages/tether-ui/src/mo
 const targetExplorer = fs.readFileSync(path.join(root, 'packages/tether-ui/src/target-file-explorer.js'), 'utf8').replace(/\r\n/g, '\n')
 const dshHost = fs.readFileSync(path.join(root, 'packages/tether-ui/src/hosts/dsh.js'), 'utf8').replace(/\r\n/g, '\n')
 const tetherGlyph = fs.readFileSync(path.join(root, 'packages/tether-ui/src/tether-glyph.js'), 'utf8').replace(/\r\n/g, '\n')
+const agentsPage = fs.readFileSync(path.join(root, 'packages/tether-ui/src/agents-page.js'), 'utf8').replace(/\r\n/g, '\n')
 
 test('DSH plugin bundle is up to date with the shared tether-ui source', () => {
   const bundledPanel = connectionPanel.replace(/^export /gm, '').trim()
@@ -122,6 +123,33 @@ test('loading spinners rotate the icon itself so the pivot is its own centre', (
   assert.match(shared, /\.tether-spin > svg \{[^}]*transform-origin: 50% 50%;[^}]*animation: tether-refresh-rotate/)
   assert.doesNotMatch(shared, /\.tether-spin \{[^}]*width: 1em/)
   assert.doesNotMatch(shared, /\.tether-spin \{[^}]*animation:/)
+})
+
+test('session restore bridge keeps the original project and stays behind the device guest', () => {
+  // The host advertises the capability on both surfaces (webview injection and
+  // iframe load), so the guest only opts in when Tether is really there.
+  assert.equal((agentsPage.match(/sessionRestoreBridge: true/g) || []).length >= 2, true)
+  // iframe channel: restricted message + reply marker.
+  assert.match(agentsPage, /data\.type === 'tether:session-restore'/)
+  assert.match(agentsPage, /const SESSION_RESTORE_RESULT = 'tether:session-restore-result'/)
+  // webview channel: a closed hash action, no extra keys accepted.
+  assert.match(agentsPage, /action === 'session_restore'/)
+  assert.match(agentsPage, /payload,request_id,tether_action/)
+  // Only the device fs restore op is called, with session ids alone; the Node
+  // owns folder/path resolution.
+  assert.match(agentsPage, /'\/fs\/agents_restore_linked_sessions', \{ sessionIds: ids \}/)
+  assert.doesNotMatch(agentsPage, /agents_restore_linked_sessions[\s\S]{0,120}folderId:/)
+  // Source and device/guest binding are re-checked before any write.
+  assert.match(agentsPage, /const sameGuest = \(\) => codegScopeRef\.current\.isCurrentTarget/)
+  assert.match(agentsPage, /source === element\?\.contentWindow/)
+  assert.match(agentsPage, /guest === codegWebviewRef\.current/)
+  // Only an unknown fs operation falls back; every other failure is final.
+  assert.match(agentsPage, /code === 'bad_op' \|\| status === 404 \|\| status === 405 \|\| status === 501/)
+  assert.match(agentsPage, /unsupported \? 'unsupported' : 'failed'/)
+  // Requests are sanitized to bounded, unique ids before hitting the Node.
+  assert.match(agentsPage, /const SESSION_RESTORE_MAX_IDS = 500/)
+  assert.match(agentsPage, /function normalizeSessionRestoreIds\(raw\)/)
+  assert.match(agentsPage, /function normalizeRestoredSessions\(raw\)/)
 })
 
 test('connection panels show service checks without duplicate device totals or credentials', async () => {

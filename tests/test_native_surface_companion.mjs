@@ -232,8 +232,8 @@ test('owner attaches one existing DSH ID through the workspace SDK', async () =>
   ctx.get = (key) => ({ workspaceRegistry: registry, sessionQuery })[key]
   try {
     apply(ctx)
-    const invoke = (workspaceId, kind = 'owner', action = 'attach') => ctx.handlers.get('/tether-dsh-workspace')(
-      action, { workspaceId, sessionId: original.id }, null, { principal: { kind } })
+    const invoke = (workspaceId, kind = 'owner', action = 'attach', options = {}) => ctx.handlers.get('/tether-dsh-workspace')(
+      action, { workspaceId, sessionId: original.id, ...options }, null, { principal: { kind } })
     assert.equal((await invoke(workspace.id, 'guest')).error.code, 'forbidden')
     assert.equal((await invoke(unrelated.id)).error.code, 'forbidden')
     assert.deepEqual(await invoke(workspace.id, 'owner', 'inspect'), {
@@ -251,9 +251,13 @@ test('owner attaches one existing DSH ID through the workspace SDK', async () =>
     assert.deepEqual(workspace.sessionIds, [original.id])
     registry.archivedSessionIds.push(original.id)
     assert.equal((await invoke(workspace.id)).error.code, 'session/not-eligible')
+    assert.equal((await invoke(workspace.id, 'owner', 'attach', { allowDraft: true })).error.code, 'session/not-eligible')
     registry.archivedSessionIds.length = 0
     events = [{ type: 'session/title' }]
     assert.equal((await invoke(workspace.id)).error.code, 'session/not-eligible')
+    assert.equal((await invoke(unrelated.id, 'owner', 'attach', { allowDraft: true })).error.code, 'forbidden')
+    assert.equal((await invoke(workspace.id, 'guest', 'attach', { allowDraft: true })).error.code, 'forbidden')
+    assert.deepEqual(await invoke(workspace.id, 'owner', 'attach', { allowDraft: true }), receipt)
   } finally {
     ctx.cleanup()
     if (oldHome === undefined) delete process.env.DSH_HOME

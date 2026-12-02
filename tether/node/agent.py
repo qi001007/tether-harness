@@ -412,6 +412,15 @@ class Node:
         self.restart_requested = False
         self.cancels: dict[str, asyncio.Event] = {}
         self._dropped = False
+        self._proxy_mode = os.environ.get("TETHER_PROXY_MODE") or (
+            "proxy" if os.environ.get("TETHER_USE_SYSTEM_PROXY") == "1" else
+            "direct" if os.environ.get("TETHER_USE_SYSTEM_PROXY") == "0" else "auto")
+        self._proxy_override: bool | None = None
+
+    @staticmethod
+    def _system_proxy_detected() -> bool:
+        proxies = urllib.request.getproxies()
+        return any(proxies.get(key) for key in ("wss", "https", "http", "all"))
 
     def _remote_desktop_device_state(self) -> dict[str, Any]:
         system = platform.system()
@@ -567,56 +576,71 @@ class Node:
             "ping_timeout": 20,
             "max_size": 48 * 1024 * 1024,
         }
-        if "proxy" in inspect.signature(websockets.connect).parameters:
-            # Since websockets 15, clients inherit desktop HTTP/SOCKS proxies.
-            # Proxy restarts can black-hole this long-lived control tunnel.
-            connect_options["proxy"] = None
+        supports_proxy = "proxy" in inspect.signature(websockets.connect).parameters
+        use_proxy = (self._proxy_mode == "proxy" if self._proxy_mode != "auto" else
+                     self._proxy_override if self._proxy_override is not None else self._system_proxy_detected())
+        loopback = urllib.parse.urlsplit(self.url).hostname in {"localhost", "127.0.0.1", "::1"}
+        if loopback:
+            use_proxy = False
+        if supports_proxy:
+            connect_options["proxy"] = True if use_proxy else None
         if ssl_context is not None:
             connect_options["ssl"] = ssl_context
-        async with websockets.connect(self.url, **connect_options) as ws:
-            self.ws = ws
-            register = {"type": "register", "device_id": self.device, "name": self.device,
-                        "token": self.token, "platform": platform.platform(),
-                        "capabilities": self.capabilities()}
-            if self.user_token and not self.device_token:
-                register["user_token"] = self.user_token
-            await self._send(register)
-            first = json.loads(await ws.recv())
-            if first.get("type") != "registered":
-                raise RuntimeError(f"registration failed: {first}")
-            issued = first.get("device_token")
-            if isinstance(issued, str) and issued and not self.device_token:
-                self._persist_device_token(issued)
-            self.connected = True
-            log(f"[ws] registered as {self.device} at {self.url}")
-            for msg in self._state_messages():
-                await self._send(msg)
-            for event in self.store.pending():
-                await self._send({"type": "event", **event})
-            log(f"[ws] replayed {len(self.store.pending())} pending event(s)")
-            hb = asyncio.create_task(self._heartbeat())
-            lag = asyncio.create_task(self._watch_loop_lag())
-            ticket = first.get("surface_ticket")
-            surface_channel = (asyncio.create_task(self._surface_channel(ws, ticket, connect_options))
-                               if isinstance(ticket, str) and 0 < len(ticket) <= 128 else None)
-            try:
-                while True:
-                    raw = await ws.recv()
-                    await self._handle(json.loads(raw))
-            finally:
-                hb.cancel()
-                lag.cancel()
-                if surface_channel is not None:
-                    surface_channel.cancel()
-                    await asyncio.gather(surface_channel, return_exceptions=True)
-                for tasks in (self.fs_tasks, self.dsh_tasks, self.surface_tasks):
-                    for task in tuple(tasks):
-                        task.cancel()
-                    if tasks:
-                        await asyncio.gather(*tasks, return_exceptions=True)
-                    tasks.clear()
-                await self.native_surface.dispose()
-                self.ws = None
+        try:
+            connection = websockets.connect(self.url, **connect_options)
+            async with connection as ws:
+                self.ws = ws
+                register = {"type": "register", "device_id": self.device, "name": self.device,
+                            "token": self.token, "platform": platform.platform(),
+                            "capabilities": self.capabilities()}
+                if self.user_token and not self.device_token:
+                    register["user_token"] = self.user_token
+                await self._send(register)
+                first = json.loads(await ws.recv())
+                if first.get("type") != "registered":
+                    raise RuntimeError(f"registration failed: {first}")
+                issued = first.get("device_token")
+                if isinstance(issued, str) and issued and not self.device_token:
+                    self._persist_device_token(issued)
+                self.connected = True
+                if supports_proxy:
+                    self._proxy_override = use_proxy
+                log(f"[ws] registered as {self.device} at {self.url}")
+                for msg in self._state_messages():
+                    await self._send(msg)
+                for event in self.store.pending():
+                    await self._send({"type": "event", **event})
+                log(f"[ws] replayed {len(self.store.pending())} pending event(s)")
+                hb = asyncio.create_task(self._heartbeat())
+                lag = asyncio.create_task(self._watch_loop_lag())
+                ticket = first.get("surface_ticket")
+                surface_channel = (asyncio.create_task(self._surface_channel(ws, ticket, connect_options))
+                                   if isinstance(ticket, str) and 0 < len(ticket) <= 128 else None)
+                try:
+                    while True:
+                        raw = await ws.recv()
+                        await self._handle(json.loads(raw))
+                finally:
+                    hb.cancel()
+                    lag.cancel()
+                    if surface_channel is not None:
+                        surface_channel.cancel()
+                        await asyncio.gather(surface_channel, return_exceptions=True)
+                    for tasks in (self.fs_tasks, self.dsh_tasks, self.surface_tasks):
+                        for task in tuple(tasks):
+                            task.cancel()
+                        if tasks:
+                            await asyncio.gather(*tasks, return_exceptions=True)
+                        tasks.clear()
+                    await self.native_surface.dispose()
+                    self.ws = None
+        except asyncio.CancelledError:
+            raise
+        except (OSError, TimeoutError, asyncio.TimeoutError, ConnectionError, websockets.WebSocketException):
+            if supports_proxy and not loopback and not self.connected and self._proxy_mode == "auto":
+                self._proxy_override = not use_proxy
+                log(f"[ws] switching proxy mode -> {'system' if self._proxy_override else 'direct'}")
+            raise
 
     async def _surface_channel(self, control: Any, ticket: str, options: dict[str, Any]) -> None:
         from urllib.parse import urlsplit, urlunsplit

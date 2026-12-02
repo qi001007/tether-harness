@@ -119,6 +119,10 @@ def _make_package(home: Path, layout: str = "windows", *, version: str = DEEPSEE
     (pkg / "package.json").write_text(
         json.dumps({"name": "deepseek-acp", "version": version, "type": "module"}), encoding="utf-8")
     (pkg / "lib" / "mcp" / "spec.js").write_text(UNPATCHED_SPEC_JS, encoding="utf-8")
+    (pkg / "lib" / "port").mkdir()
+    (pkg / "lib" / "port" / "in-process.js").write_text(
+        "setup: setupSession(cwd, mcpServers, readDelegate),\n                });\n                return {",
+        encoding="utf-8")
     (pkg / "lib" / "mcp" / "naming.js").write_text(NAMING_JS, encoding="utf-8")
     (pkg / "src" / "mcp" / "spec.ts").write_text(SPEC_TS, encoding="utf-8")
     (pkg / "lib" / "mcp" / "spec.d.ts").write_text(SPEC_DTS, encoding="utf-8")
@@ -137,7 +141,7 @@ def _fake_run(converter, calls: list[list[str]]):
 
 def test_constants_exposed() -> None:
     assert DEEPSEEK_ACP_VERSION == "0.11.0"
-    assert DEEPSEEK_ACP_PATCH_REV == "tether-mcp-optional-v1"
+    assert DEEPSEEK_ACP_PATCH_REV == "tether-durable-draft-v2"
 
 
 def test_package_dir_detects_both_layouts(tmp_path: Path) -> None:

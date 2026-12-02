@@ -15,6 +15,7 @@ import {
   selectTimelineTurns,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
+  type ConversationTimelineTurn,
 } from "@/stores/conversation-runtime-store"
 import { isWindowedDetail } from "@/lib/turn-window"
 import { CompletedTurnContent } from "./completed-turn-content"
@@ -132,6 +133,13 @@ import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-i
 
 interface MessageListViewProps {
   conversationId: number
+  /**
+   * Whole transcript supplied by a caller that owns its own history (native
+   * DeepSeek sessions poll it from the host). When set it replaces the runtime
+   * store's timeline instead of merging with it; `null`/omitted keeps the
+   * ACP-backed timeline.
+   */
+  nativeTurns?: MessageTurn[] | null
   /** This transcript's working directory, including new-chat drafts. */
   imageRoot?: string | null
   agentType: AgentType
@@ -1415,6 +1423,7 @@ const AutoScrollOnSend = memo(function AutoScrollOnSend({
 
 export function MessageListView({
   conversationId,
+  nativeTurns = null,
   imageRoot,
   agentType,
   availableCommands,
@@ -1451,7 +1460,18 @@ export function MessageListView({
   const runtimeTurns = useConversationRuntimeStore((s) =>
     selectTimelineTurns(s, conversationId)
   )
-  const timelineTurns = runtimeTurns
+  const nativeTimelineTurns = useMemo<ConversationTimelineTurn[] | null>(
+    () =>
+      nativeTurns == null
+        ? null
+        : nativeTurns.map((turn, index) => ({
+            key: turn.id ?? `native-${index}`,
+            turn,
+            phase: "persisted",
+          })),
+    [nativeTurns]
+  )
+  const timelineTurns = nativeTimelineTurns ?? runtimeTurns
 
   // Reverse infinite scroll: older history exists above the loaded window
   // (windowed detail with a non-zero offset). Legacy full responses never

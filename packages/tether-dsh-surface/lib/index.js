@@ -258,7 +258,7 @@ async function attachExistingSession(ctx, action, payload, _signal, peer) {
     const { session, events } = await query.readSession(sessionId)
     const delegationDepth = session.delegationDepth ?? 0
     if (session.id !== sessionId || session.parentSession || session.origin === 'subagent' || delegationDepth > 0
-        || !session.cwd || !events.some((event) => event.type === 'turn/start')) {
+        || !session.cwd || (payload.allowDraft !== true && !events.some((event) => event.type === 'turn/start'))) {
       return fail('session/not-eligible', 'Only an existing non-empty top-level session may be attached.')
     }
     const cwd = await fs.promises.realpath(session.cwd)

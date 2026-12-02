@@ -53,6 +53,52 @@ export function createDshLocalPluginUpdateBridge(getRpc) {
   }
 }
 
+export function watchDshWorkspaceSessions(sessions, workspaces) {
+  let active = true
+  let pending = false
+  let running = false
+  const refresh = async () => {
+    pending = true
+    if (running) return
+    running = true
+    try {
+      while (active && pending) {
+        pending = false
+        await sessions.refresh()
+        if (!active) return
+        const { items, archivedSessionIds } = workspaces.list.getSnapshot()
+        const archived = new Set(archivedSessionIds)
+        const { byId } = sessions.list.getSnapshot()
+        // ACP sessions can have a native title even when session.list omits projections.
+        const missing = items.flatMap(workspace => workspace.sessionIds).filter(id =>
+          !archived.has(id) && byId[id]?.blank === false && !byId[id].title)
+        await Promise.allSettled([...new Set(missing)].map(id => sessions.refreshProjections(id)))
+      }
+    } finally {
+      running = false
+    }
+  }
+  const request = () => { void refresh().catch(() => {}) }
+  const onVisible = () => { if (!document.hidden) request() }
+  const onMessage = event => {
+    if (event.source === window.parent && event.data === 'tether:dsh-session-refresh') request()
+  }
+  const unsubscribe = workspaces.list.subscribe(request)
+  document.addEventListener('visibilitychange', onVisible)
+  window.addEventListener('focus', request)
+  window.addEventListener('message', onMessage)
+  window.addEventListener('tether:dsh-session-refresh', request)
+  request()
+  return () => {
+    active = false
+    unsubscribe()
+    document.removeEventListener('visibilitychange', onVisible)
+    window.removeEventListener('focus', request)
+    window.removeEventListener('message', onMessage)
+    window.removeEventListener('tether:dsh-session-refresh', request)
+  }
+}
+
 export function createDshLocalIdentityBridge(getRpc) {
   return async () => {
     const rpc = typeof getRpc === 'function' ? getRpc() : null

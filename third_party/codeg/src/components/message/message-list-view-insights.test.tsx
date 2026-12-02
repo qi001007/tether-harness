@@ -344,4 +344,29 @@ describe("MessageListView insights", () => {
     unmount()
     expect(published()).toBeUndefined()
   })
+
+  it("renders a caller-owned native transcript instead of the runtime timeline", () => {
+    // Native DeepSeek sessions own their history: no runtime session exists,
+    // so the whole thread must come from `nativeTurns`.
+    render(
+      <MessageListView
+        conversationId={CID}
+        nativeTurns={[
+          turn("n1", "user", [{ type: "text", text: "native hello" }], 1),
+          turn("n2", "assistant", [{ type: "text", text: "native reply" }], 2),
+        ]}
+        imageRoot={null}
+        agentType="deepseek"
+        availableCommands={[]}
+        connStatus="connected"
+        insightsInSidebar
+      />
+    )
+    act(() => {
+      demandTranscriptNav(CID)
+    })
+    const entries = published()?.nav.entries ?? []
+    expect(entries.map((entry) => entry.label)).toEqual(["native hello"])
+    expect(published()?.nav.count).toBe(1)
+  })
 })

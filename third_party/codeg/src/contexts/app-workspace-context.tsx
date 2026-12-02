@@ -6,6 +6,7 @@ import {
   DSH_AUTO_SYNC_INTERVAL_MS,
   runDshAutoSyncPass,
 } from "@/lib/dsh-auto-sync"
+import { NATIVE_DSH_INDEX_POLL_MS, onNativeDshGuestActivity } from "@/lib/native-dsh"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import { useAcpEvent } from "@/contexts/acp-connections-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -53,6 +54,34 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
       useAppWorkspaceStore.getState()
     void fetchFolders()
     void refreshConversations()
+  }, [])
+
+  // The Tether host announces when this CodeG guest is actually on screen.
+  // Native DeepSeek drafts must stay inert while hidden, so this is the gate
+  // that keeps a pre-mounted tab from starting a native session.
+  useEffect(() => {
+    let timer: number | undefined
+    const refresh = () => {
+      if (!document.hidden && useAppWorkspaceStore.getState().nativeDshGuestActive) {
+        void useAppWorkspaceStore.getState().refreshConversations({ silent: true })
+      }
+    }
+    const off = onNativeDshGuestActivity((active) => {
+      useAppWorkspaceStore.getState().setNativeDshGuestActive(active)
+      window.clearInterval(timer)
+      if (active) {
+        // Activation may arrive before Chrome updates document.hidden. A read
+        // started on the previous pane must not win over the host's sync.
+        void useAppWorkspaceStore.getState().refreshConversations({ silent: true, afterCurrent: true })
+        timer = window.setInterval(refresh, NATIVE_DSH_INDEX_POLL_MS)
+      }
+    })
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      off()
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", refresh)
+    }
   }, [])
 
   // Subscribe to the global `conversation://changed` side-channel so any

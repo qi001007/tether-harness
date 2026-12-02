@@ -22,7 +22,11 @@ def local_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     workspace = tmp_path / "node-work"
     workspace.mkdir()
     root = tmp_path / "TetherWorkspaces"
-    svc = FsService(device="DEV", workspace=workspace, data_dir=tmp_path / "data", workspaces_root=root)
+    svc = FsService(device="DEV", workspace=workspace, data_dir=tmp_path / "data", workspaces_root=root,
+                    dsh_home=tmp_path / "dsh-home")
+    # This test exercises a workspace-only policy even when pytest runs on a
+    # non-system Windows drive (the default policy permits that whole drive).
+    svc.policy.update({"mode": "custom"})
     sessions = SimpleNamespace(
         home=tmp_path / "dsh-home",
         list=lambda: [{"session_id": "s1"}],

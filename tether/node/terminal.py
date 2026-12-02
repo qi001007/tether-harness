@@ -271,8 +271,6 @@ def _herdr_theme_config(theme: Any) -> str:
 
 
 def _herdr_wrapper(herdr: str) -> str:
-    from .agent_registry import agent_home
-    home = agent_home()
     wrapper = Path.home() / ".tether" / "herdr" / "herdr.cmd"
     try:
         wrapper.parent.mkdir(parents=True, exist_ok=True)
@@ -280,14 +278,9 @@ def _herdr_wrapper(herdr: str) -> str:
         if not local.is_file() or local.stat().st_size != Path(herdr).stat().st_size:
             import shutil as _shutil
             _shutil.copy2(herdr, local)
-        state = wrapper.parent
+        # _session_env supplies the Unicode paths directly to the child process.
         lines = [
             "@echo off",
-            'set "HERDR_HOME=' + str(state) + '"',
-            'set "XDG_CONFIG_HOME=' + str(state / "config") + '"',
-            'set "XDG_STATE_HOME=' + str(state / "state") + '"',
-            'set "APPDATA=' + str(state / "appdata") + '"',
-            'set "PATH=' + str(home) + ';' + str(home / "node_modules" / ".bin") + ';%PATH%"',
             'if not defined TETHER_HERDR_SESSION set "TETHER_HERDR_SESSION=tether"',
             '"%~dp0herdr.exe" --session "%TETHER_HERDR_SESSION%" %*',
             "",
@@ -518,27 +511,16 @@ class TerminalService:
             try:
                 pty = PTY(cols, rows)
                 cmdline = subprocess.list2cmdline(pty_command[1:])
+                child_env = None
                 if shell_id == "herdr-codeg":
-                    env = "\0".join(f"{key}={value}" for key, value in
-                                    sorted((extra_env or self.env).items(), key=lambda item: item[0].upper())) + "\0\0"
-                    if not pty.spawn(pty_command[0], cmdline, cwd=str(cwd), env=env):
-                        return None
-                    return _Session(secrets.token_hex(12), str(cwd), shell_id,
-                                    pty=pty, pty_mode=True, cols=cols, rows=rows)
-                saved = {}
-                scoped = self._session_env(shell_id, extra_env) if (shell_id == "herdr" or extra_env) else {}
-                for key, value in scoped.items():
-                    saved[key] = os.environ.get(key)
-                    os.environ[key] = value
-                try:
-                    ok = pty.spawn(pty_command[0], cmdline, cwd=str(cwd), env=None)
-                finally:
-                    for key, value in saved.items():
-                        if value is None:
-                            os.environ.pop(key, None)
-                        else:
-                            os.environ[key] = value
-                if not ok:
+                    child_env = extra_env or self.env
+                elif shell_id == "herdr" or extra_env:
+                    child_env = self._session_env(shell_id, extra_env)
+                block = None
+                if child_env is not None:
+                    block = "\0".join(f"{key}={value}" for key, value in
+                                      sorted(child_env.items(), key=lambda item: item[0].upper())) + "\0\0"
+                if not pty.spawn(pty_command[0], cmdline, cwd=str(cwd), env=block):
                     return None
             except Exception:
                 return None

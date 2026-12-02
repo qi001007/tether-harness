@@ -20,6 +20,11 @@ import {
   DEFAULT_FORGE_PAGE_SIZE,
 } from "./forge-list-prefs"
 import { TurnBusyError, isTurnInProgressRejection } from "./turn-busy"
+import {
+  hasTetherSessionRestoreBridge,
+  restoreTetherLinkedSessions,
+  type TetherRestoredSession,
+} from "./tether-session-restore"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import type {
@@ -2590,14 +2595,150 @@ export async function scanImportableSessions(
   return getTransport().call("scan_importable_sessions", {}, options)
 }
 
+const DSH_AGENT_TYPE: AgentType = "deepseek"
+
+function restoredFolderOutcomes(
+  restored: TetherRestoredSession[]
+): ImportSelectedResult["folders"] {
+  const byFolder = new Map<string, ImportSelectedResult["folders"][number]>()
+  const order: string[] = []
+  for (const item of restored) {
+    const key = item.folderId + "\u0000" + item.path
+    let outcome = byFolder.get(key)
+    if (!outcome) {
+      outcome = {
+        path: item.path,
+        folder_id: item.folderId,
+        created: false,
+        imported: 0,
+        updated: 0,
+        skipped: 0,
+        restored: 0,
+      }
+      byFolder.set(key, outcome)
+      order.push(key)
+    }
+    outcome.restored += 1
+  }
+  return order.map((key) => byFolder.get(key)!)
+}
+
+function restoredImportResult(
+  restored: TetherRestoredSession[]
+): ImportSelectedResult {
+  return {
+    imported: 0,
+    updated: 0,
+    skipped: 0,
+    restored: restored.length,
+    not_found: 0,
+    failed: 0,
+    created_folders: 0,
+    folders: restoredFolderOutcomes(restored),
+    errors: [],
+  }
+}
+
+/** Sum two import outcomes, folding per-folder tallies by id then path. */
+function mergeImportResults(
+  base: ImportSelectedResult,
+  extra: ImportSelectedResult
+): ImportSelectedResult {
+  const folders = base.folders.map((folder) => ({ ...folder }))
+  const byId = new Map<number, ImportSelectedResult["folders"][number]>()
+  const byPath = new Map<string, ImportSelectedResult["folders"][number]>()
+  for (const folder of folders) {
+    if (folder.folder_id) byId.set(folder.folder_id, folder)
+    byPath.set(folder.path, folder)
+  }
+  for (const folder of extra.folders) {
+    const match =
+      (folder.folder_id && byId.get(folder.folder_id)) ||
+      byPath.get(folder.path)
+    if (!match) {
+      const copy = { ...folder }
+      folders.push(copy)
+      if (copy.folder_id) byId.set(copy.folder_id, copy)
+      byPath.set(copy.path, copy)
+      continue
+    }
+    match.created = match.created || folder.created
+    match.imported += folder.imported
+    match.updated += folder.updated
+    match.skipped += folder.skipped
+    match.restored += folder.restored
+  }
+  return {
+    imported: base.imported + extra.imported,
+    updated: base.updated + extra.updated,
+    skipped: base.skipped + extra.skipped,
+    restored: base.restored + extra.restored,
+    not_found: base.not_found + extra.not_found,
+    failed: base.failed + extra.failed,
+    created_folders: base.created_folders + extra.created_folders,
+    folders,
+    errors: [...base.errors, ...extra.errors],
+  }
+}
+
+/**
+ * Relink DeepSeek sessions to their original Tether project before the plain
+ * import runs, so a restore does not create a duplicate folder.
+ *
+ * Returns the selections still owed to the upstream importer plus the outcome
+ * the host already produced, or `null` when the host cannot help (no bridge,
+ * nothing to restore, or an older Node that does not know the operation — the
+ * only case that falls back to the untouched upstream batch). Any other
+ * failure throws: the caller must not re-send sessions whose restore may have
+ * already landed.
+ */
+async function restoreDeepseekLinkedSessions(
+  selections: SelectedSessionKey[]
+): Promise<{
+  remaining: SelectedSessionKey[]
+  result: ImportSelectedResult
+} | null> {
+  if (!hasTetherSessionRestoreBridge()) return null
+  const dsh = selections.filter(
+    (selection) =>
+      selection.agentType === DSH_AGENT_TYPE &&
+      typeof selection.externalId === "string" &&
+      selection.externalId.length > 0
+  )
+  if (dsh.length === 0) return null
+  const outcome = await restoreTetherLinkedSessions(
+    dsh.map((selection) => selection.externalId)
+  )
+  if (outcome.status === "unsupported" || outcome.restored.length === 0) {
+    return null
+  }
+  const handled = new Set(outcome.restored.map((item) => item.externalId))
+  return {
+    remaining: selections.filter(
+      (selection) =>
+        !(selection.agentType === DSH_AGENT_TYPE && handled.has(selection.externalId))
+    ),
+    result: restoredImportResult(outcome.restored),
+  }
+}
+
 /** Batch-import the selected scanned sessions. The backend re-walks the local
  *  stores (disk is the source of truth), creates or reopens each target folder,
  *  and broadcasts `folder://changed` + one `conversations://bulk-changed` so
- *  every window's sidebar converges. Rejected while another import runs. */
+ *  every window's sidebar converges. Rejected while another import runs.
+ *
+ *  Inside Tether, DeepSeek sessions that the host can relink to their original
+ *  folder are restored first and dropped from this batch; the two outcomes are
+ *  merged into one result. */
 export async function importSelectedSessions(
   selections: SelectedSessionKey[]
 ): Promise<ImportSelectedResult> {
-  return getTransport().call("import_selected_sessions", { selections })
+  const restored = await restoreDeepseekLinkedSessions(selections)
+  if (restored && restored.remaining.length === 0) return restored.result
+  const result = await getTransport().call<ImportSelectedResult>("import_selected_sessions", {
+    selections: restored ? restored.remaining : selections,
+  })
+  return restored ? mergeImportResults(restored.result, result) : result
 }
 
 /**

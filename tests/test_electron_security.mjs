@@ -69,7 +69,7 @@ test('only an active CodeG grant can attach the packaged Herdr preload', () => {
   assert.equal(allowCodegPreload({ partition: codeg.partition, src: codeg.endpoint.href }), false)
 })
 
-test('the Herdr preload exposes fixed channels in the main frame and strips IPC event objects', () => {
+test('the CodeG preload exposes fixed channels in the main frame and strips IPC event objects', () => {
   const source = fs.readFileSync(new URL('../apps/tether-app/codeg-guest-preload.js', import.meta.url), 'utf8')
   const ipcRenderer = new EventEmitter()
   const exposed = new Map()
@@ -81,19 +81,47 @@ test('the Herdr preload exposes fixed channels in the main frame and strips IPC 
     assert.equal(exposed.size, 0)
   }
   vm.runInNewContext(source, { process: { isMainFrame: true }, require })
-  assert.deepEqual([...exposed.keys()], ['__tetherHerdrBridge'])
-  const bridge = exposed.get('__tetherHerdrBridge')
-  assert.deepEqual(Object.keys(bridge), ['send', 'onReply'])
-  const request = { id: 'req-1', action: 'poll', args: {} }
-  bridge.send(request)
-  assert.deepEqual(sent, [['tether:herdr-terminal', request]])
-  const replies = []
-  const unsubscribe = bridge.onReply((...args) => replies.push(args))
-  const reply = { id: request.id, ok: true, data: {} }
-  ipcRenderer.emit('tether:herdr-terminal-reply', { sender: ipcRenderer }, reply)
-  unsubscribe()
-  ipcRenderer.emit('tether:herdr-terminal-reply', { sender: ipcRenderer }, reply)
-  assert.deepEqual(replies, [[reply]])
+  const bridges = [
+    ['__tetherHerdrBridge', 'tether:herdr-terminal', { action: 'poll' }],
+    ['__tetherNativeDshBridge', 'tether:native-dsh', { command: 'native_dsh_capabilities' }]
+  ]
+  assert.deepEqual([...exposed.keys()], bridges.map(([name]) => name))
+  for (const [name, channel, operation] of bridges) {
+    const bridge = exposed.get(name)
+    assert.deepEqual(Object.keys(bridge), ['send', 'onReply'])
+    const request = { id: 'req-1', ...operation, args: {} }
+    bridge.send(request)
+    assert.deepEqual(sent.pop(), [channel, request])
+    const replies = []
+    const unsubscribe = bridge.onReply((...args) => replies.push(args))
+    const reply = { id: request.id, ok: true, data: {} }
+    ipcRenderer.emit(channel + '-reply', { sender: ipcRenderer }, reply)
+    unsubscribe()
+    ipcRenderer.emit(channel + '-reply', { sender: ipcRenderer }, reply)
+    assert.deepEqual(replies, [[reply]])
+  }
+})
+
+test('controller state probe waits for the desktop login and uses its authenticated transport', async () => {
+  const start = main.indexOf('async function fetchSupervisorState(')
+  const end = main.indexOf('async function controllerFetch(', start)
+  const called = []
+  let finishLogin
+  const context = {
+    controllerAuthMode: '',
+    startupAuth: new Promise((resolve) => { finishLogin = resolve }),
+    controllerFetch: () => called.push('authenticated'),
+    hubNetwork: { fetch: () => called.push('network') }
+  }
+  const probe = vm.runInNewContext(main.slice(start, end) + '\nfetchSupervisorState', context)
+  const pending = probe('https://controller.example/api/state', {})
+  assert.deepEqual(called, [])
+  context.controllerAuthMode = 'oidc'
+  finishLogin()
+  await pending
+  context.controllerAuthMode = ''
+  await probe('https://controller.example/api/state', {})
+  assert.deepEqual(called, ['authenticated', 'network'])
 })
 
 test('renderer hub requests reserve native account challenges for the main process', async () => {

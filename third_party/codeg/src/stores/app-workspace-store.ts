@@ -90,6 +90,12 @@ export interface AppWorkspaceStoreState {
   refreshConversations: (options?: { silent?: boolean; afterCurrent?: boolean }) => Promise<void>
   conversationListRevision: number
   /**
+   * Whether the Tether host currently shows this CodeG guest. Hidden
+   * pre-mounts stay false, so they can never start a native DeepSeek session.
+   */
+  nativeDshGuestActive: boolean
+  setNativeDshGuestActive: (active: boolean) => void
+  /**
    * Non-reactive by-id lookup for callbacks/effects. Render-time reads must
    * use a selector (`useAppWorkspaceStore((s) => s.allFolders.find(...))`)
    * instead, or they won't update when the folder changes.
@@ -195,11 +201,10 @@ function withConversations(conversations: DbConversationSummary[]) {
 // bounded across a long-lived session.
 const DELETED_TOMBSTONE_CAP = 512
 
-// Tombstones for soft-deleted ids: a stale/out-of-order `upsert` that lands
-// after a `deleted` (e.g. a concurrent rename racing a delete from another
-// client) must not resurrect the row. Ids are DB autoincrement and never
-// reused, so the tombstone is permanent; the set is FIFO-bounded.
-const deletedIds = new Set<number>()
+// Reject delayed upserts. An authoritative list started after the delete can
+// confirm that DSH restored the original conversation under the same ID.
+const deletedIds = new Map<number, number>()
+let conversationDeleteRevision = 0
 
 /**
  * Has this client seen `id` deleted? `reopen_last_closed_tab` asks before it
@@ -217,8 +222,7 @@ export function isConversationDeleted(id: number): boolean {
 // IN FLIGHT when a removal arrived would put the folder straight back on screen;
 // a fetch subtracts exactly the ids removed AFTER it requested its snapshot.
 //
-// Scoped by sequence rather than kept as a permanent tombstone (the way
-// `deletedIds` is for conversations) because folder ids ARE reused: a row is
+// Folder ids are reused: a row is
 // revived by path — `folder_service::add_folder` clears `deleted_at` on the same
 // row — so a task retried after its worktree was cleaned re-creates that exact
 // folder id. A LATER fetch must therefore be trusted verbatim; it may be the
@@ -343,6 +347,7 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
     conversationsLoading: true,
     conversationsError: null,
     conversationListRevision: 0,
+    nativeDshGuestActive: false,
 
     branches: new Map(),
     gitHeads: new Map(),
@@ -428,12 +433,19 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
               if (conversationRefresh !== request) return
               request.followUp = false
               try {
+                const startedAt = conversationDeleteRevision
                 const list = await listAllConversations()
                 if (conversationRefresh !== request) return
                 // A refresh requested after a write can invalidate this snapshot.
                 if (!request.followUp) {
                   set({
-                    ...withConversations(list.filter((row) => !deletedIds.has(row.id))),
+                    ...withConversations(list.filter((row) => {
+                      const removedAt = deletedIds.get(row.id)
+                      if (removedAt === undefined) return true
+                      if (removedAt > startedAt || row.agent_type !== "deepseek" || !row.external_id) return false
+                      deletedIds.delete(row.id)
+                      return true
+                    })),
                     conversationsError: null,
                     conversationListRevision: get().conversationListRevision + 1,
                   })
@@ -525,10 +537,10 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       // restoring a conversation that was closed BEFORE it was deleted — the
       // close-time opt-out only sees tabs that are still open.
       forgetClosedConversation(id)
-      deletedIds.add(id)
+      deletedIds.set(id, ++conversationDeleteRevision)
       if (deletedIds.size > DELETED_TOMBSTONE_CAP) {
-        // FIFO eviction — Set preserves insertion order.
-        const oldest = deletedIds.values().next().value
+        // FIFO eviction.
+        const oldest = deletedIds.keys().next().value
         if (oldest !== undefined) deletedIds.delete(oldest)
       }
       const prev = get().conversations
@@ -941,6 +953,11 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       if (get().activeFolderId === id) return
       set({ activeFolderId: id })
     },
+
+    setNativeDshGuestActive: (active) => {
+      if (get().nativeDshGuestActive === active) return
+      set({ nativeDshGuestActive: active })
+    },
   })
 )
 
@@ -955,6 +972,7 @@ export function resetAppWorkspaceStore() {
   backendEpoch++
   conversationRefresh = undefined
   deletedIds.clear()
+  conversationDeleteRevision = 0
   removedFolderSeq.clear()
   deletedGroupSeq.clear()
   gitHeadInFlight.clear()

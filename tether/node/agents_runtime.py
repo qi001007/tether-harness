@@ -9,6 +9,7 @@ import platform
 import secrets
 import shutil
 import socket
+import sqlite3
 import subprocess
 import tarfile
 import tempfile
@@ -19,6 +20,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
+from .codeg_folder_merge import merge_duplicate_codeg_folders
 from .delegation_wakeup import DelegationWakeupWatcher
 from .extensions_inventory import extensions_overview
 from .magpie_gateway import magpie_status
@@ -41,7 +43,17 @@ LINUX_RUNTIME_MEMBERS = {
     "codeg-server-linux-x64/codeg-computer-helper": ("codeg-computer-helper", 9780696),
 }
 DEEPSEEK_ACP_VERSION = "0.11.0"
-DEEPSEEK_ACP_PATCH_REV = "tether-mcp-optional-v1"
+DEEPSEEK_ACP_PATCH_REV = "tether-durable-draft-v2"
+_ACP_CREATE_END = "setup: setupSession(cwd, mcpServers, readDelegate),\n                });"
+_ACP_FLUSH_DRAFT = """
+                if (persistence !== undefined) {
+                    try {
+                        await sessions.flush(handle.agent.session);
+                    } catch (error) {
+                        await handle.dispose();
+                        throw error;
+                    }
+                }"""
 DEEPSEEK_ANTHROPIC_BASE_URL = "https://api.deepseek.com/anthropic"
 HERDR_INTERACTIVE_AGENTS = ("codex", "claude_code", "gemini", "kimi_code", "open_code", "cursor", "qoder")
 _HERDR_PROVIDER_ENV = {
@@ -384,7 +396,9 @@ class AgentsRuntime:
             marker = json.loads((pkg / ".tether-patch.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False, "unpatched"
-        if marker.get("revision") != DEEPSEEK_ACP_PATCH_REV:
+        port = pkg / "lib" / "port" / "in-process.js"
+        if (marker.get("revision") != DEEPSEEK_ACP_PATCH_REV or not port.is_file()
+                or _ACP_CREATE_END + _ACP_FLUSH_DRAFT not in port.read_text(encoding="utf-8")):
             return False, "unpatched"
         return True, DEEPSEEK_ACP_PATCH_REV
 
@@ -428,6 +442,18 @@ class AgentsRuntime:
                              "(true=%d, false=%d)" % (true_count, false_count))
             return False
         patched_files: list[str] = []
+        port = pkg / "lib" / "port" / "in-process.js"
+        try:
+            port_source = port.read_text(encoding="utf-8")
+            if port_source.count(_ACP_CREATE_END) != 1:
+                self._append_log("deepseek-acp patch skipped: unexpected session creation code")
+                return False
+            if _ACP_CREATE_END + _ACP_FLUSH_DRAFT not in port_source:
+                self._atomic_write_text(port, port_source.replace(_ACP_CREATE_END, _ACP_CREATE_END + _ACP_FLUSH_DRAFT))
+                patched_files.append("lib/port/in-process.js")
+        except OSError:
+            self._append_log("deepseek-acp draft checkpoint could not be installed")
+            return False
         if patched != original:
             try:
                 AgentsRuntime._atomic_write_text(spec, patched)
@@ -1144,6 +1170,10 @@ class AgentsRuntime:
             port = self._free_port()
             token = secrets.token_urlsafe(32)
             self.data_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                merge_duplicate_codeg_folders(self.data_dir / "codeg.db")
+            except (OSError, sqlite3.Error) as exc:
+                self._append_log("CodeG folder merge deferred: %s" % type(exc).__name__)
             home = None
             extra_paths: list[str] = []
             try:

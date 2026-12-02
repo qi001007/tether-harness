@@ -183049,6 +183049,50 @@ var HERDR_TERMINAL_FIELDS = {
   theme: ["session_id", "herdr_theme"],
   stop: ["session_id", "pane_id", "cancel_pending"]
 };
+var NATIVE_DSH_REQUEST = "tether:native-dsh";
+var NATIVE_DSH_REPLY = "tether:native-dsh-reply";
+var NATIVE_DSH_FIELDS = {
+  native_dsh_capabilities: [],
+  native_dsh_create: ["folderId"],
+  native_dsh_prepare: ["folderId"],
+  native_dsh_history: ["conversationId", "afterSeq", "recheckArchive"],
+  native_dsh_prompt: ["conversationId", "text", "requestId"],
+  native_dsh_archive: ["conversationId"],
+  native_dsh_settings: ["folderId", "conversationId", "selection", "planActive"]
+};
+var SESSION_RESTORE_RESULT = "tether:session-restore-result";
+var SESSION_RESTORE_MAX_IDS = 500;
+var SESSION_RESTORE_ID_MAX = 512;
+function normalizeSessionRestoreIds(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > SESSION_RESTORE_MAX_IDS) return null;
+  const seen = /* @__PURE__ */ new Set();
+  const ids = [];
+  for (const value of raw) {
+    if (typeof value !== "string") return null;
+    const id4 = value.trim();
+    if (!id4 || id4.length > SESSION_RESTORE_ID_MAX || id4.includes("\0")) return null;
+    if (!seen.has(id4)) {
+      seen.add(id4);
+      ids.push(id4);
+    }
+  }
+  return ids.length ? ids : null;
+}
+function normalizeRestoredSessions(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const restored = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const externalId = typeof item.externalId === "string" ? item.externalId.trim() : "";
+    const path = typeof item.path === "string" ? item.path.trim() : "";
+    if (!externalId || externalId.length > SESSION_RESTORE_ID_MAX || !path || seen.has(externalId)) continue;
+    const folderId = Number(item.folderId);
+    seen.add(externalId);
+    restored.push({ externalId, folderId: Number.isFinite(folderId) ? folderId : 0, path });
+  }
+  return restored;
+}
 function parseCodegEditorPreferences(raw) {
   if (!raw || typeof raw !== "object") return null;
   const { fontId, customFont, fontSize, ligatures, wordWrap } = raw;
@@ -183164,6 +183208,12 @@ function createAgentsPage(props) {
         })
       );
     })
+  );
+}
+function syncDeviceSessionIndex(post, device) {
+  return post(
+    "/api/devices/" + encodeURIComponent(device) + "/fs/agents_native_dsh",
+    { command: "native_dsh_sync", args: {} }
   );
 }
 function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, isActive = true, isCurrentTarget = true, devices = [], localDevice = "", activeDevice = "", initialDevice = "", onDeviceChange, onOpenWorkbench, onError, codegSettingsRequest, onCodegSettingsSettled }) {
@@ -183407,6 +183457,51 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       sendReply({ type: "tether:magpie-control", id: id4, ok: true, status: nextStatus });
     } catch (error) {
       sendReply({ type: "tether:magpie-control", id: id4, ok: false, error: String(error && error.message || error || "Magpie \u64CD\u4F5C\u5931\u8D25") });
+    }
+  };
+  const runSessionRestoreBridge = async ({ id: id4, sessionIds, mode, source, guest }) => {
+    const pane = codegScopeRef.current.pane;
+    const element = mode === "iframe" ? runtimeFrame.current : guest;
+    const sameGuest = () => codegScopeRef.current.isCurrentTarget && codegScopeRef.current.pane === pane && (mode === "iframe" ? runtimeFrame.current === element && source === element?.contentWindow : guest && guest === codegWebviewRef.current);
+    const sendReply = (reply2) => {
+      if (!sameGuest()) return;
+      if (mode === "iframe") {
+        try {
+          const frame2 = runtimeFrame.current;
+          if (source && (!frame2 || source === frame2.contentWindow) && typeof source.postMessage === "function") {
+            source.postMessage({ type: SESSION_RESTORE_RESULT, id: id4, ...reply2 }, "*");
+          }
+        } catch (_2) {
+        }
+      } else if (guest && guest === codegWebviewRef.current && typeof guest.executeJavaScript === "function") {
+        try {
+          void guest.executeJavaScript("window.postMessage(" + JSON.stringify({ type: SESSION_RESTORE_RESULT, id: id4, ...reply2 }) + ", '*')").catch(() => {
+          });
+        } catch (_2) {
+        }
+      }
+    };
+    const ids = normalizeSessionRestoreIds(sessionIds);
+    if (!sameGuest()) return;
+    if (!device) {
+      sendReply({ ok: false, error: { code: "failed", message: "\u76EE\u6807\u8BBE\u5907\u672A\u5C31\u7EEA" } });
+      return;
+    }
+    if (!ids) {
+      sendReply({ ok: false, error: { code: "failed", message: "\u4F1A\u8BDD\u5217\u8868\u65E0\u6548" } });
+      return;
+    }
+    try {
+      const data = await post("/api/devices/" + encodeURIComponent(device) + "/fs/agents_restore_linked_sessions", { sessionIds: ids });
+      sendReply({ ok: true, restored: normalizeRestoredSessions(data && data.restored) });
+    } catch (error) {
+      const status2 = Number(error && error.status) || 0;
+      const code = error && error.code;
+      const unsupported = code === "bad_op" || status2 === 404 || status2 === 405 || status2 === 501;
+      sendReply({ ok: false, error: {
+        code: unsupported ? "unsupported" : "failed",
+        message: String(error && error.message || error || "\u6062\u590D\u4F1A\u8BDD\u5931\u8D25")
+      } });
     }
   };
   const [folderPick, setFolderPick] = React6.useState(null);
@@ -184029,6 +184124,27 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
           });
         }
       }
+      if (data && data.type === "tether:session-restore") {
+        const id4 = String(data && data.id || "");
+        if (id4 && id4.length <= 128) {
+          void runSessionRestoreBridge({
+            id: id4,
+            sessionIds: data.sessionIds,
+            mode: "iframe",
+            source: event.source || null,
+            guest: null
+          });
+        }
+      }
+      if (data && data.type === "tether:host-capabilities-request") {
+        try {
+          frame2.contentWindow.postMessage({
+            type: "tether:host-capabilities",
+            sessionRestoreBridge: true
+          }, origin);
+        } catch (_2) {
+        }
+      }
       if (data && data.type === "tether:refresh-extensions-overview") {
         void refreshHostExtensionsOverview();
       }
@@ -184081,7 +184197,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     let verified;
     let capabilitiesRequest;
     const onNavigation = (event) => {
-      if (iframe || event.isMainFrame) navigationRevision += 1;
+      if (iframe || event.isMainFrame && !event.isInPlace) navigationRevision += 1;
     };
     const guestHasOrigin = () => {
       try {
@@ -184148,13 +184264,57 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       } catch (_2) {
       }
     };
+    const dispatchNativeDsh = async (payload, source) => {
+      const { id: id4, command, args } = payload || {};
+      if (typeof id4 !== "string" || !id4 || id4.length > 128 || typeof command !== "string" || !Object.hasOwn(NATIVE_DSH_FIELDS, command)) return;
+      const safeArgs = {};
+      if (args && typeof args === "object" && !Array.isArray(args)) {
+        for (const field2 of NATIVE_DSH_FIELDS[command]) {
+          if (Object.hasOwn(args, field2)) safeArgs[field2] = args[field2];
+        }
+      }
+      const pinnedBase = activeBase();
+      const revision = navigationRevision;
+      const { key: paneKey } = codegPane;
+      const current2 = () => {
+        const scope = codegScopeRef.current;
+        return active2 && revision === navigationRevision && scope.isCurrentTarget && scope.pane?.targetId === device && scope.pane.key === paneKey && (scope.pane.service?.openRevision ?? 0) === codegOpenRevisionValue && activeBase() === pinnedBase && matchesCodegGuest({ pane: codegPane, element }) && (iframe ? source === element.contentWindow : guestHasOrigin());
+      };
+      if (!current2()) return;
+      let reply2;
+      try {
+        reply2 = { ok: true, data: await codegScopeRef.current.post(
+          "/api/devices/" + encodeURIComponent(device) + "/fs/agents_native_dsh",
+          { command, args: safeArgs },
+          pinnedBase
+        ) };
+      } catch (error) {
+        if (error?.code === "authority_changed") return;
+        const status2 = error?.status || 0;
+        reply2 = { ok: false, error: {
+          code: error?.code || (status2 && status2 < 500 ? "request_failed" : "network_error"),
+          message: String(error?.message || error || "Native DeepSeek request failed"),
+          status: status2
+        } };
+      }
+      if (!current2()) return;
+      try {
+        if (iframe) source.postMessage({ type: NATIVE_DSH_REPLY, id: id4, ...reply2 }, origin);
+        else await element.send(NATIVE_DSH_REPLY, { id: id4, ...reply2 });
+      } catch (_2) {
+      }
+    };
     const onMessage = (event) => {
       if (iframe) {
         if (event.data?.type === HERDR_TERMINAL_REQUEST && event.origin === origin) {
           void dispatch(event.data, event.source);
+        } else if (event.data?.type === NATIVE_DSH_REQUEST && event.origin === origin) {
+          void dispatchNativeDsh(event.data, event.source);
         }
       } else if (event.channel === HERDR_TERMINAL_REQUEST) {
         void dispatch(event.args?.[0], null);
+      } else if (event.channel === NATIVE_DSH_REQUEST) {
+        void dispatchNativeDsh(event.args?.[0], null);
       }
     };
     const sender = iframe ? window : element;
@@ -184599,10 +184759,28 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
         clearActionHash();
         return;
       }
-      if (action !== "open_herdr" && action !== "open_cli" && action !== "pick_folder" && action !== "agent_accounts" && action !== "magpie_control") return;
+      if (action !== "open_herdr" && action !== "open_cli" && action !== "pick_folder" && action !== "agent_accounts" && action !== "magpie_control" && action !== "session_restore") return;
       const requestIds = params.getAll("request_id");
       const requestId = requestIds[0] || "";
       const actionKeys = Array.from(params.keys()).sort().join(",");
+      if (action === "session_restore") {
+        const validBridge = requestIds.length === 1 && /^[0-9a-f-]{36}$/i.test(requestId) && actionKeys === "payload,request_id,tether_action" && params.getAll("tether_action").length === 1;
+        if (validBridge && !handledAgentAccountRequests.current.has(requestId)) {
+          handledAgentAccountRequests.current.add(requestId);
+          if (handledAgentAccountRequests.current.size > 128) {
+            handledAgentAccountRequests.current.delete(handledAgentAccountRequests.current.values().next().value);
+          }
+          let sessionIds = null;
+          try {
+            const parsed = JSON.parse(params.get("payload") || "null");
+            if (parsed && typeof parsed === "object" && Array.isArray(parsed.sessionIds)) sessionIds = parsed.sessionIds;
+          } catch (_2) {
+          }
+          void runSessionRestoreBridge({ id: requestId, sessionIds, mode: "webview", source: null, guest });
+        }
+        clearActionHash();
+        return;
+      }
       if (action === "magpie_control") {
         const op = params.get("op") || "status";
         const validBridge = requestIds.length === 1 && /^[0-9a-f-]{36}$/i.test(requestId) && !!MAGPIE_CONTROL_OPS[op];
@@ -184697,6 +184875,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       herdrAvailable: !!herdrAvailable,
       herdrInstalled: !!herdrInstalled,
       agentAccountsBridge: true,
+      sessionRestoreBridge: true,
       ...magpieStatus ? { magpie: magpieStatus } : {},
       ...extensionsOverview ? { extensionsOverview } : {}
     };
@@ -184705,6 +184884,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       herdrAvailable: !!herdrAvailable,
       herdrInstalled: !!herdrInstalled,
       agentAccountsBridge: true,
+      sessionRestoreBridge: true,
       ...magpieStatus ? { magpie: magpieStatus } : {},
       ...extensionsOverview ? { extensionsOverview } : {}
     };
@@ -184845,7 +185025,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
         element.contentWindow?.postMessage(payload, origin);
         return;
       }
-      const script = "location.origin === " + JSON.stringify(origin) + " && window.postMessage(" + JSON.stringify(payload) + ", location.origin)";
+      const script = "location.origin === " + JSON.stringify(origin) + " && (window.__tetherNativeDshActive = " + JSON.stringify(payload.active) + ", window.postMessage(" + JSON.stringify(payload) + ", location.origin))";
       try {
         void element.executeJavaScript(script).catch(() => {
         });
@@ -184853,9 +185033,24 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       }
     };
     const loaded = iframe ? "load" : "did-finish-load";
+    const onReady = (event) => {
+      if (event.source === element.contentWindow && event.origin === origin && event.data?.type === "tether:codeg-guest-activity-request") send2();
+    };
+    if (iframe) window.addEventListener("message", onReady);
     element.addEventListener(loaded, send2);
     send2();
-    return () => element.removeEventListener(loaded, send2);
+    let current2 = true;
+    if (payload.active) {
+      void syncDeviceSessionIndex(post, device).then(() => {
+        if (current2) send2();
+      }).catch(() => {
+      });
+    }
+    return () => {
+      current2 = false;
+      element.removeEventListener(loaded, send2);
+      if (iframe) window.removeEventListener("message", onReady);
+    };
   }, [activePane, codegEndpoint, codegPane, isActive, workspaceOpen]);
   const paneBody = (pane) => pane.kind === "web" ? pane.url ? h3("iframe", {
     key: pane.key === "codeg:home" ? pane.key + ":" + pane.url : pane.key,
@@ -184872,6 +185067,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
             herdrAvailable: !!herdrAvailable,
             herdrInstalled: !!herdrInstalled,
             agentAccountsBridge: true,
+            sessionRestoreBridge: true,
             ...magpieStatus ? { magpie: magpieStatus } : {},
             ...extensionsOverview ? { extensionsOverview } : {}
           }, origin);
@@ -206212,6 +206408,27 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     const documentStartedAtRef = React6.useRef(0);
     const nativeGuestRef = React6.useRef(null);
     const nativeIframeRef = React6.useRef(null);
+    React6.useEffect(() => {
+      if (!visible || currentState.deviceId !== deviceId) return;
+      if (!["native-document-loaded", "document-loaded"].includes(currentState.status)) return;
+      const refresh = () => {
+        if (currentState.status === "native-document-loaded") {
+          void nativeGuestRef.current?.executeJavaScript("window.dispatchEvent(new Event('tether:dsh-session-refresh'))").catch(() => {
+          });
+        } else {
+          nativeIframeRef.current?.contentWindow?.postMessage("tether:dsh-session-refresh", new URL(currentState.url, window.location.href).origin);
+        }
+      };
+      let current2 = true;
+      refresh();
+      void syncDeviceSessionIndex(post, deviceId).then(() => {
+        if (current2) refresh();
+      }).catch(() => {
+      });
+      return () => {
+        current2 = false;
+      };
+    }, [visible, currentState.status, currentState.deviceId, currentState.url, deviceId]);
     const [folderPick, setFolderPick] = React6.useState(null);
     React6.useEffect(() => {
       setFolderPick((current2) => {

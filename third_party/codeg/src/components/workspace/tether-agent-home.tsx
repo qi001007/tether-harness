@@ -100,6 +100,7 @@ import {
 } from "@/lib/api"
 import { TetherAgentAccountsPanel } from "@/components/workspace/tether-agent-accounts-panel"
 import { tetherPickMode } from "@/lib/tether-folder-pick"
+import { prepareStructuredDshConversation, nativeDshError } from "@/lib/native-dsh"
 import { herdrCapabilityMessage, useHerdrCapability } from "@/lib/terminal/herdr"
 import {
   requestTetherExtensionsOverviewRefresh,
@@ -240,12 +241,16 @@ function readPersistedSidebarWidth(): number {
 }
 
 export function TetherAgentPage() {
+  const locale = useLocale()
+  const pendingDsh = useRef(false)
   const t = useTranslations("TetherAgentHome")
   const allFolders = useAppWorkspaceStore(
     useShallow((state) => state.allFolders)
   )
   const {
     openNewConversationTab,
+    openTab,
+    bindConversationTab,
     openTerminalTab,
     openSplitTerminals,
     openHerdrTab,
@@ -268,7 +273,7 @@ export function TetherAgentPage() {
     null
 
   const handleOpenStructured = useCallback(
-    (agentType: AgentType, launchPreset = "") => {
+    async (agentType: AgentType, launchPreset = "") => {
       if (!selectedProject) return
       try {
         if (launchPreset) {
@@ -278,6 +283,33 @@ export function TetherAgentPage() {
         }
       } catch {
         // sessionStorage unavailable
+      }
+      if (agentType === "deepseek" && tetherPickMode()) {
+        if (pendingDsh.current) return
+        pendingDsh.current = true
+        const notice = toast.loading(locale.startsWith("zh") ? "正在打开对话…" : "Opening conversation…")
+        try {
+          const { conversationId } = await prepareStructuredDshConversation(selectedProject.id)
+          if (!conversationId) throw new Error(locale.startsWith("zh") ? "未收到会话编号" : "Missing conversation ID")
+          if (requestedTargetGroup) {
+            const { tabId } = openNewConversationTab(selectedProject.id, selectedProject.path, {
+              forceAgent: agentType, targetGroup: requestedTargetGroup,
+            })
+            bindConversationTab(tabId, conversationId, agentType, "", conversationId, selectedProject.id, selectedProject.path)
+          } else {
+            openTab(selectedProject.id, conversationId, agentType, true)
+          }
+          openConversations()
+          return
+        } catch (error) {
+          if ((error as { code?: string })?.code !== "upgrade_required") {
+            toast.error(nativeDshError(error, locale))
+            return
+          }
+        } finally {
+          pendingDsh.current = false
+          toast.dismiss(notice)
+        }
       }
       openNewConversationTab(selectedProject.id, selectedProject.path, {
         forceAgent: agentType,
@@ -290,6 +322,9 @@ export function TetherAgentPage() {
       requestedTargetGroup,
       openConversations,
       openNewConversationTab,
+      openTab,
+      bindConversationTab,
+      locale,
     ]
   )
 
@@ -1555,7 +1590,7 @@ export function TetherAgentHome({
                         </DropdownMenu>
                       </div>
 
-                      {embeddedHost && herdrCapability !== "checking" ? (
+                      {embeddedHost ? (
                         <Button
                           type="button"
                           variant="secondary"
