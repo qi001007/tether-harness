@@ -312,19 +312,19 @@ function DirectoryTree({
   )
 
   const renderNodes = useCallback(
-    (dirAbs: string): ReactNode => {
+    (dirAbs: string, depth = 0): ReactNode => {
       const nodes = childrenByDir.get(dirAbs)
       if (!nodes) return null
       return nodes.map((node) => {
         const abs = joinFsPath(dirAbs, node.name)
         if (node.kind === "dir") {
           return (
-            <FileTreeFolder key={abs} path={abs} name={node.name}>
-              {renderNodes(abs)}
+            <FileTreeFolder key={abs} path={abs} name={node.name} depth={depth}>
+              {renderNodes(abs, depth + 1)}
             </FileTreeFolder>
           )
         }
-        return <FileTreeFile key={abs} path={abs} name={node.name} />
+        return <FileTreeFile key={abs} path={abs} name={node.name} depth={depth} />
       })
     },
     [childrenByDir]
@@ -352,6 +352,7 @@ function DirectoryTree({
   return (
     <ScrollArea className="max-h-72" x="scroll">
       <FileTree
+        variant="explorer"
         expanded={expanded}
         onExpandedChange={handleExpandedChange}
         selectedPath={selectedAbsPath}

@@ -40,8 +40,11 @@ from .dsh_desktop import DshDesktop, DshError
 from .dsh_plugin import DshPluginError, install as install_dsh_plugin
 from .agent_registry import AgentRegistry
 from .agent_accounts import AgentAccounts, CodexCallbackPortBusy
+from .qoder_login import QoderLogin
 from .web_apps import OpenCodeWeb
 from .agents_runtime import AgentsRuntime, HerdrAgentCliUnavailable
+from .project_terminals import project_terminal_index
+from .codex_accounts import CodexCliMissing, resolve_codex_command
 from .terminal import (RUNTIME_AGENT_CLI_ALIASES, runtime_agent_command_path,
                        runtime_agent_environment)
 from .transfer_jobs import RcloneJobs, TransferJobError
@@ -668,6 +671,7 @@ class FsService:
         self.accounts = AgentAccounts(data_dir)
         self.opencode = OpenCodeWeb(data_dir, workspace)
         self.agents_runtime = AgentsRuntime(data_dir, workspace)
+        self.qoder_login = QoderLogin(self.agents_runtime, workspace)
         from .project_sync import get_coordinator
         self.project_sync = get_coordinator(self.agents_runtime, fs_service=self)
         self.transfer_jobs = RcloneJobs(data_dir, target_id=device, resolver=self._resolve,
@@ -1627,7 +1631,7 @@ class FsService:
     def _op_terminal_start(self, args: dict[str, Any]) -> Any:
         if "herdr_agent_type" in args or "herdr_codeg" in args:
             if set(args) - {"herdr_codeg", "herdr_agent_type", "herdr_session_id", "pending_pane_id",
-                           "cwd", "cols", "rows", "herdr_theme"}:
+                           "cwd", "cols", "rows", "herdr_theme", "herdr_work_mode"}:
                 # Legacy structured callers included shell/project selectors.
                 if (args.get("shell") == "herdr" and args.get("herdr_project") is True
                         and set(args) <= {"shell", "herdr_project", "herdr_agent_type", "cwd", "cols", "rows"}):
@@ -1638,12 +1642,18 @@ class FsService:
             agent_type, project = args.get("herdr_agent_type"), args.get("cwd")
             parent = args.get("herdr_session_id")
             pane = args.get("pending_pane_id")
+            work_mode = args.get("herdr_work_mode")
             if (not isinstance(project, str) or not project
                     or ("herdr_agent_type" in args and (not isinstance(agent_type, str) or not agent_type))
                     or (parent is not None and not agent_type)
                     or (parent is not None and (not isinstance(parent, str) or not parent))
                     or ("pending_pane_id" in args and (not parent or not isinstance(pane, str) or not pane))):
                 raise FsError("invalid Herdr agent start request", "bad_args")
+            if "herdr_work_mode" in args and (
+                not agent_type or parent is not None or not isinstance(work_mode, str)
+                or len(work_mode) > 65536 or "\0" in work_mode
+            ):
+                raise FsError("invalid Herdr work mode", "bad_args")
             cwd = Path(project)
             if not cwd.is_absolute() or not cwd.is_dir():
                 raise FsError("Herdr project directory is unavailable", "bad_args")
@@ -1655,13 +1665,14 @@ class FsService:
                     raise FsError("Update the target CodeG runtime to use Herdr.", "upgrade_required")
                 def prepare():
                     node_env = self._terminal_node_env()
+                    mode = {"work_mode": work_mode} if work_mode is not None else {}
                     try:
-                        return runtime.prepare_herdr_launch(agent_type, cwd, node_env)
+                        return runtime.prepare_herdr_launch(agent_type, cwd, node_env, **mode)
                     except HerdrAgentCliUnavailable:
                         records = self._terminal_agent_catalog()
                         if not records:
                             raise
-                        return runtime.prepare_herdr_launch(agent_type, cwd, node_env, records)
+                        return runtime.prepare_herdr_launch(agent_type, cwd, node_env, records, **mode)
             try:
                 return self.terminal.start_herdr(args, cwd, prepare, self.data_dir)
             except ValueError as exc:
@@ -1698,9 +1709,14 @@ class FsService:
         agent_id = str(args.get("agent") or "").strip()
         if agent_id:
             record = self.agents.get(agent_id)
+            if record and record.get("enabled") is False:
+                raise FsError("agent is disabled on this node", "agent_unavailable")
             if not record or not record.get("available") or not record.get("command"):
                 raise FsError("agent is not installed on this node", "agent_unavailable")
-            command = [str(record["command"])] + [str(item) for item in (record.get("args") or [])]
+            if agent_id == "antigravity" and not record.get("antigravity", {}).get("cli_path"):
+                raise FsError("The target needs Antigravity CLI (agy) for a project terminal.", "agent_unavailable")
+            terminal_args = record.get("terminal_args", record.get("args")) or []
+            command = [str(record["command"])] + [str(item) for item in terminal_args]
             args = {**args, "command": command, "shell": "agent"}
             if record.get("cwd"):
                 args["cwd"] = record["cwd"]
@@ -1718,7 +1734,28 @@ class FsService:
         return records if isinstance(records, list) else []
 
     def _op_terminal_shells(self, args: dict[str, Any]) -> Any:
-        return self._terminal_dispatch("shells", args)
+        return {**self._terminal_dispatch("shells", args),
+                "project_terminal_index": 1, "project_terminal_node_pty": 1}
+
+    def _op_terminal_project_index(self, args: dict[str, Any]) -> Any:
+        try:
+            def stop_node_terminal(terminal_id: str) -> None:
+                request = {"session_id": terminal_id}
+                try:
+                    session = self.terminal._find(request)
+                except ValueError:
+                    return
+                if session.herdr is not None:
+                    raise ValueError("terminal is not a project Node CLI session")
+                self.terminal.stop(request)
+
+            if args.get("action") == "put" and args.get("kind") == "node-pty":
+                session = self.terminal._find({"session_id": args.get("terminal_id")})
+                if session.herdr is not None or session.closed:
+                    raise ValueError("terminal is not a project Node CLI session")
+            return project_terminal_index(self.data_dir, args, stop_node_terminal)
+        except ValueError as exc:
+            raise FsError(str(exc), "bad_args") from None
 
     def _op_terminal_write(self, args: dict[str, Any]) -> Any:
         return self._terminal_dispatch("write", args)
@@ -1830,6 +1867,12 @@ class FsService:
     def _op_agents_runtime_status(self, _args: dict[str, Any]) -> Any:
         return self._agents_runtime_surface(self.agents_runtime.status())
 
+    def _op_agents_terminal_preferences(self, _args: dict[str, Any]) -> Any:
+        try:
+            return self.agents_runtime.terminal_preferences()
+        except (OSError, ValueError):
+            raise FsError("目标 CodeG 的终端设置暂不可读", "terminal_preferences_unavailable") from None
+
     def _op_agents_native_dsh(self, request: dict[str, Any]) -> Any:
         from .dsh_rpc import DshRpcError
         try:
@@ -1910,17 +1953,60 @@ class FsService:
                        phase="result", result="ok", agent=str(args.get("id") or args.get("name") or ""))
         return result
 
+    def _op_agents_antigravity_cli_path(self, args: dict[str, Any]) -> Any:
+        requested = args.get("path")
+        if args.keys() != {"path"} or not isinstance(requested, str) or not Path(requested).is_absolute():
+            raise FsError("Choose an Antigravity CLI executable on the target.", "bad_args")
+        path = self._resolve(requested)
+        self._read_guard(path)
+        try:
+            return self.agents.bind_antigravity_cli(path)
+        except ValueError as exc:
+            raise FsError(str(exc), "bad_args") from None
+
     def _op_agents_delete(self, args: dict[str, Any]) -> Any:
         result = self.agents.remove(str(args.get("id") or ""))
         self.audit.add(op="agents_delete", path=str(self.agents.path), mode=self.policy.data.get("mode"),
                        phase="result", result="ok", agent=str(args.get("id") or ""))
         return result
 
+    def _op_agents_qoder_auth(self, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return {**self.qoder_login.dispatch(args), "device_id": self.device}
+        except (OSError, ValueError):
+            raise FsError("目标设备未能完成 Qoder 登录操作", "qoder_auth") from None
+
+    def _op_agents_gemini_key_save(self, args: dict[str, Any]) -> dict[str, Any]:
+        from .gemini_credentials import GeminiCredentialError, save_gemini_key
+        try:
+            save_gemini_key(self.agents_runtime, args.get("key"))
+        except GeminiCredentialError as exc:
+            raise FsError("目标设备未保存 Gemini API Key", exc.code) from None
+        except (OSError, ValueError, AttributeError):
+            raise FsError("目标设备未保存 Gemini API Key", "gemini_profile_unavailable") from None
+        return {"state": "configured"}
+
     def _op_agents_accounts(self, args: dict[str, Any]) -> Any:
         try:
-            return self.accounts.list(str(args.get("id") or ""), fresh=args.get("fresh") is True)
+            agent_id = str(args.get("id") or "")
+            result = self.accounts.list(agent_id, fresh=args.get("fresh") is True)
+            if agent_id == "codex":
+                record = self.agents.get(agent_id) or {}
+                try:
+                    resolve_codex_command(str(record.get("command") or ""))
+                    result["loginAvailable"] = True
+                except CodexCliMissing:
+                    result["loginAvailable"] = False
+            return result
         except ValueError as exc:
             raise FsError(str(exc), "accounts_error") from None
+
+    def _op_agents_account_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        from .agent_account_state import read_agent_account
+        try:
+            return {**read_agent_account(self, args.get("id")), "device_id": self.policy.device}
+        except (OSError, ValueError):
+            raise FsError("目标 Agent 账号状态不可用", "account_status_unavailable") from None
 
     def _op_agents_account_save(self, args: dict[str, Any]) -> Any:
         try:
@@ -1963,6 +2049,8 @@ class FsService:
                                                str(record.get("command") or ""), loopback=args.get("mode") == "loopback")
         except CodexCallbackPortBusy:
             raise FsError("目标 Codex 回调端口正在使用", "codex_callback_busy") from None
+        except CodexCliMissing:
+            raise FsError("目标设备未安装 Codex CLI，请按安装指南在该设备上安装。", "codex_cli_missing") from None
         except ValueError as exc:
             raise FsError(str(exc), "accounts_error") from None
         except RuntimeError:

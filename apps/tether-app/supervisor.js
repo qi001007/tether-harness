@@ -5,7 +5,7 @@ const http = require('node:http')
 const https = require('node:https')
 const os = require('node:os')
 const path = require('node:path')
-const { waitForLocalNodeApi } = require('./startup-readiness.js')
+const { probeLocalNodeApiStatus, waitForLocalNodeApi } = require('./startup-readiness.js')
 
 function killTree(pid) {
   if (!pid) return
@@ -69,6 +69,7 @@ class Supervisor {
     this.consolePort = managedNode?.consolePort || Number(externalPort || 18894)
     this.managedNodeStateDir = path.join(dataDir, 'private')
     this.managedNodeStatePath = path.join(this.managedNodeStateDir, 'managed-node-process.json')
+    this.managedNodeStopPath = path.join(this.managedNodeStateDir, 'managed-node-stop')
     this.managedNodeState = this.readManagedNodeState()
     this.localApiToken = this.externalLocalApiConfigured ? externalToken
       : this.managedNodeState && this.managedNodeState.token || managedNode?.localApiToken || crypto.randomBytes(24).toString('hex')
@@ -89,6 +90,20 @@ class Supervisor {
     this.procs = { controller: null, node: null }
     this.procArgs = { controller: null, node: null }
     this.timer = null
+    this.localHealthTimer = null
+    this.localHealthGeneration = 0
+    this.localHealthTask = null
+    this.localHealthListeners = new Set()
+    this.readyLocalApi = null
+    this.nextLocalRecovery = 0
+    this.localRecoveryDelay = 1000
+    this.localRecoveryChild = null
+    this.managedRecoverySuspended = false
+    this.devNodeLauncher = this.nodeMode === 'external' && this.externalLocalApiConfigured
+      && env.TETHER_NODE_UPDATE_OWNER === 'source'
+      && path.isAbsolute(env.TETHER_DEV_NODE_LAUNCHER || '')
+      && path.isAbsolute(env.TETHER_DEV_NODE_PYTHON || '')
+      ? [env.TETHER_DEV_NODE_PYTHON, env.TETHER_DEV_NODE_LAUNCHER] : null
     fs.mkdirSync(this.logsDir, { recursive: true })
   }
 
@@ -100,6 +115,90 @@ class Supervisor {
     return this.nodeMode === 'external'
       ? this.externalLocalApiConfigured
       : this.node.state === 'running'
+  }
+
+  onLocalApiHealth(listener) {
+    this.localHealthListeners.add(listener)
+    return () => this.localHealthListeners.delete(listener)
+  }
+
+  setLocalApiHealth(api) {
+    const previous = this.readyLocalApi
+    if (previous?.port === api?.port && previous?.device === api?.device && previous?.token === api?.token) return
+    this.readyLocalApi = api
+    for (const listener of this.localHealthListeners) listener(api)
+  }
+
+  startLocalNodeMonitoring() {
+    if (this.localHealthTimer || !this.remoteUrl || (this.nodeMode === 'external' && !this.externalLocalApiConfigured)) return
+    this.localHealthTimer = setInterval(() => void this.checkLocalNodeHealth(), 4000)
+    this.localHealthTimer.unref?.()
+    void this.checkLocalNodeHealth()
+  }
+
+  stopLocalNodeMonitoring() {
+    this.localHealthGeneration += 1
+    clearInterval(this.localHealthTimer)
+    this.localHealthTimer = null
+    this.localHealthTask = null
+    this.setLocalApiHealth(null)
+  }
+
+  checkLocalNodeHealth() {
+    if (!this.localHealthTimer || this.shuttingDown) return Promise.resolve(this.readyLocalApi)
+    if (this.localHealthTask) return this.localHealthTask
+    const generation = this.localHealthGeneration
+    const api = { port: this.consolePort, device: this.device, token: this.localApiToken }
+    const isCurrent = () => this.localHealthTimer && this.localHealthGeneration === generation
+      && api.port === this.consolePort && api.device === this.device && api.token === this.localApiToken
+    const task = (async () => {
+      const status = await probeLocalNodeApiStatus({ ...api, verifyDevice: true })
+      if (!isCurrent()) return this.readyLocalApi
+      this.setLocalApiHealth(status === 'ready' ? api : null)
+      if (status === 'ready') {
+        this.nextLocalRecovery = 0
+        this.localRecoveryDelay = 1000
+      } else if (status === 'absent' && Date.now() >= this.nextLocalRecovery) {
+        if (this.tryLocalNodeRecovery()) {
+          this.nextLocalRecovery = Date.now() + this.localRecoveryDelay
+          this.localRecoveryDelay = Math.min(this.localRecoveryDelay * 2, 30000)
+        }
+      }
+      return this.readyLocalApi
+    })().catch(() => this.readyLocalApi).finally(() => {
+      if (this.localHealthTask === task) this.localHealthTask = null
+    })
+    this.localHealthTask = task
+    return task
+  }
+
+  tryLocalNodeRecovery() {
+    if (this.mode !== 'hub') return false
+    if (this.nodeMode === 'external') {
+      if (!this.devNodeLauncher || this.localRecoveryChild) return false
+      const [python, launcher] = this.devNodeLauncher
+      const child = this.spawnChild(python, [launcher, '--ensure-node', String(this.consolePort), this.device], {
+        cwd: this.repoRoot, env: this.baseEnv, windowsHide: true, stdio: 'ignore'
+      })
+      this.localRecoveryChild = child
+      const done = () => {
+        if (this.localRecoveryChild === child) this.localRecoveryChild = null
+      }
+      child.once('exit', done)
+      child.once('error', done)
+      return true
+    }
+    if (this.managedRecoverySuspended || this.wasManagedStopRequested(this.node.pid)
+        || !this.procArgs.node || this.procs.node
+        || (this.node.pid && this.processAlive(this.node.pid))) return false
+    if (this.managedNodeState?.invalid || (this.managedNodeState?.pid && this.processAlive(this.managedNodeState.pid))) return false
+    try {
+      this.startHubNode()
+    } catch (_) {
+      this.node = { state: 'error', pid: 0, deviceOnline: false }
+      this.lastError = '无法恢复受管 Node；请检查本机 Node 日志。'
+    }
+    return true
   }
 
   safeServiceUrl(value) {
@@ -189,13 +288,20 @@ class Supervisor {
       detached: (process.platform !== 'win32') || (name === 'node' && this.preserveManagedNodeOnExit && this.mode === 'hub'),
       stdio: ['ignore', log, log]
     })
-    child.on('exit', (code) => {
+    const exited = (code) => {
       if (this.procs[name] !== child) return
       this.procs[name] = null
+      if (name === 'node' && this.wasManagedStopRequested(child.pid)) this.managedRecoverySuspended = true
       if (name === 'node') this.clearManagedNodeState(child.pid)
       const target = name === 'controller' ? this.controller : this.node
       target.state = code === 0 ? 'stopped' : 'error'
       target.pid = 0
+      if (name === 'node' && this.mode === 'hub') {
+        this.setLocalApiHealth(null)
+        if (code !== 0) this.lastError = '受管 Node 已退出；请检查本机 Node 日志。'
+        void this.checkLocalNodeHealth()
+        return
+      }
       if (name === 'node' && code === 75 && this.mode && this.procArgs.node) {
         const online = this.node.deviceOnline
         target.state = 'restarting'
@@ -219,7 +325,9 @@ class Supervisor {
         return
       }
       if (code !== 0) this.lastError = name + ' exited with code ' + code + '; see ' + path.join(this.logsDir, name + '.log')
-    })
+    }
+    child.on('exit', exited)
+    child.on('error', () => exited(-1))
     return child
   }
 
@@ -259,8 +367,8 @@ class Supervisor {
   saveManagedNodeState(pid) {
     // A frozen Windows Node may serve its console from a child of the
     // bootloader. Persist the original spawn PID for tree termination.
-    const startedAt = this.managedNodeState?.pid === pid ? this.managedNodeState.startedAt : new Date().toISOString()
     const identity = this.processIdentity(pid)
+    const startedAt = this.managedNodeState?.pid === pid ? this.managedNodeState.startedAt : new Date().toISOString()
     this.writeManagedNodeState({ pid, token: this.localApiToken, device: this.device,
       dataDir: path.resolve(this.dataDir), controllerUrl: this.remoteUrl,
       port: this.consolePort, startedAt,
@@ -286,6 +394,16 @@ class Supervisor {
       try { fs.unlinkSync(this.managedNodeStatePath) } catch (_) { /* already cleared */ }
       this.managedNodeState = null
     }
+  }
+
+  wasManagedStopRequested(pid) {
+    if (!this.preserveManagedNodeOnExit || !pid) return false
+    try { return fs.readFileSync(this.managedNodeStopPath, 'utf8') === String(pid) } catch (_) { return false }
+  }
+
+  markManagedStop(pid) {
+    if (!this.preserveManagedNodeOnExit || !pid) return
+    fs.writeFileSync(this.managedNodeStopPath, String(pid), { mode: 0o600 })
   }
 
   processAlive(pid) {
@@ -391,11 +509,15 @@ class Supervisor {
   async stopManagedNode() {
     const child = this.procs.node
     const state = this.managedNodeState
-    if (!child && !state) return { stopped: false }
+    if (!child && !state) {
+      this.managedRecoverySuspended = true
+      return { stopped: false }
+    }
     if (!child && state && state.invalid) throw Object.assign(new Error('受管 Node 身份文件无效，不能安全停止进程。'), { code: 'managed_node_state_invalid' })
     const pid = child && child.pid || state && state.pid
     if (!Number.isSafeInteger(pid) || pid <= 0) throw Object.assign(new Error('受管 Node PID 无效，不能安全停止进程。'), { code: 'managed_node_process_mismatch' })
     if (!this.processAlive(pid)) {
+      this.managedRecoverySuspended = true
       this.clearManagedNodeState(pid)
       if (child) this.procs.node = null
       return { stopped: false }
@@ -415,6 +537,9 @@ class Supervisor {
     if (!sameProcess) {
       throw Object.assign(new Error('本地身份探测期间 Node 进程发生变化，拒绝停止该PID。'), { code: 'managed_node_process_mismatch' })
     }
+    this.markManagedStop(pid)
+    this.managedRecoverySuspended = true
+    this.setLocalApiHealth(null)
     if (child) this.procs.node = null
     killTree(pid)
     const nodeStillRunning = async () => this.processAlive(pid)
@@ -433,6 +558,13 @@ class Supervisor {
 
   async start() {
     if (this.startPromise) return this.startPromise
+    if (this.managedRecoverySuspended) {
+      this.managedRecoverySuspended = false
+      if (this.wasManagedStopRequested(this.node.pid || this.managedNodeState?.pid)) {
+        try { fs.unlinkSync(this.managedNodeStopPath) } catch (_) { /* already cleared */ }
+      }
+      void this.checkLocalNodeHealth()
+    }
     this.startPromise = this.startServices()
     try { return await this.startPromise } finally { this.startPromise = null }
   }
@@ -441,6 +573,8 @@ class Supervisor {
     if (this.controller.state === 'online' || this.controller.state === 'starting') return this.snapshot()
     if (this.remoteUrl) {
       this.mode = 'hub'
+      // The configured source Node is local even while the Hub is unreachable.
+      if (this.nodeMode === 'external') this.startLocalNodeMonitoring()
       const probe = await this.healthy()
       if (this.shuttingDown) return this.snapshot()
       this.onlineDeviceCount = this.onlineDevices(probe)
@@ -457,22 +591,7 @@ class Supervisor {
       if (this.nodeMode !== 'external' && (this.nodeToken || this.userToken) && this.hubWss) {
         if (this.nodeToken) this.baseEnv.TETHER_NODE_TOKEN = this.nodeToken
         if (this.userToken) this.baseEnv.TETHER_USER_TOKEN = this.userToken
-        let attached = false
-        if (this.preserveManagedNodeOnExit) {
-          try { attached = await this.attachManagedNode() }
-          catch (error) {
-            this.node = { state: 'error', pid: this.managedNodeState && this.managedNodeState.pid || 0, deviceOnline: false }
-            this.lastError = error.message
-            this.startPolling()
-            return this.snapshot()
-          }
-        }
-        if (this.shuttingDown) return this.snapshot()
-        if (attached) {
-          this.startPolling()
-          return this.snapshot()
-        }
-        const node = this.spawnProcess('node', [
+        this.procArgs.node = [
           '-m', 'tether.node.agent',
           '--workspace', this.nodeWorkspace,
           '--agent', this.baseEnv.TETHER_AGENT || 'dsh',
@@ -480,16 +599,40 @@ class Supervisor {
           '--controller', this.hubWss,
           '--console-port', String(this.consolePort),
           '--db', this.nodeDatabase
-        ])
-        this.procs.node = node
+        ]
+        let attached = false
         if (this.preserveManagedNodeOnExit) {
-          try { this.saveManagedNodeState(node.pid) }
-          catch (error) { this.procs.node = null; killTree(node.pid); throw error }
-          node.unref()
+          try { attached = await this.attachManagedNode() }
+          catch (error) {
+            this.node = { state: 'error', pid: this.managedNodeState && this.managedNodeState.pid || 0, deviceOnline: false }
+            this.lastError = error.message
+            this.startPolling()
+            this.startLocalNodeMonitoring()
+            return this.snapshot()
+          }
         }
-        this.node = { state: 'running', pid: node.pid, deviceOnline: this.deviceOnline(probe) }
+        if (this.shuttingDown) return this.snapshot()
+        if (attached) {
+          this.startPolling()
+          this.startLocalNodeMonitoring()
+          return this.snapshot()
+        }
+        const availability = await probeLocalNodeApiStatus({
+          port: this.consolePort, device: this.device, token: this.localApiToken
+        })
+        if (this.shuttingDown) return this.snapshot()
+        if (availability === 'absent') {
+          try { this.startHubNode() } catch (error) {
+            this.node = { state: 'error', pid: 0, deviceOnline: false }
+            this.lastError = error.message
+          }
+        } else if (availability === 'unverified') {
+          this.node.state = 'error'
+          this.lastError = '本机 Node 端口被占用或身份未通过验证。'
+        }
       }
       this.startPolling()
+      this.startLocalNodeMonitoring()
       return this.snapshot()
     }
     fs.mkdirSync(this.logsDir, { recursive: true })
@@ -558,6 +701,18 @@ class Supervisor {
     return this.snapshot()
   }
 
+  startHubNode() {
+    const online = this.node.deviceOnline
+    const child = this.spawnProcess('node', this.procArgs.node)
+    this.procs.node = child
+    if (this.preserveManagedNodeOnExit && child.pid) {
+      try { this.saveManagedNodeState(child.pid) }
+      catch (error) { this.procs.node = null; killTree(child.pid); throw error }
+      child.unref()
+    }
+    this.node = { state: 'running', pid: child.pid || 0, deviceOnline: online }
+  }
+
   deviceOnline(state) {
     const devices = state && state.devices
     if (!Array.isArray(devices)) return null
@@ -591,12 +746,15 @@ class Supervisor {
   }
 
   async stop() {
+    this.stopLocalNodeMonitoring()
     if (this.remoteUrl) await this.startPromise?.catch(() => {})
+    this.stopLocalNodeMonitoring()
     if (this.timer) { clearInterval(this.timer); this.timer = null }
     for (const name of ['node', 'controller']) {
       const child = this.procs[name]
       if (!child) continue
       this.procs[name] = null
+      if (name === 'node') this.markManagedStop(child.pid)
       killTree(child.pid)
       if (name === 'node') this.clearManagedNodeState(child.pid)
     }
@@ -606,6 +764,7 @@ class Supervisor {
         && state.controllerUrl === this.remoteUrl && state.port === this.consolePort
       if (matches && this.processAlive(state.pid) && this.sameManagedNodeProcess(state)
           && await waitForLocalNodeApi({ port: state.port, device: state.device, token: state.token }, { timeoutMs: 1200 })) {
+        this.markManagedStop(state.pid)
         killTree(state.pid)
         this.clearManagedNodeState(state.pid)
       }
@@ -614,11 +773,13 @@ class Supervisor {
     this.node = { state: 'stopped', pid: 0, deviceOnline: false }
     this.onlineDeviceCount = null
     this.mode = null
+    this.procArgs.node = null
     return this.snapshot()
   }
 
   stopSync() {
     this.shuttingDown = true
+    this.stopLocalNodeMonitoring()
     for (const name of ['node', 'controller']) {
       const child = this.procs[name]
       if (child && name === 'node' && this.preserveManagedNodeOnExit && this.mode === 'hub') {

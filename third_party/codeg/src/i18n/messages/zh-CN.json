@@ -1116,6 +1116,14 @@
         "step2": "2. 浏览器最终会跳到 {redirectUri} 并提示无法访问——这是正常的。把地址栏里的完整地址复制出来粘贴到下面。",
         "copyLink": "复制链接",
         "openLink": "在新标签页打开",
+        "tetherOpenLink": "打开外部浏览器授权",
+        "tetherUpgrade": "请用支持此登录方式的 Tether 桌面版打开。",
+        "tetherRuntimeMissing": "请先在目标设备准备兼容的 Antigravity ACP 运行环境，再授权登录。",
+        "tetherTargetUnsupported": "此目标启动登录时会打开目标机浏览器。Tether 目前支持 Linux 和 macOS 目标。",
+        "tetherInvalidChallenge": "无法核验目标的授权链接，请重新发起。",
+        "tetherInvalidCallback": "请粘贴本次授权返回的完整地址。",
+        "tetherDescription": "Google 授权在本机的外部浏览器完成，登录结果保留在选中的目标设备。",
+        "tetherStep2": "Google 跳转到 {redirectUri} 后，粘贴地址栏中的完整回调地址。",
         "complete": "完成登录",
         "cancel": "取消",
         "signedIn": "已登录，新会话将使用该账号。",
@@ -1270,11 +1278,21 @@
       },
       "hint": {
         "custom": "填写 API URL、API Key 和 Model，分别映射到 GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY / GEMINI_MODEL。",
-        "loginGoogle": "首次在终端运行 gemini 并完成 Google 登录；无需填写 API Key。",
-        "geminiApiKey": "使用 Gemini API 时填写 GEMINI_API_KEY。",
+        "loginGoogle": "在目标终端设置 NO_BROWSER=true 后启动 Gemini，在本机浏览器打开授权链接，再把授权码填回目标终端。",
+        "geminiApiKey": "在选中的设备上保存 Google AI Studio API Key 后开启 Gemini 会话。",
         "vertexAdc": "使用 gcloud ADC，建议填写 GOOGLE_CLOUD_PROJECT 与 GOOGLE_CLOUD_LOCATION。",
         "vertexServiceAccount": "服务账号 JSON 路径写入 GOOGLE_APPLICATION_CREDENTIALS。",
         "vertexApiKey": "使用 Vertex AI API key 时填写 GOOGLE_API_KEY。"
+      },
+      "targetKey": {
+        "verifySave": "验证并保存",
+        "verifying": "正在验证…",
+        "saved": "密钥已验证并保存到目标设备。请开启新的 Gemini 会话。",
+        "existing": "目标设备已有 Gemini 密钥，已保留现有密钥。",
+        "selectMode": "请先在目标 Gemini CLI 中选择 Gemini API Key 认证。",
+        "unverified": "Google AI 未能验证密钥，未保存。",
+        "unavailable": "无法访问目标 Gemini 配置。请检查目标节点版本和 Gemini 配置。",
+        "invalid": "请输入 Google AI Studio API Key。"
       }
     },
     "openCode": {

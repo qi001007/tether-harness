@@ -1,5 +1,9 @@
 # 构建脚本变更记录
 
+- 2026-12-03 DSH 客户端构建包含与 CodeG 和桌面资源管理器相同的文件类型图标表与绘制组件。
+
+- 2026-12-03 构建 DSH 插件时嵌入和桌面端相同的文件树样式。
+
 - 2026-12-01：DSH 拼接仅带入 Motion 标签栏依赖，React 与 JSX 运行时由 DSH 模块加载器提供。
 - 2026-10-29：`tether_native=1`/iframe 模式只把含“全局面板”的 DSH 侧栏祖先右边框变透明，保留侧栏底色色差与独立 DSH 页面原样。
 - 2026-10-29：新增 Monaco 构建助手，内嵌 editor worker 与 CSS，Web/DSH bundle 共用 `TetherMonacoRuntime`；DSH native surface 注册“目标设备文件” commandUi action。

@@ -483,6 +483,7 @@ class AgentAccounts:
             argv = ([executable] if executable else []) + ((parts[1].split() if len(parts) > 1 else []))
             return {"mode": "command", "command": command, "argv": argv, "title": self.title(agent),
                     "hint": "在终端完成登录后返回这里保存当前账号"}
+        command = codex_accounts.resolve_codex_command(executable)
         with self.lock:
             data = self._load(agent)
             target = next((item for item in data["profiles"]
@@ -501,7 +502,7 @@ class AgentAccounts:
             if config.is_file():
                 shutil.copy2(config, home / "config.toml")
                 _secure_file(home / "config.toml")
-            server = codex_accounts.CodexAppServer(home, file_credentials=True)
+            server = codex_accounts.CodexAppServer(home, command, file_credentials=True)
             server.initialize()
             if loopback:
                 # Leave an existing native sign-in on the target's fixed port alone.

@@ -42,6 +42,12 @@ import {
   type AntigravitySyncReport,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import {
+  antigravityCallback,
+  isBoundAntigravityChallenge,
+  tetherAntigravityLoginScope,
+} from "@/lib/tether-antigravity-login"
+import { tetherPickMode } from "@/lib/tether-folder-pick"
 import { copyTextToClipboard } from "@/lib/utils"
 import {
   Select,
@@ -252,6 +258,8 @@ function HeadlessSignIn({
   needsSave: boolean
 }) {
   const t = useTranslations("AcpAgentSettings")
+  const tether = tetherPickMode() !== ""
+  const scopeRef = useRef<ReturnType<typeof tetherAntigravityLoginScope> | null>(null)
   const [pending, setPending] = useState<PendingLogin | null>(null)
   const [redirect, setRedirect] = useState("")
   const [outcome, setOutcome] = useState<AntigravityLoginOutcome | null>(null)
@@ -280,8 +288,10 @@ function HeadlessSignIn({
     return () => {
       const abandoned = pendingRef.current
       pendingRef.current = null
+      const scope = scopeRef.current
+      scopeRef.current = null
       if (!abandoned) return
-      void acpAntigravityLoginCancel(abandoned.handle).catch(() => {
+      void (scope?.cancel(abandoned.handle) ?? acpAntigravityLoginCancel(abandoned.handle)).catch(() => {
         // Best-effort: the attempt times out on its own, and by here there is
         // no surface left to report a failed cancel to.
       })
@@ -316,12 +326,25 @@ function HeadlessSignIn({
 
   const start = useCallback(async () => {
     const startedFor = method
+    const scope = tether ? tetherAntigravityLoginScope() : null
     setBusy(true)
     setOutcome(null)
     setRedirect("")
     try {
-      const started = await acpAntigravityLoginStart(startedFor)
-      if (!stillOurs(startedFor)) {
+      if (scope) {
+        if (!window.__tetherAntigravityBrowser) {
+          toast.error(t("antigravity.headless.tetherUpgrade"))
+          return
+        }
+        const platform = await scope.platform()
+        if (!stillOurs(startedFor) || !scope.isCurrent()) return
+        if (!/^(linux|darwin)-[a-z0-9_]+$/.test(platform)) {
+          toast.error(t("antigravity.headless.tetherTargetUnsupported"))
+          return
+        }
+      }
+      const started = await (scope?.start(startedFor) ?? acpAntigravityLoginStart(startedFor))
+      if (!stillOurs(startedFor) || (scope && !scope.isCurrent())) {
         // The panel closed, or the user picked a different method, while the
         // agent was starting up. The handle never reached state, so neither
         // cleanup effect knows about it — cancel it here or its child sits on
@@ -329,7 +352,7 @@ function HeadlessSignIn({
         // worse still: the link authenticates the OLD method while the form
         // says the new one.
         if (!started.alreadySignedIn) {
-          void acpAntigravityLoginCancel(started.handle).catch(() => {})
+          void (scope?.cancel(started.handle) ?? acpAntigravityLoginCancel(started.handle)).catch(() => {})
         }
         return
       }
@@ -344,10 +367,16 @@ function HeadlessSignIn({
           credentialPath: null,
         })
       } else {
+        if (scope && !isBoundAntigravityChallenge(started)) {
+          void scope.cancel(started.handle).catch(() => {})
+          toast.error(t("antigravity.headless.tetherInvalidChallenge"))
+          return
+        }
+        scopeRef.current = scope
         setPending(started)
       }
     } catch (e) {
-      if (!stillOurs(startedFor)) return
+      if (!stillOurs(startedFor) || (scope && !scope.isCurrent())) return
       // NOT `e instanceof Error`: the web transport throws the backend's
       // `{code, message}` JSON verbatim (`web-transport.ts`), so `String(e)`
       // renders "[object Object]" — and does it precisely in server mode,
@@ -355,24 +384,42 @@ function HeadlessSignIn({
       // actionable message ("Google Antigravity is not installed", "no
       // sign-in is waiting") would be lost exactly where it is needed most.
       toast.error(
-        `${t("antigravity.headless.startFailed")}: ${toErrorMessage(e)}`
+        tether ? t("antigravity.headless.startFailed")
+          : `${t("antigravity.headless.startFailed")}: ${toErrorMessage(e)}`
       )
     } finally {
       if (mountedRef.current) setBusy(false)
     }
-  }, [method, stillOurs, t])
+  }, [method, stillOurs, t, tether])
 
   const finish = useCallback(async () => {
     if (!pending) return
     const startedFor = method
+    const scope = scopeRef.current
+    if (scope && !scope.isCurrent()) {
+      scopeRef.current = null
+      pendingRef.current = null
+      setPending(null)
+      setRedirect("")
+      void scope.cancel(pending.handle).catch(() => {})
+      return
+    }
+    const callback = scope ? antigravityCallback(pending, redirect) : redirect
+    if (callback === null) {
+      setRedirect("")
+      toast.error(t("antigravity.headless.tetherInvalidCallback"))
+      return
+    }
     setBusy(true)
+    if (scope) setRedirect("")
     try {
-      const result = await acpAntigravityLoginFinish(pending.handle, redirect)
+      const result = await (scope?.finish(pending.handle, callback)
+        ?? acpAntigravityLoginFinish(pending.handle, callback))
       // No cancel needed on the late path, unlike `start`: the backend takes
       // and kills the attempt on every outcome, so there is nothing left to
       // strand — only a verdict that no longer describes what is on screen.
-      if (!stillOurs(startedFor)) return
-      setOutcome(result)
+      if (!stillOurs(startedFor) || (scope && !scope.isCurrent())) return
+      setOutcome(scope ? { ...result, message: null, credentialPath: null } : result)
       if (result.signedIn) {
         toast.success(t("antigravity.headless.signedIn"))
       }
@@ -383,14 +430,15 @@ function HeadlessSignIn({
         // could only fail. `retryable` marks the one case where it is still
         // live: codeg rejected the paste before sending anything.
         pendingRef.current = null
+        scopeRef.current = null
         setPending(null)
         setRedirect("")
       }
     } catch (e) {
-      if (!stillOurs(startedFor)) return
+      if (!stillOurs(startedFor) || (scope && !scope.isCurrent())) return
       setOutcome({
         signedIn: false,
-        message: toErrorMessage(e),
+        message: scope ? null : toErrorMessage(e),
         // The call never reached a verdict, so nothing is known about the
         // attempt. Keeping the form is the recoverable read: a retry either
         // works, or the backend answers "no sign-in is waiting" in plain
@@ -409,11 +457,22 @@ function HeadlessSignIn({
     // Clearing `pendingRef` here is what keeps the abandon effect from
     // cancelling the same handle a second time when the panel later unmounts.
     pendingRef.current = null
+    const scope = scopeRef.current
+    scopeRef.current = null
     setPending(null)
     setRedirect("")
     setOutcome(null)
-    await acpAntigravityLoginCancel(handle).catch(() => {})
+    await (scope?.cancel(handle) ?? acpAntigravityLoginCancel(handle)).catch(() => {})
   }, [pending])
+
+  const openTetherBrowser = useCallback(async () => {
+    if (!pending || !scopeRef.current?.isCurrent()) return
+    const opened = await window.__tetherAntigravityBrowser?.open({
+      authorization: pending.authUrl,
+      redirectUri: pending.redirectUri,
+    }).catch(() => false)
+    if (!opened) toast.error(t("antigravity.headless.tetherInvalidChallenge"))
+  }, [pending, t])
 
   const copyLink = useCallback(async () => {
     if (!pending) return
@@ -432,16 +491,21 @@ function HeadlessSignIn({
           {t("antigravity.headless.title")}
         </p>
         <p className="mt-0.5 text-3xs text-muted-foreground">
-          {t("antigravity.headless.description")}
+          {t(tether ? "antigravity.headless.tetherDescription" : "antigravity.headless.description")}
         </p>
       </div>
 
       {pending ? (
         <div className="space-y-2">
           <div className="space-y-1">
-            <p className="text-3xs text-muted-foreground">
-              {t("antigravity.headless.step1")}
-            </p>
+            {!tether && <p className="text-3xs text-muted-foreground">{t("antigravity.headless.step1")}</p>}
+            {tether ? (
+              <Button className="h-7 gap-1.5 px-2.5 text-xs" onClick={() => void openTetherBrowser()}
+                size="sm" type="button" variant="outline">
+                <ExternalLink className="size-3.5" />
+                {t("antigravity.headless.tetherOpenLink")}
+              </Button>
+            ) : (
             <div className="flex items-start gap-1.5">
               <code className="block flex-1 overflow-x-auto rounded bg-muted px-2 py-1 font-mono text-3xs whitespace-nowrap text-muted-foreground">
                 {pending.authUrl}
@@ -478,17 +542,21 @@ function HeadlessSignIn({
                 </BrowserLink>
               </Button>
             </div>
+            )}
           </div>
 
           <div className="space-y-1">
             <p className="text-3xs text-muted-foreground">
-              {t("antigravity.headless.step2", {
+              {t(tether ? "antigravity.headless.tetherStep2" : "antigravity.headless.step2", {
                 redirectUri: pending.redirectUri,
               })}
             </p>
             <Input
               className="h-7 text-xs"
               disabled={busy}
+              type={tether ? "password" : "text"}
+              autoComplete={tether ? "off" : undefined}
+              spellCheck={tether ? false : undefined}
               onChange={(e) => setRedirect(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && redirect.trim() && !busy) {
@@ -926,16 +994,20 @@ function LeakedTempSection() {
 
 export function AntigravityConfigPanel({
   agent,
+  runtimeReady,
   saving,
   onSaveEnv,
   onSaved,
 }: {
   agent: AcpAgentInfo
+  runtimeReady?: boolean
   saving: boolean
   onSaveEnv: (env: Record<string, string>, enabled: boolean) => Promise<unknown>
   onSaved: () => void
 }) {
   const t = useTranslations("AcpAgentSettings")
+  const missingTetherRuntime = tetherPickMode() !== "" &&
+    !(runtimeReady ?? Boolean(agent.installed_version))
 
   const [method, setMethod] = useState<AntigravityAuthMethod>(() =>
     inferAntigravityMethod(agent.env)
@@ -1273,7 +1345,10 @@ export function AntigravityConfigPanel({
             without them just burns an attempt. `disabled` rather than hidden:
             the section explains the headless problem, which is exactly what a
             user who cannot complete the flow needs to read. */}
-        {usesBrowserSignIn(method) ? (
+        {usesBrowserSignIn(method) && missingTetherRuntime ? (
+          <p className="text-2xs text-muted-foreground">{t("antigravity.headless.tetherRuntimeMissing")}</p>
+        ) : null}
+        {usesBrowserSignIn(method) && !missingTetherRuntime ? (
           <HeadlessSignIn
             disabled={busy || persistedIncomplete !== null}
             method={method}
@@ -1285,7 +1360,7 @@ export function AntigravityConfigPanel({
             discarding a credential needs no project, no location and no key,
             and a user whose stored row is half-filled is exactly the one who
             may need to get out of the account it belongs to. */}
-        {usesBrowserSignIn(method) ? (
+        {usesBrowserSignIn(method) && !missingTetherRuntime ? (
           <SignOut disabled={busy} onSignedOut={onSignedOut} />
         ) : null}
 

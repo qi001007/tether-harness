@@ -39,7 +39,152 @@ function quotaColor(percent) {
   return 'var(--dsw-alias-state-success-primary, #16a34a)'
 }
 
-export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTerminal, onLoginTerminal, compact = true }) {
+export function AgentAccountsPanel(props) {
+  const { React, agent, device } = props
+  if (agent?.id === 'qoder') return React.createElement(QoderAccountCard, { ...props, key: device })
+  if (agent?.id === 'codex') return React.createElement(AgentProfilesPanel, props)
+  return React.createElement(TargetAccountCard, { ...props, key: device + ':' + agent?.id })
+}
+
+function TargetAccountCard({ React, Glyph, post, C, device, agent }) {
+  const h = React.createElement
+  const [state, setState] = React.useState(null)
+  const [loading, setLoading] = React.useState(true)
+  const active = React.useRef(false)
+  const postRef = React.useRef(post)
+  postRef.current = post
+  const refresh = React.useCallback(async () => {
+    setLoading(true)
+    try {
+      const result = await postRef.current('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_status', { id: agent.id })
+      if (active.current) setState(result?.device_id === device && result?.agent_id === agent.id ? result : null)
+    } catch (_) {
+      if (active.current) setState(null)
+    } finally {
+      if (active.current) setLoading(false)
+    }
+  }, [device, agent.id])
+  React.useEffect(() => {
+    active.current = true
+    void refresh()
+    return () => { active.current = false }
+  }, [refresh])
+  const label = { logged_in: '已登录', logged_out: '未登录', configured: '已配置，登录未验证',
+    unknown: '登录未验证', not_installed: '目标未安装' }
+  const login = { dsh: '在目标 DSH 登录', provider_settings: '在目标 CodeG 账号设置连接',
+    vendor: '使用目标 Agent 的官方登录' }
+  return h('div', { style: { display: 'grid', gap: 8 } },
+    h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+      h('span', { role: 'status', style: { color: C.sub, fontSize: 12 } }, loading ? '检测中…' : label[state?.state] || '登录未验证'),
+      h('button', { type: 'button', 'aria-label': '刷新账号状态', disabled: loading, onClick: () => void refresh(),
+        className: 'tether-hover',
+        style: { width: 24, height: 24, padding: 0, border: 0, borderRadius: 6,
+          color: C.sub, background: 'transparent', cursor: loading ? 'default' : 'pointer' }
+      }, h(Glyph, { name: 'refresh', size: 14 }))),
+    !loading && state?.installed && state.state !== 'logged_in' && login[state.login_mode]
+      ? h('span', { style: { color: C.mute, fontSize: 11 } }, login[state.login_mode]) : null)
+}
+
+function QoderAccountCard({ React, Glyph, post, C, device }) {
+  const h = React.createElement
+  const canLogin = typeof window !== 'undefined' && typeof window.tetherApp?.startQoderAccountLogin === 'function'
+  const [status, setStatus] = React.useState(null)
+  const [loading, setLoading] = React.useState(true)
+  const [failed, setFailed] = React.useState(false)
+  const [pending, setPending] = React.useState('')
+  const [starting, setStarting] = React.useState(false)
+  const attempt = React.useRef(null)
+  const alive = React.useRef(false)
+  const postRef = React.useRef(post)
+  postRef.current = post
+  const call = React.useCallback((body) => postRef.current(
+    '/api/devices/' + encodeURIComponent(device) + '/fs/agents_qoder_auth', body
+  ), [device])
+  const cancel = React.useCallback(() => {
+    const requestId = attempt.current
+    attempt.current = null
+    if (requestId) void window.tetherApp?.cancelQoderAccountLogin?.(device, requestId)?.catch(() => {})
+  }, [device])
+  const refresh = React.useCallback(async () => {
+    setLoading(true)
+    try {
+      const result = await call({ action: 'probe' })
+      if (alive.current) setStatus(result?.device_id === device ? result : null)
+    } catch (_) {
+      if (alive.current) setStatus(null)
+    } finally {
+      if (alive.current) setLoading(false)
+    }
+  }, [call, device])
+  React.useEffect(() => {
+    alive.current = true
+    void refresh()
+    return () => { alive.current = false; cancel() }
+  }, [cancel, refresh])
+  React.useEffect(() => {
+    if (!pending || starting) return undefined
+    let reading = false
+    const timer = setInterval(async () => {
+      if (reading || attempt.current !== pending) return
+      reading = true
+      try {
+        const result = await call({ action: 'status', login_id: pending })
+        if (!alive.current || attempt.current !== pending || result?.device_id !== device || result.status === 'pending') return
+        cancel()
+        setPending('')
+        setFailed(result.status !== 'success' && result.status !== 'cancelled')
+        void refresh()
+      } catch (_) {
+        // The target can reconnect while authorization is still in progress.
+      } finally { reading = false }
+    }, 1500)
+    return () => clearInterval(timer)
+  }, [pending, starting, call, cancel, device, refresh])
+  const start = async () => {
+    if (!canLogin || attempt.current) return
+    const requestId = crypto.randomUUID()
+    attempt.current = requestId
+    setPending(requestId)
+    setStarting(true)
+    setFailed(false)
+    try {
+      const result = await window.tetherApp.startQoderAccountLogin(device, requestId)
+      if (!alive.current || attempt.current !== requestId) return
+      if (result?.device_id !== device || result.loginId !== requestId) throw new Error('Qoder receipt mismatch')
+      if (result.status === 'pending') return
+      cancel()
+      setPending('')
+      setFailed(result.status !== 'success' && result.status !== 'cancelled')
+      void refresh()
+    } catch (_) {
+      if (!alive.current || attempt.current !== requestId) return
+      cancel()
+      setPending('')
+      setFailed(true)
+    } finally {
+      if (alive.current && (!attempt.current || attempt.current === requestId)) setStarting(false)
+    }
+  }
+  const action = (label, onClick, disabled = false, title) => h('button', {
+    type: 'button', disabled, onClick, title, 'aria-label': title, className: 'tether-hover',
+    style: { height: 28, padding: '0 8px', border: '1px solid ' + C.line, borderRadius: 6,
+      background: 'transparent', color: C.sub, cursor: disabled ? 'default' : 'pointer' }
+  }, label)
+  const label = pending ? '等待授权' : loading ? '检测中…' : !status ? '暂不支持 Qoder 网页登录'
+    : status.error ? '无法检测登录状态' : !status.installed ? '目标未安装' : status.logged_in ? '已登录' : '未登录'
+  return h('div', { style: { display: 'grid', gap: 8 } },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'space-between' } },
+      h('span', { style: { color: C.sub, fontSize: 12, fontWeight: 600 } }, status?.region === 'cn' ? 'Qoder CN' : 'Qoder'),
+      h('span', { role: 'status', style: { color: C.mute, fontSize: 11 } }, label)),
+    h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 4 } },
+      action(h(Glyph, { name: 'refresh', size: 14 }), () => { setFailed(false); void refresh() }, loading || !!pending, '刷新'),
+      pending ? action('取消', () => { cancel(); setPending(''); setStarting(false) })
+        : canLogin && status?.installed && !status.logged_in && !status.error ? action('网页登录', start) : null),
+    !canLogin && !loading && !status?.logged_in ? h('span', { style: { fontSize: 11, color: C.mute } }, '请在新版 Tether APP 中登录') : null,
+    failed ? h('span', { role: 'status', style: { fontSize: 11, color: C.mute } }, '授权未完成') : null)
+}
+
+function AgentProfilesPanel({ React, Glyph, post, C, device, agent }) {
   const h = React.createElement
   const [data, setData] = React.useState(() => agent && agent.accounts ? readAccount(device, agent.id) : null)
   const [busy, setBusy] = React.useState('')
@@ -50,6 +195,13 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
   const [deleteId, setDeleteId] = React.useState('')
   const { ModalDialog } = React.useMemo(() => createUiOverlays(React), [React])
   const loginSnapshotRef = React.useRef(null)
+  const codexAttempt = React.useRef(null)
+  const closeCodexAttempt = React.useCallback(async () => {
+    const attempt = codexAttempt.current
+    if (!attempt) return
+    codexAttempt.current = null
+    await window.tetherApp?.cancelCodexAccountLogin?.(attempt.device, attempt.requestId)?.catch(() => {})
+  }, [])
   if (login) loginSnapshotRef.current = login
   const enabled = !!(agent && agent.accounts)
   const iconSrc = agent ? AGENT_ICONS[agent.icon] : ''
@@ -82,29 +234,47 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
     setLogin(null)
     void load(false)
     const timer = setTimeout(() => { void load(true) }, 350)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      void closeCodexAttempt()
+    }
   }, [device, agent && agent.id, enabled])
 
   React.useEffect(() => {
     if (!login || login.status !== 'pending' || !login.loginId) return undefined
+    let polling = false
+    let active = true
     const timer = setInterval(async () => {
+      if (polling) return
+      polling = true
       try {
         const status = await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_login_status',
           { login_id: login.loginId })
+        if (!active) return
         if (!status || !status.status) return
+        if (status.status !== 'pending' && agent.id === 'codex') void closeCodexAttempt()
         if (status.status === 'success') {
           setLogin(null)
           setNotice('账号已添加')
           await load()
+        } else if (status.status === 'cancelled') {
+          setLogin(null)
         } else if (status.status !== 'pending') {
           setLogin({ ...login, ...status })
         }
       } catch (cause) {
+        if (!active) return
+        if (agent.id === 'codex') void closeCodexAttempt()
         setLogin({ ...login, status: 'error', error: String((cause && cause.message) || cause) })
+      } finally {
+        polling = false
       }
     }, 1200)
-    return () => clearInterval(timer)
-  }, [login && login.loginId, login && login.status, device, post, load])
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [login && login.loginId, login && login.status, device, agent?.id, post, load, closeCodexAttempt])
 
   const call = async (op, body, tag) => {
     setBusy(tag)
@@ -121,21 +291,35 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
     }
   }
 
-  const startLogin = async (profileId) => {
+  const startLogin = async (profileId, mode = 'loopback') => {
+    if (codexAttempt.current) return
     setBusy('login')
     setError('')
+    let attempt
     try {
-      const result = await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_login_start',
-        { id: agent.id, profile: profileId || '' })
+      let result
+      if (agent.id === 'codex') {
+        const start = window.tetherApp?.startCodexAccountLogin
+        if (!start) throw new Error('请在 Tether APP 内添加 Codex 账号')
+        attempt = { device, requestId: crypto.randomUUID() }
+        codexAttempt.current = attempt
+        result = await start(device, profileId || '', mode, attempt.requestId)
+        if (codexAttempt.current !== attempt) return
+      } else {
+        result = await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_login_start',
+          { id: agent.id, profile: profileId || '' })
+      }
       if (!result) return
-      if (result.mode === 'device' || result.loginId) {
+      if (result.mode === 'device' || result.mode === 'loopback' || result.loginId) {
         setLogin({ ...result, status: 'pending' })
       } else if (result.mode === 'command') {
         setLogin({ ...result, status: 'command' })
-        if (onLoginTerminal) onLoginTerminal(agent, result.command, result.argv)
-        else if (onOpenTerminal) onOpenTerminal(agent)
       }
     } catch (cause) {
+      if (attempt) {
+        if (codexAttempt.current !== attempt) return
+        void closeCodexAttempt()
+      }
       setError(String((cause && (cause.message || cause.code)) || cause || '登录启动失败'))
     } finally {
       setBusy('')
@@ -143,7 +327,9 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
   }
 
   const cancelLogin = async () => {
-    if (login && login.loginId) {
+    if (agent.id === 'codex') {
+      void closeCodexAttempt()
+    } else if (login && login.loginId) {
       try {
         await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_login_cancel',
           { login_id: login.loginId })
@@ -227,7 +413,7 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
           style: { ...field, height: 26, padding: '0 9px', cursor: 'pointer', background: 'transparent', color: C.blue }
         }, busy === 'switch' ? '…' : '切换') : null,
         h('button', {
-          type: 'button', disabled: !!busy, title: '重新登录', 'aria-label': '重新登录',
+          type: 'button', disabled: !!busy || login?.status === 'pending', title: '重新登录', 'aria-label': '重新登录',
           onClick: () => startLogin(profile.id), className: 'tether-hover',
           style: { height: 26, padding: '0 8px', border: '1px solid ' + C.line, borderRadius: 7,
             background: 'transparent', color: C.sub, fontSize: 11, cursor: 'pointer' }
@@ -267,10 +453,20 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
       style: { height: 38, border: '1px dashed rgba(21,112,239,.45)', borderRadius: 10, background: 'transparent',
         color: C.blue, fontSize: 12.5, cursor: 'pointer' }
     }, busy === 'save' ? '正在保存…' : '+ 保存当前账号') : h('button', {
-      type: 'button', disabled: !!busy, onClick: () => startLogin(''), className: 'tether-hover',
+      type: 'button', disabled: !!busy || login?.status === 'pending', onClick: () => startLogin(''), className: 'tether-hover',
       style: { height: 38, border: '1px dashed rgba(21,112,239,.45)', borderRadius: 10, background: 'transparent',
         color: C.blue, fontSize: 12.5, cursor: 'pointer' }
     }, busy === 'login' ? '正在启动登录…' : '+ 添加其他账号'),
+    loginMode === 'command' ? h('button', {
+      type: 'button', disabled: !!busy, onClick: () => call('agents_account_save', {}, 'save'), className: 'tether-hover',
+      style: { height: 32, border: '1px solid ' + C.line, borderRadius: 6, background: 'transparent',
+        color: C.sub, cursor: 'pointer' }
+    }, busy === 'save' ? '正在保存…' : '保存当前账号') : null,
+    agent.id === 'codex' && loginMode === 'device' ? h('button', {
+      type: 'button', disabled: !!busy || login?.status === 'pending',
+      onClick: () => startLogin('', 'device'), className: 'tether-hover',
+      style: { height: 32, border: 0, borderRadius: 6, background: 'transparent', color: C.sub, cursor: 'pointer' }
+    }, '设备码') : null,
     count && agent.id === 'codex' ? h('button', {
       type: 'button', disabled: !!busy, onClick: logout, className: 'tether-hover',
       style: { height: 32, border: 0, borderRadius: 6, background: 'transparent', color: C.red,
@@ -292,11 +488,13 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
       panelStyle: { padding: 16, display: 'grid', gap: 12 }
     }, activeLogin ? h(React.Fragment, null,
       h('div', { style: { fontSize: 15, fontWeight: 600 } }, device ? '登录 ChatGPT 账号' : '在终端完成登录'),
-      device ? h('div', { style: { fontSize: 12, color: C.sub, lineHeight: 1.6 } },
+      device && !activeLogin.url && !activeLogin.code && activeLogin.status === 'pending'
+        ? h('div', { style: { fontSize: 12, color: C.sub } }, '等待授权…') : null,
+      device && activeLogin.url ? h('div', { style: { fontSize: 12, color: C.sub, lineHeight: 1.6 } },
         '在浏览器打开下面的地址，输入设备码完成登录：') : null,
-      device ? h('input', { readOnly: true, value: activeLogin.url || '', onFocus: (event) => event.target.select(),
+      device && activeLogin.url ? h('input', { readOnly: true, value: activeLogin.url, onFocus: (event) => event.target.select(),
         style: { ...field, height: 32, width: '100%', fontFamily: 'Consolas, monospace', fontSize: 11 } }) : null,
-      device ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+      device && activeLogin.code ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
         h('span', { style: { flex: '1 1 auto', padding: '10px 12px', borderRadius: 10, background: C.soft,
           fontFamily: 'Consolas, monospace', fontSize: 20, letterSpacing: 3, textAlign: 'center' } }, activeLogin.code || ''),
         h('button', { type: 'button', onClick: () => copyText(activeLogin.code || ''), className: 'tether-hover',
@@ -304,9 +502,9 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
       device ? h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
         h('button', { type: 'button', onClick: cancelLogin, className: 'tether-dialog-btn-cancel',
           style: { height: 32, borderRadius: 6, cursor: 'pointer' } }, '取消'),
-        h('button', { type: 'button', onClick: () => openUrl(activeLogin.url || ''), className: 'tether-hover',
+        activeLogin.url ? h('button', { type: 'button', onClick: () => openUrl(activeLogin.url), className: 'tether-hover',
           style: { height: 32, padding: '0 14px', border: 0, borderRadius: 6, background: C.blue, color: '#fff',
-            fontSize: 12.5, cursor: 'pointer' } }, '在浏览器打开')) : null,
+            fontSize: 12.5, cursor: 'pointer' } }, '在浏览器打开') : null) : null,
       !device ? h('div', { style: { fontSize: 12, color: C.sub, lineHeight: 1.6 } },
         '在终端执行下面的命令，完成后回到这里点“保存当前账号”。') : null,
       !device ? h('div', { style: { ...field, height: 'auto', padding: '8px 10px', fontFamily: 'Consolas, monospace',
@@ -341,7 +539,7 @@ export function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpe
             className: 'tether-hover tether-press',
             style: { flex: '1 1 auto', height: 30, border: 0, borderRadius: 8, background: C.blue, color: '#fff',
               fontSize: 11.5, cursor: 'pointer' } }, busy === 'save' ? '…' : '保存当前')
-        : h('button', { type: 'button', disabled: !!busy, onClick: () => startLogin(''), className: 'tether-hover tether-press',
+        : h('button', { type: 'button', disabled: !!busy || login?.status === 'pending', onClick: () => startLogin(''), className: 'tether-hover tether-press',
             style: { flex: '1 1 auto', height: 30, border: 0, borderRadius: 8, background: C.blue, color: '#fff',
               fontSize: 11.5, cursor: 'pointer' } }, busy === 'login' ? '…' : '添加账号'),
       loginMode === 'command' ? h('button', { type: 'button', disabled: !!busy, onClick: () => call('agents_account_save', {}, 'save'),

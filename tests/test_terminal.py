@@ -295,6 +295,34 @@ def test_native_launcher_runs_once_with_exact_environment(tmp_path, launch_acl):
         assert (script.with_suffix(".claimed").is_file() if windows else script.with_suffix(".claimed").is_dir())
 
 
+def test_herdr_work_mode_preserves_literal_cli_arguments(tmp_path, launch_acl):
+    import sys
+
+    from tether.node import _tomli as tomllib
+    from tether.node.terminal import herdr_work_mode_command
+
+    instructions = "项目规则：\n- 先验收 \"结果\" $(literal) & echo %PATH%; \\ 🧪"
+    _, key, setting = herdr_work_mode_command("codex", sys.executable, {}, instructions)
+    assert key == "-c"
+    assert tomllib.loads(setting)["developer_instructions"].startswith(instructions + "\n\n")
+
+    launch = {
+        "cwd": str(tmp_path),
+        "command": sys.executable,
+        "env": {},
+        "argv": [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.argv[1].encode())", instructions],
+    }
+    windows = os.name == "nt"
+    with TerminalService._herdr_launcher(str(tmp_path), launch, windows=windows) as command:
+        assert instructions not in command
+        shell = (["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"] if windows else ["/bin/sh", "-c"])
+        output = subprocess.run(
+            shell + [command], capture_output=True, check=True, timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
+        )
+        assert output.stdout.decode("utf-8") == instructions
+
+
 @pytest.fixture
 def managed_herdr(tmp_path, monkeypatch, launch_acl):
     from tether.node import terminal as terminal_module
@@ -418,9 +446,9 @@ def test_fs_herdr_prepares_native_launch_and_keeps_environment_internal(tmp_path
     records = [{"command": str(tmp_path / "codex")}]
     calls = []
 
-    def prepare(agent_type, cwd, env, catalog_records=None):
+    def prepare(agent_type, cwd, env, catalog_records=None, *, work_mode=None):
         assert (agent_type, cwd, env) == ("codex", tmp_path.resolve(), node_env)
-        calls.append(catalog_records)
+        calls.append((catalog_records, work_mode))
         if catalog_records is None and needs_catalog:
             raise HerdrAgentCliUnavailable("missing from PATH")
         return {"cwd": str(cwd), "command": records[0]["command"], "env": {"TEST_SECRET": "private"}}
@@ -445,7 +473,12 @@ def test_fs_herdr_prepares_native_launch_and_keeps_environment_internal(tmp_path
     assert fs._op_terminal_start(args) == {"session_id": "native-herdr"}
     with pytest.raises(FsError, match="invalid Herdr agent start request"):
         fs._op_terminal_start({**args, "env": {"TEST_SECRET": "spoofed"}})
-    assert calls == ([None, records] if needs_catalog else [None])
+    instructions = "Only the workers chosen for this project."
+    assert fs._op_terminal_start({**args, "herdr_work_mode": instructions}) == {"session_id": "native-herdr"}
+    with pytest.raises(FsError, match="invalid Herdr work mode"):
+        fs._op_terminal_start({**args, "herdr_work_mode": instructions, "herdr_session_id": "parent"})
+    catalogs = [None, records] if needs_catalog else [None]
+    assert calls == [(catalog_records, rule) for rule in (None, instructions) for catalog_records in catalogs]
 
 
 def test_fs_runtime_agent_cli_uses_codeg_record_and_registry_only_for_path(tmp_path, monkeypatch) -> None:

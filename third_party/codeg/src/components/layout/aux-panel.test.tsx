@@ -90,6 +90,7 @@ vi.mock("./aux-panel-forge-tab", () => ({
 }))
 
 const scene = vi.hoisted(() => ({
+  openBrowserTab: vi.fn(),
   isOpen: true,
   initialTab: "session_details" as AuxPanelTab,
   folderId: 1 as number | null,
@@ -99,6 +100,9 @@ const scene = vi.hoisted(() => ({
   provider: null as "github" | "gitlab" | "gitea" | null,
   /** Every folder the panel asked the forge lookup about, in order. */
   providerAsked: [] as (number | null)[],
+}))
+vi.mock("@/contexts/workspace-context", () => ({
+  useOptionalWorkspaceActions: () => ({ openBrowserTab: scene.openBrowserTab }),
 }))
 // A live selection and open state, so a press on the rail really switches the
 // panel, and a click that closes it really does.
@@ -178,6 +182,13 @@ function renderPanel() {
     </NextIntlClientProvider>
   )
 }
+
+it("opens the built-in browser's blank tab from the right rail globe", () => {
+  scene.openBrowserTab.mockClear()
+  renderPanel()
+  fireEvent.click(screen.getByRole("button", { name: "Browser" }))
+  expect(scene.openBrowserTab).toHaveBeenCalledWith("about:blank")
+})
 
 function rail(): HTMLElement {
   const el = document.querySelector<HTMLElement>("[data-aux-tab-rail]")

@@ -13,7 +13,7 @@ function waitForSupervisorStart(startPromise, timeoutMs = 8000) {
   ]).finally(() => clearTimeout(timer))
 }
 
-function probeLocalNodeApi({ port, device, token, timeoutMs = 1000 }) {
+function probeLocalNodeApiStatus({ port, device, token, timeoutMs = 1000, verifyDevice = false }) {
   const pathname = '/api/devices/' + encodeURIComponent(device) + '/policy'
   return new Promise((resolve) => {
     let finished = false
@@ -28,15 +28,33 @@ function probeLocalNodeApi({ port, device, token, timeoutMs = 1000 }) {
       path: pathname,
       headers: { authorization: 'Bearer ' + token, connection: 'close' }
     }, (res) => {
-      const ready = res.statusCode === 200
+      if (verifyDevice && res.statusCode === 200) {
+        let body = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => {
+          body += chunk
+          if (body.length > 65536) { finish('unverified'); req.destroy() }
+        })
+        res.on('end', () => {
+          try { finish(JSON.parse(body)?.device_id === device ? 'ready' : 'unverified') } catch (_) { finish('unverified') }
+        })
+        res.on('close', () => finish('unverified'))
+        res.on('error', () => finish('unverified'))
+        return
+      }
+      const status = res.statusCode === 200 ? 'ready' : 'unverified'
       res.resume()
       res.on('end', () => req.destroy())
       res.on('close', () => req.destroy())
-      finish(ready)
+      finish(status)
     })
-    req.setTimeout(timeoutMs, () => { req.destroy(); finish(false) })
-    req.on('error', () => finish(false))
+    req.setTimeout(timeoutMs, () => { req.destroy(); finish('unverified') })
+    req.on('error', (error) => finish(error?.code === 'ECONNREFUSED' ? 'absent' : 'unverified'))
   })
+}
+
+async function probeLocalNodeApi(options) {
+  return await probeLocalNodeApiStatus(options) === 'ready'
 }
 
 async function waitForLocalNodeApi(options, { timeoutMs = 8000, retryMs = 200 } = {}) {
@@ -74,4 +92,4 @@ async function getLocalMeshRoute({ port, device, token, networkId, fetchImpl = f
   }
 }
 
-module.exports = { waitForSupervisorStart, waitForLocalNodeApi, getLocalMeshRoute }
+module.exports = { waitForSupervisorStart, probeLocalNodeApiStatus, waitForLocalNodeApi, getLocalMeshRoute }

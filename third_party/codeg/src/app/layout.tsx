@@ -23,6 +23,7 @@ import { WebVersionNotice } from "@/components/connection/web-version-notice"
 import { WindowResizeGrips } from "@/components/layout/window-resize-grips"
 import { CloseRequestDialog } from "@/components/workspace/close-request-dialog"
 import { LocalizedConfirmModalHost } from "@/components/ui/confirm-modal-provider"
+import { EXPLORER_TREE_CSS } from "@/lib/tether-explorer-style.mjs"
 import { MENU_SURFACE_CSS } from "@/lib/tether-menu-surface.mjs"
 
 export const viewport: Viewport = {
@@ -82,7 +83,7 @@ export default async function RootLayout({
           href="/manifest.json"
           crossOrigin="use-credentials"
         />
-        <style>{MENU_SURFACE_CSS}</style>
+        <style>{MENU_SURFACE_CSS + EXPLORER_TREE_CSS}</style>
       </head>
       <body>
         {/* CSS-only dark background: applies before JS executes, preventing white flash in dark mode */}

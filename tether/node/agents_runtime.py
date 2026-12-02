@@ -24,7 +24,15 @@ from .codeg_folder_merge import merge_duplicate_codeg_folders
 from .delegation_wakeup import DelegationWakeupWatcher
 from .extensions_inventory import extensions_overview
 from .magpie_gateway import magpie_status
-from .terminal import runtime_agent_command_path, runtime_agent_environment
+from .terminal import (
+    HERDR_CODEG_CLI_ENV,
+    HERDR_CODEG_DATA_ENV,
+    HERDR_CODEG_PROJECT_ENV,
+    HERDR_WORK_MODE_AGENTS,
+    herdr_work_mode_command,
+    runtime_agent_command_path,
+    runtime_agent_environment,
+)
 
 NO_WINDOW = 0x08000000
 BASE_PORT = 4200
@@ -43,7 +51,13 @@ LINUX_RUNTIME_MEMBERS = {
     "codeg-server-linux-x64/codeg-computer-helper": ("codeg-computer-helper", 9780696),
 }
 DEEPSEEK_ACP_VERSION = "0.11.0"
-DEEPSEEK_ACP_PATCH_REV = "tether-durable-draft-v2"
+DEEPSEEK_ACP_PATCH_REV = "tether-work-mode-v1"
+_ACP_WORKSPACE_SECTION = "        workspaceSection(agentCtx, cwd);"
+_ACP_MODE_SECTION = """
+        const instructions = globalThis[Symbol.for('tether.sessionInstructions')];
+        if (instructions) agentCtx.systemPrompt.section({
+            name: 'tether-work-mode', order: 80, text: instructions, interpolate: false,
+        });"""
 _ACP_CREATE_END = "setup: setupSession(cwd, mcpServers, readDelegate),\n                });"
 _ACP_FLUSH_DRAFT = """
                 if (persistence !== undefined) {
@@ -448,8 +462,16 @@ class AgentsRuntime:
             if port_source.count(_ACP_CREATE_END) != 1:
                 self._append_log("deepseek-acp patch skipped: unexpected session creation code")
                 return False
+            original_port = port_source
             if _ACP_CREATE_END + _ACP_FLUSH_DRAFT not in port_source:
-                self._atomic_write_text(port, port_source.replace(_ACP_CREATE_END, _ACP_CREATE_END + _ACP_FLUSH_DRAFT))
+                port_source = port_source.replace(_ACP_CREATE_END, _ACP_CREATE_END + _ACP_FLUSH_DRAFT)
+            if _ACP_MODE_SECTION not in port_source:
+                if port_source.count(_ACP_WORKSPACE_SECTION) != 1:
+                    self._append_log("deepseek-acp work-mode section unavailable")
+                    return False
+                port_source = port_source.replace(_ACP_WORKSPACE_SECTION, _ACP_WORKSPACE_SECTION + _ACP_MODE_SECTION)
+            if original_port != port_source:
+                self._atomic_write_text(port, port_source)
                 patched_files.append("lib/port/in-process.js")
         except OSError:
             self._append_log("deepseek-acp draft checkpoint could not be installed")
@@ -810,6 +832,20 @@ class AgentsRuntime:
             record = self._catalog_agent_record(agent_type)
             return {"agent_type": agent_type, "env": dict(record["env"])}
 
+    def terminal_preferences(self) -> dict[str, Any]:
+        with self.lock:
+            self._adopt()
+            if not self._is_running() or not self.port or not self.token:
+                raise ValueError("Agents Runtime is unavailable")
+            result = self._api_post("get_system_terminal_settings", {}, self.port, self.token, 3)
+        if (not isinstance(result, dict) or "default_shell" not in result
+                or type(result.get("colorize_command_output")) is not bool):
+            raise ValueError("Agents Runtime returned invalid terminal preferences")
+        shell = result.get("default_shell")
+        if shell is not None and (not isinstance(shell, str) or len(shell) > 4096 or "\0" in shell):
+            raise ValueError("Agents Runtime returned an invalid default shell")
+        return {"default_shell": shell, "colorize_command_output": result["colorize_command_output"]}
+
     def _catalog_agent_record(self, agent_type: str) -> dict[str, Any]:
         try:
             records = self._api_post("acp_list_agents", {}, self.port, self.token, 3.0)
@@ -837,9 +873,12 @@ class AgentsRuntime:
         return self.agent_record(agent_type)
 
     def prepare_herdr_launch(self, agent_type: str, cwd: Path, node_env: dict[str, str],
-                             catalog_records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                             catalog_records: list[dict[str, Any]] | None = None,
+                             *, work_mode: str | None = None) -> dict[str, Any]:
         if agent_type not in HERDR_INTERACTIVE_AGENTS:
             raise ValueError("The selected agent does not support an interactive Herdr launch.")
+        if work_mode is not None and agent_type not in HERDR_WORK_MODE_AGENTS:
+            raise ValueError("The selected agent cannot apply system work-mode rules in Herdr.")
         with self.lock:
             self._adopt()
             if not self._is_running() or not self.port or not self.token:
@@ -851,8 +890,22 @@ class AgentsRuntime:
             records = catalog_records or []
             env = runtime_agent_environment(agent_type, configured, node_env, records)
             command = runtime_agent_command_path(agent_type, env, records) if env is not None else ""
+            if agent_type == "qoder":
+                selection = (node_env.get("TETHER_CODEG_QODER_CLI")
+                             or os.environ.get("TETHER_CODEG_QODER_CLI", "")).strip()
+                if selection:
+                    selected = shutil.which(selection, path=(env or node_env).get("PATH"))
+                    if not selected:
+                        raise ValueError("The configured CodeG Qoder CLI is not available on this node.")
+                    command = str(Path(selected).resolve())
+                    if env is None:
+                        env = runtime_agent_environment(
+                            agent_type, configured, node_env, [*records, {"command": command}]
+                        )
             if not command:
                 raise HerdrAgentCliUnavailable("The selected agent CLI is not installed on this node.")
+            if env is None:
+                raise HerdrAgentCliUnavailable("The selected agent CLI is not supported on this node.")
 
             picker = record.get("claude_model_picker")
             provider_id = record.get("model_provider_id")
@@ -878,7 +931,50 @@ class AgentsRuntime:
                     proxy_env = dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"), url.strip())
                     proxy_env["NO_PROXY"] = "*" if "*" in bypass else ",".join(bypass)
                     env.update({key: value for key, value in proxy_env.items() if key not in present})
-            return {"cwd": str(cwd), "command": command, "env": env}
+            launch = {"cwd": str(cwd), "command": command, "env": env}
+            if work_mode is not None:
+                for key in (HERDR_CODEG_CLI_ENV, HERDR_CODEG_DATA_ENV, HERDR_CODEG_PROJECT_ENV):
+                    env.pop(key, None)
+                codeg_cli = self._herdr_codeg_cli()
+                if codeg_cli:
+                    env.update({
+                        HERDR_CODEG_CLI_ENV: codeg_cli,
+                        HERDR_CODEG_DATA_ENV: str(self.data_dir),
+                        HERDR_CODEG_PROJECT_ENV: str(cwd),
+                    })
+                launch["argv"] = herdr_work_mode_command(agent_type, command, env, work_mode, cwd=cwd)
+            return launch
+
+    def _herdr_codeg_cli(self) -> str:
+        runtime_binary = self._binary()
+        pid = self.process.pid if self.process is not None and self.process.poll() is None else self.external_pid
+        if not (runtime_binary and pid):
+            return ""
+        cli = Path(runtime_binary).with_name("codeg-cli.exe" if os.name == "nt" else "codeg-cli").resolve()
+        if not cli.is_file():
+            return ""
+        try:
+            check = subprocess.run(
+                [str(cli), "--data-dir", str(self.data_dir), "--runtime", "server", "status", "--json"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=2.0, check=True, creationflags=NO_WINDOW if os.name == "nt" else 0,
+            )
+            report = json.loads(check.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return ""
+        candidates = report.get("candidates") if isinstance(report, dict) else None
+        if not isinstance(candidates, list):
+            return ""
+        chosen = [row for row in candidates if isinstance(row, dict) and row.get("chosen") is True]
+        if len(chosen) != 1:
+            return ""
+        selected = chosen[0]
+        capabilities = selected.get("capabilities")
+        if (selected.get("pid") != pid or selected.get("state") != "ready"
+                or selected.get("runtime") != "server" or not isinstance(capabilities, list)
+                or any(item not in capabilities for item in ("run", "run_lookup"))):
+            return ""
+        return str(cli)
 
     def _herdr_model_provider(self, provider_id: int) -> dict[str, Any]:
         try:
@@ -1141,6 +1237,67 @@ class AgentsRuntime:
                 pass
             return
 
+    def _configure_qoder_cli(self, env: dict[str, str]) -> None:
+        selection = env.get("TETHER_CODEG_QODER_CLI", "").strip()
+        if not selection:
+            return
+        search_path = env.get("PATH", "")
+        resolved = shutil.which(selection, path=search_path)
+        # CodeG resolves the command name "qoder". Scope the alias to its child environment.
+        shim = self.data_dir / "qoder-launch" / ("qoder.cmd" if os.name == "nt" else "qoder")
+        if not resolved or Path(resolved).resolve() == shim.resolve():
+            self._append_log("Configured CodeG Qoder CLI could not be resolved")
+            return
+        if os.name == "nt":
+            launch = '@echo off\r\n"%TETHER_CODEG_QODER_CLI%" %*\r\n'
+        else:
+            launch = '#!/bin/sh\nexec "$TETHER_CODEG_QODER_CLI" "$@"\n'
+        self._atomic_write_text(shim, launch)
+        if os.name != "nt":
+            shim.chmod(0o700)
+        env["TETHER_CODEG_QODER_CLI"] = str(Path(resolved).resolve())
+        env["PATH"] = os.pathsep.join(filter(None, (str(shim.parent), search_path)))
+
+    def qoder_login_context(self, *, launch: bool = False) -> tuple[dict[str, Any], Path | None, dict[str, str]]:
+        with self.lock:
+            self._adopt()
+            if not self._is_running() or not self.port or not self.token:
+                raise ValueError("Open CodeG on the target before signing in to Qoder")
+            port, token = self.port, self.token
+        result = self._api_post("acp_qoder_auth_status", {}, port, token, 5.0)
+        if not isinstance(result, dict):
+            raise ValueError("Invalid Qoder status")
+        raw_path = result.get("binary_path")
+        program = Path(raw_path) if isinstance(raw_path, str) and raw_path else None
+        env = dict(os.environ)
+        if program and program.parent == self.data_dir / "qoder-launch":
+            selection = env.get("TETHER_CODEG_QODER_CLI", "")
+            selected = shutil.which(selection) if selection else None
+            program = Path(selected).resolve() if selected else None
+        if program and (not program.is_absolute() or not program.is_file()):
+            program = None
+        region = "cn" if program and program.stem.lower() in {"qodercn", "qoderclicn", "qoder-cn"} else "international"
+        status = {"installed": result.get("installed") is True, "logged_in": result.get("logged_in") is True,
+                  "region": region}
+        version = result.get("version")
+        if isinstance(version, str) and version and len(version) <= 40:
+            status["version"] = version
+        if result.get("error"):
+            status["error"] = "probe_failed"
+        if launch and program and not status["logged_in"] and not status.get("error"):
+            records = self._api_post("acp_list_agents", {}, port, token, 3.0)
+            if isinstance(records, dict):
+                records = records.get("agents")
+            records = records if isinstance(records, list) else []
+            qoder = next((row for row in records if isinstance(row, dict) and row.get("agent_type") == "qoder"), {})
+            configured = qoder.get("env")
+            configured = configured if isinstance(configured, dict) else {}
+            for name in ("QODER_CONFIG_DIR", "QODERCN_CONFIG_DIR", "QODER_CLI_HOME", "QODERCN_CLI_HOME"):
+                if isinstance(configured.get(name), str) and configured[name]:
+                    env[name] = configured[name]
+            _refresh_codeg_https_proxy(env)
+        return status, program, env
+
     def start(self, agent: str = "", *, _is_new_state: bool | None = None,
               _install_completed: bool = False) -> dict[str, Any]:
         with self.lock:
@@ -1198,8 +1355,13 @@ class AgentsRuntime:
             # user's native home the same way the preview/update services do.
             env.setdefault("DSH_HOME", str(Path(
                 os.environ.get("TETHER_NATIVE_DSH_HOME") or (Path.home() / ".dsh")).expanduser()))
+            mode_preload = self.root / "work-mode.cjs"
+            if mode_preload.is_file():
+                preload = '--require "' + mode_preload.as_posix() + '"'
+                env["NODE_OPTIONS"] = (env.get("NODE_OPTIONS", "") + " " + preload).strip()
             if extra_paths:
                 env["PATH"] = os.pathsep.join(extra_paths + [str(env.get("PATH") or "")])
+            self._configure_qoder_cli(env)
             _refresh_codeg_https_proxy(env)
             kwargs: dict[str, Any] = {
                 "cwd": str(self.workspace), "stdin": subprocess.DEVNULL,

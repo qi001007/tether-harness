@@ -90,7 +90,7 @@ const PERMISSION_HINT_KEYS = {
   managed_by_os: "permissionManagedByOsHint",
 } as const satisfies Record<NotificationPermissionState, string>
 
-export function DesktopNotificationSettingsSection() {
+export function DesktopNotificationSettingsSection({ hostManaged = false }: { hostManaged?: boolean } = {}) {
   const t = useTranslations("DesktopNotificationSettings")
   const eventLabel = useNotifyEventLabel()
 
@@ -193,12 +193,12 @@ export function DesktopNotificationSettingsSection() {
       description={t("description")}
       // Only labels the switch while there is nothing to fold; once the
       // heading is the disclosure button the switch names itself instead.
-      htmlFor="desktop-notification-enabled"
+      htmlFor={hostManaged ? undefined : "desktop-notification-enabled"}
       collapsible
       open={expanded}
       onOpenChange={setExpanded}
       control={
-        <Switch
+        !hostManaged && <Switch
           id="desktop-notification-enabled"
           aria-label={t("title")}
           checked={prefs.enabled}

@@ -31,6 +31,23 @@ class _Response:
         return self.body
 
 
+def test_terminal_preferences_read_the_existing_codeg_values(tmp_path: Path, monkeypatch) -> None:
+    runtime = AgentsRuntime(tmp_path, tmp_path)
+    monkeypatch.setattr(runtime, "_adopt", lambda: None)
+    monkeypatch.setattr(runtime, "_is_running", lambda: True)
+    runtime.port = 4200
+    runtime.token = "test"
+    calls = []
+
+    def api(command, args, port, token, timeout):
+        calls.append((command, args, port))
+        return {"default_shell": "/custom/shell", "colorize_command_output": False}
+
+    monkeypatch.setattr(runtime, "_api_post", api)
+    assert runtime.terminal_preferences() == {"default_shell": "/custom/shell", "colorize_command_output": False}
+    assert calls == [("get_system_terminal_settings", {}, 4200)]
+
+
 def test_herdr_empty_workspace_enrolls_root_pane(tmp_path: Path) -> None:
     from tether.node.fs_service import FsService
     from tether.node.terminal import TerminalService, herdr_capabilities
@@ -149,6 +166,30 @@ def test_authenticated_health_bypasses_bad_proxy_but_catalog_remains_authenticat
             server.server_close()
         for thread in threads:
             thread.join(timeout=2)
+
+
+def test_qoder_cli_override_applies_to_codeg_child_only(tmp_path, monkeypatch) -> None:
+    runtime = AgentsRuntime(tmp_path, tmp_path)
+    cli_dir = tmp_path / "installed agents"
+    cli_dir.mkdir()
+    command = cli_dir / ("qoderclicn.cmd" if os.name == "nt" else "qoderclicn")
+    command.write_text("test fixture", encoding="utf-8")
+    command.chmod(0o700)
+    monkeypatch.delenv("TETHER_CODEG_QODER_CLI", raising=False)
+    env = {"PATH": str(cli_dir), "QODER_MODEL": "existing-choice"}
+    runtime._configure_qoder_cli(env)
+    assert env["PATH"] == str(cli_dir)
+    assert not (runtime.data_dir / "qoder-launch").exists()
+
+    env["TETHER_CODEG_QODER_CLI"] = command.name
+    runtime._configure_qoder_cli(env)
+    shim_dir = runtime.data_dir / "qoder-launch"
+    shim = shim_dir / ("qoder.cmd" if os.name == "nt" else "qoder")
+    assert "TETHER_CODEG_QODER_CLI" in shim.read_text(encoding="utf-8")
+    assert env["PATH"].split(os.pathsep) == [str(shim_dir), str(cli_dir)]
+    assert env["TETHER_CODEG_QODER_CLI"] == str(command.resolve())
+    assert env["QODER_MODEL"] == "existing-choice"
+    assert "TETHER_CODEG_QODER_CLI" not in os.environ
 
 
 def test_refresh_codeg_proxy_drops_unreachable_loopback_when_system_proxy_disabled(monkeypatch) -> None:
@@ -303,6 +344,71 @@ def test_herdr_native_launch_requires_and_resolves_an_interactive_cli(
     assert all(str(path) in launch["env"]["PATH"].split(os.pathsep) for path in
                (tmp_path, home, home / "bin", bin_dir))
     assert calls == ["acp_list_agents", "acp_list_agents", "get_system_proxy_settings"]
+
+
+@pytest.mark.parametrize("selected_pid", [55, 56])
+def test_herdr_work_mode_only_uses_codeg_cli_for_its_own_runtime(
+        herdr_runtime, tmp_path, monkeypatch, selected_pid):
+    import subprocess
+    from tether.node import _tomli as tomllib
+    from tether.node import terminal
+
+    suffix = ".exe" if os.name == "nt" else ""
+    cli = tmp_path / ("codeg-cli" + suffix)
+    cli.touch(mode=0o700)
+    codex = tmp_path / ("codex" + suffix)
+    codex.touch(mode=0o700)
+    herdr_runtime.external_pid = 55
+    monkeypatch.setattr(herdr_runtime, "_binary", lambda: str(tmp_path / ("codeg-server" + suffix)))
+    record = {
+        "agent_type": "codex", "enabled": True, "available": True,
+        "env": {"CODEG_TOKEN": "auth", "TETHER_CODEG_CLI": "elsewhere"},
+    }
+    monkeypatch.setattr(herdr_runtime, "_api_post",
+                        lambda route, *_args: [record] if route == "acp_list_agents" else {})
+
+    def probe(args, **kwargs):
+        assert args == [str(cli), "--data-dir", str(herdr_runtime.data_dir),
+                        "--runtime", "server", "status", "--json"]
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"candidates": [{
+            "chosen": True, "pid": selected_pid, "state": "ready", "runtime": "server",
+            "capabilities": ["run", "run_lookup"],
+        }]}).encode())
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    monkeypatch.setattr(terminal, "_codex_developer_instructions", lambda *args: "Original developer policy")
+    rule = "Project workers: qoder"
+    launch = herdr_runtime.prepare_herdr_launch("codex", tmp_path, {"PATH": str(tmp_path)}, work_mode=rule)
+    instructions = tomllib.loads(launch["argv"][-1])["developer_instructions"]
+    assert instructions.startswith("Original developer policy\n\n" + rule + "\n\n")
+    assert "CODEG_TOKEN" not in launch["env"]
+    if selected_pid == herdr_runtime.external_pid:
+        assert launch["env"]["TETHER_CODEG_CLI"] == str(cli)
+        assert launch["env"]["TETHER_CODEG_DATA_DIR"] == str(herdr_runtime.data_dir)
+        assert launch["env"]["TETHER_CODEG_WORKSPACE"] == str(tmp_path)
+        assert "--permissions wait" in instructions
+    else:
+        assert "TETHER_CODEG_CLI" not in launch["env"]
+        assert "no authorized CodeG CLI runtime" in instructions
+
+
+def test_herdr_qoder_uses_explicit_codeg_binary_with_parallel_installations(
+        herdr_runtime, tmp_path, monkeypatch):
+    suffix = ".exe" if os.name == "nt" else ""
+    (tmp_path / ("qodercli" + suffix)).touch(mode=0o700)
+    qodercn = tmp_path / ("qoderclicn" + suffix)
+    qodercn.touch(mode=0o700)
+    record = {"agent_type": "qoder", "enabled": True, "available": True, "env": {}}
+    monkeypatch.setattr(herdr_runtime, "_api_post",
+                        lambda route, *_args: [record] if route == "acp_list_agents" else {})
+
+    rule = "Project workers: codex"
+    launch = herdr_runtime.prepare_herdr_launch(
+        "qoder", tmp_path, {"PATH": str(tmp_path), "TETHER_CODEG_QODER_CLI": str(qodercn)}, work_mode=rule,
+    )
+    assert launch["command"] == str(qodercn.resolve())
+    assert launch["argv"][:2] == [str(qodercn.resolve()), "--append-system-prompt"]
+    assert launch["argv"][2].startswith(rule + "\n\n")
 
 
 @pytest.mark.parametrize("agent_type", ["deepseek", "qwen_code", "open_claw", "Codex", ""])

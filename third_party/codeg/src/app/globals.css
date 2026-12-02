@@ -1746,55 +1746,6 @@
   overscroll-behavior: contain;
 }
 
-.tether-explorer-tree {
-  --tether-tree-indent: 14px;
-  --tether-tree-inset: 6px;
-  --tether-tree-row-height: 26px;
-  font-family: var(--font-sans);
-  font-size: 13px;
-}
-
-.tether-explorer-tree-row,
-.tether-explorer-tree-header {
-  width: 100%;
-  min-width: 0;
-  height: var(--tether-tree-row-height);
-  line-height: var(--tether-tree-row-height);
-  padding-block: 0;
-  gap: 7px;
-  border-radius: var(--tether-radius-control);
-  white-space: nowrap;
-  contain: layout style;
-}
-
-.tether-explorer-tree-row {
-  overflow: hidden;
-}
-
-.tether-explorer-tree-row[aria-selected="true"],
-[aria-selected="true"] > .tether-explorer-tree-row {
-  background: var(--accent);
-}
-
-.tether-explorer-tree-chevron {
-  width: 18px;
-  height: 12px;
-  flex: 0 0 18px;
-}
-
-.tether-explorer-tree-icon {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-}
-
-.tether-explorer-tree [data-slot="file-tree-name"] {
-  min-width: 0;
-  flex-shrink: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* Native fallback for containers that cannot use OverlayScrollbars (e.g. virtua) */
 .scrollbar-thin {
   scrollbar-width: thin;
@@ -4289,4 +4240,25 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   [data-sonner-toast][data-styled="true"]
   [data-description] {
   color: var(--muted-foreground);
+}
+
+/* Multi-Agent detail sections and their embedded panels. */
+@supports (background-color: color-mix(in srgb, white, black)) {
+  .tether-agent-detail {
+    --tether-agent-detail-card: color-mix(in srgb, var(--background) 94.5%, black);
+    --tether-agent-detail-inset: color-mix(in srgb, var(--background) 91%, black);
+  }
+
+  .dark .tether-agent-detail {
+    --tether-agent-detail-card: color-mix(in srgb, var(--background) 86%, black);
+    --tether-agent-detail-inset: color-mix(in srgb, var(--background) 78%, black);
+  }
+
+  .tether-agent-detail .tether-agent-detail-card {
+    background-color: var(--tether-agent-detail-card);
+  }
+
+  .tether-agent-detail .tether-agent-detail-inset {
+    background-color: var(--tether-agent-detail-inset);
+  }
 }

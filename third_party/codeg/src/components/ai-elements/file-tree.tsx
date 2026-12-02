@@ -9,11 +9,8 @@ import {
 } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 import { ChevronRightIcon } from "lucide-react"
-import {
-  TetherFileIcon,
-  TetherFolderCloseIcon,
-  TetherFolderOpenIcon,
-} from "@/components/icons/tether-icons"
+import { TetherFileIcon } from "@/components/icons/tether-icons"
+import { TetherEntryIcon } from "@/components/icons/tether-entry-icon"
 import {
   createContext,
   useCallback,
@@ -293,7 +290,6 @@ export const FileTreeFolder = ({
   } = useContext(FileTreeContext)
   const isExpanded = expandedPaths.has(path)
   const isSelected = selectedPath === path
-  const FolderIcon = isExpanded ? TetherFolderOpenIcon : TetherFolderCloseIcon
 
   const handleOpenChange = useCallback(() => {
     togglePath(path)
@@ -362,14 +358,14 @@ export const FileTreeFolder = ({
           )}
         />
         {explorer && (
-          <FolderIcon
-            className={cn(
-              "tether-explorer-tree-icon text-muted-foreground",
-              iconClassName
-            )}
+          <TetherEntryIcon
+            name={name}
+            directory
+            open={isExpanded}
+            className={cn("tether-explorer-tree-icon", iconClassName)}
           />
         )}
-        <FileTreeName className={nameClassName}>{name}</FileTreeName>
+        <FileTreeName className={nameClassName} title={explorer ? name : undefined}>{name}</FileTreeName>
         {suffix ? (
           <span
             className={cn(
@@ -511,16 +507,11 @@ export const FileTreeFile = ({
           <>
             {explorer && <span aria-hidden className="tether-explorer-tree-chevron" />}
             <FileTreeIcon>
-              {icon ?? (
-                <TetherFileIcon
-                  className={cn(
-                    "size-4 text-muted-foreground",
-                    explorer && "tether-explorer-tree-icon"
-                  )}
-                />
-              )}
+              {icon ?? (explorer
+                ? <TetherEntryIcon name={name} className="tether-explorer-tree-icon" />
+                : <TetherFileIcon className="size-4 text-muted-foreground" />)}
             </FileTreeIcon>
-            <FileTreeName>{name}</FileTreeName>
+            <FileTreeName title={explorer ? name : undefined}>{name}</FileTreeName>
           </>
         )}
         {actions ? <FileTreeActions>{actions}</FileTreeActions> : null}

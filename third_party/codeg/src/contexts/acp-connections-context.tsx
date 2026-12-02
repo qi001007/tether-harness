@@ -1,5 +1,7 @@
 "use client"
 
+import { conversationMode, workModeText } from "@/lib/tether-work-modes"
+import { connectWithWorkMode } from "@/lib/native-dsh"
 import {
   createContext,
   useCallback,
@@ -7466,7 +7468,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // re-open (the snapshot frame doesn't carry a `session_modes` event,
         // so the apply-on-event hook never fired).
         const savedPrefs = getSavedPrefsForConnect(agentType)
-        const connectionId = await acpConnect(
+        const workMode = conversationMode(contextKey, conversationId)
+        const connectionId = workMode && (agentType === "codex" || agentType === "deepseek")
+          ? await connectWithWorkMode({
+              agentType, workingDir, sessionId,
+              preferredModeId: savedPrefs.modeId,
+              preferredConfigValues: savedPrefs.configValues,
+              instructions: workModeText(workMode, true),
+              ...(workMode.id === "super" ? { superWorkers: workMode.workers ?? [] } : {}),
+            })
+          : await acpConnect(
           agentType,
           workingDir,
           sessionId,

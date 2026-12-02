@@ -46,17 +46,19 @@ async function main() {
       const settingsFlow = `if (panel) {
       const labels = panel.split('>').map((value) => value.trim()).filter(Boolean)
       for (const label of labels) {
-        await mainWindow.webContents.executeJavaScript(\`(() => { const buttons = [...document.querySelectorAll('button')]; const b = buttons.find((x) => x.getAttribute('aria-label') === \${JSON.stringify(label)} || x.title === \${JSON.stringify(label)} || x.innerText.trim() === \${JSON.stringify(label)}) || buttons.find((x) => x.innerText.includes(\${JSON.stringify(label)})); if (b) b.click(); return !!b })()\`)
+        const target = panelWindows.get('settings') || mainWindow
+        await target.webContents.executeJavaScript(\`(() => { const buttons = [...document.querySelectorAll('button')]; const b = buttons.find((x) => x.getAttribute('aria-label') === \${JSON.stringify(label)} || x.title === \${JSON.stringify(label)} || x.innerText.trim() === \${JSON.stringify(label)}) || buttons.find((x) => x.innerText.includes(\${JSON.stringify(label)})); if (b) b.click(); return !!b })()\`)
         await new Promise((resolve) => setTimeout(resolve, 500))
       }
       await new Promise((resolve) => setTimeout(resolve, shotPanelDelay))
     }`
-      const panelStart = source.indexOf('    if (panel) {', source.indexOf('if (shotPath)'))
-      const panelEnd = source.indexOf('    if (row) {', panelStart)
+      const panelStart = source.indexOf("    if (panel === 'settings') {", source.indexOf('if (shotPath)'))
+      const panelEnd = source.indexOf("    const settingsWindow = panelWindows.get('settings')", panelStart)
       if (panelStart < 0 || panelEnd < panelStart) throw new Error('QA expected the existing panel-selection flow')
       source = source.slice(0, panelStart) + '    ' + settingsFlow + '\n' + source.slice(panelEnd)
       const updateCheck = `hasUpdateCenter: (document.querySelector('#root')?.innerText || '').includes('更新中心')`
-      const settingsCheck = `hasUpdateCenter: (() => { const dialog = document.querySelector('[role="dialog"][aria-label="设置"]'); return !!dialog && [...dialog.querySelectorAll('[aria-current="page"]')].some((item) => item.innerText.trim() === '更新') })(), hasAppUpdateRow: (() => { const dialog = document.querySelector('[role="dialog"][aria-label="设置"]'); return !!dialog && dialog.innerText.includes('APP') })(), hasNodeUpdateRow: (() => { const dialog = document.querySelector('[role="dialog"][aria-label="设置"]'); return !!dialog && dialog.innerText.includes('Node') })(), hasDshPluginUpdateRow: (() => { const dialog = document.querySelector('[role="dialog"][aria-label="设置"]'); return !!dialog && dialog.innerText.includes('插件') })()`
+      const settingsPanel = `document.querySelector('[role="dialog"][aria-label="设置"]') || (new URLSearchParams(location.search).get('tether_window') === 'settings' && document.querySelector('#root'))`
+      const settingsCheck = `hasUpdateCenter: (() => { const dialog = ${settingsPanel}; return !!dialog && [...dialog.querySelectorAll('[aria-current="page"]')].some((item) => item.innerText.trim() === '更新') })(), hasAppUpdateRow: (() => { const dialog = ${settingsPanel}; return !!dialog && dialog.innerText.includes('APP') })(), hasNodeUpdateRow: (() => { const dialog = ${settingsPanel}; return !!dialog && dialog.innerText.includes('Node') })(), hasDshPluginUpdateRow: (() => { const dialog = ${settingsPanel}; return !!dialog && dialog.innerText.includes('插件') })()`
       if (!source.includes(updateCheck)) throw new Error('QA expected the current update-center DOM check')
       source = source.replace(updateCheck, settingsCheck)
       fs.writeFileSync(destination, source)

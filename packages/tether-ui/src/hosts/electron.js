@@ -60,7 +60,12 @@ export function createElectronHost({ apiBase = '' } = {}) {
       enrollLocalDevice: () => window.tetherApp.workbenchEnrollLocalDevice(),
       logout: () => window.tetherApp.workbenchLogout(),
       onLoginResult: (callback) => window.tetherApp.onWorkbenchLoginResult(callback),
-      catalog: (targetId) => window.tetherApp.workbenchCatalog(targetId),
+      onLocalNodeReady: (callback) => window.tetherApp.onLocalNodeReady?.(callback),
+      catalog: async (targetId) => {
+        const result = await window.tetherApp.workbenchCatalog(targetId)
+        if (result?.ok === false) throw Object.assign(new Error('无法读取目标节点的服务目录。'), result)
+        return result
+      },
       open: (targetId, serviceId) => window.tetherApp.workbenchOpen(targetId, serviceId),
       accountStatus: (targetId, instance, grantId) => window.tetherApp.workbenchAccountStatus(targetId, instance, grantId),
       openLegacyCodeg: (targetId) => window.tetherApp.workbenchOpenLegacyCodeg(targetId),

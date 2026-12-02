@@ -81,6 +81,17 @@ beforeEach(() => {
 })
 
 describe("native DeepSeek host bridge", () => {
+  it("forks only the selected conversation, project and persisted turn", async () => {
+    const { sent } = installPreload(() => ({ ok: true, data: creation(9) }))
+    const mod = await load()
+    expect(mod.hasNativeDshBridge()).toBe(true)
+    await mod.forkNativeDshConversation(7, 3, "turn-1")
+    expect(sent).toMatchObject([{ command: "native_dsh_fork", args: {
+      conversationId: 7, folderId: 3, turnId: "turn-1",
+    } }])
+    expect(transport.calls).toEqual([])
+  })
+
   it("routes every command through the preload bridge, never the transport", async () => {
     const { sent } = installPreload((request) =>
       request.command === "native_dsh_create"

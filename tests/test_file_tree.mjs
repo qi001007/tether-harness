@@ -26,6 +26,7 @@ const sandbox = {
   h: (type, props, ...children) => ({ type, props: props || {}, children }),
   React: { cloneElement: (element, props) => ({ ...element, props: { ...element.props, ...props } }) },
   Glyph: () => null,
+  EntryIcon: () => null,
   Native: {
     IconChevronDownOutlineRegular: () => null,
     IconChevronRightOutlineRegular: () => null,

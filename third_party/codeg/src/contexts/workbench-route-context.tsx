@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react"
 import type { AgentType } from "@/lib/types"
+import { TETHER_AGENT_CONFIGURATION } from "@/lib/tether-settings-routing"
 
 /**
  * The view occupying the main content region. `"conversations"` is the default
@@ -29,7 +30,7 @@ export type WorkbenchRouteId =
   | "tokenUsage"
   | "canvas"
 
-export type AgentsHomeConfigTab = "agent" | "providers" | "mcp" | "skills"
+export type AgentsHomeConfigTab = "agent" | "providers" | "mcp" | "skills" | "configuration"
 
 interface WorkbenchRouteContextValue {
   routeId: WorkbenchRouteId
@@ -101,6 +102,15 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
     const params = new URLSearchParams(window.location.search)
     if (params.get("tether_home") === "1") {
       setRouteId("agents")
+      if (params.get("tether_config") === "1") {
+        const agent = params.get("agent")
+        setRequestedAgentType(agent as AgentType | null)
+        setRequestedConfigTab("configuration")
+        const url = new URL(window.location.href)
+        url.searchParams.delete("tether_config")
+        url.searchParams.delete("agent")
+        window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash)
+      }
     }
     setRouteHydrated(true)
 
@@ -112,8 +122,20 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
         setRouteId("agents")
       }
     }
+    const onConfiguration = (event: Event) => {
+      event.preventDefault()
+      const { detail } = event as CustomEvent<AgentType | undefined>
+      setRequestedAgentType(typeof detail === "string" ? detail : null)
+      setRequestedTargetGroup(null)
+      setRequestedConfigTab("configuration")
+      setRouteId("agents")
+    }
     window.addEventListener("message", onMessage)
-    return () => window.removeEventListener("message", onMessage)
+    window.addEventListener(TETHER_AGENT_CONFIGURATION, onConfiguration)
+    return () => {
+      window.removeEventListener("message", onMessage)
+      window.removeEventListener(TETHER_AGENT_CONFIGURATION, onConfiguration)
+    }
   }, [])
 
   useEffect(() => {

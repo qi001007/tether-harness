@@ -151,6 +151,10 @@ async function nativeCall<T>(
   }
 }
 
+export function connectWithWorkMode(args: Record<string, unknown>) {
+  return nativeCall<string>("native_work_mode_connect", args)
+}
+
 export function nativeDshError(error: unknown, locale: string): string {
   const appError = extractAppCommandError(error)
   if (appError?.code === "upgrade_required" && locale.startsWith("zh")) {
@@ -246,6 +250,21 @@ export function createNativeDshConversation(folderId: number) {
 
 export function prepareStructuredDshConversation(folderId: number) {
   return nativeCall<NativeDshCreation>("native_dsh_prepare", { folderId })
+}
+
+export function hasNativeDshBridge(): boolean {
+  return !!nativeDshBridge()
+}
+
+export function forkNativeDshConversation(conversationId: number, folderId: number, turnId: string) {
+  return nativeCall<{
+    session: Pick<NativeDshSession, "sessionId" | "workspaceId" | "projectPath">
+    conversationId: number
+  }>("native_dsh_fork", {
+    conversationId,
+    folderId,
+    turnId,
+  })
 }
 
 // A new empty DeepSeek draft must become exactly one native session. Keying the

@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
+import { clearTasksFocus, peekTasksFocus } from "@/lib/workbench-focus"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import enMessages from "@/i18n/messages/en.json"
@@ -21,6 +22,7 @@ type MockAgent = Pick<AcpAgentInfo, "agent_type" | "name" | "enabled" | "availab
 const herdrProbe = vi.fn()
 const herdrCapabilities = {
   herdr_installed: true, herdr_pending_panes: 1, herdr_empty_workspace: 1, herdr_native_agent_start: 1,
+  herdr_work_mode_agents: ["codex", "qoder"],
 }
 
 vi.mock("@/lib/transport", async (importOriginal) => ({
@@ -59,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   openSplitTerminals: vi.fn(),
   openHerdrTab: vi.fn(async () => true),
   openConversations: vi.fn(),
+  setRoute: vi.fn(),
   clearRequestedConfigTab: vi.fn(),
   listModelProviders: vi.fn(async () => []),
   createModelProvider: vi.fn(async () => ({ id: 99 })),
@@ -99,6 +102,7 @@ vi.mock("@/contexts/tab-context", () => ({
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({
+    setRoute: mocks.setRoute,
     openConversations: mocks.openConversations,
     requestedAgentType: null,
     requestedProjectId: mocks.requestedProjectId,
@@ -239,7 +243,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   delete window.__tetherHostCapabilities
   window.history.replaceState({}, "", "/workspace")
-  mocks.openNewConversationTab.mockReset()
+  mocks.openNewConversationTab.mockReset().mockReturnValue({ tabId: "draft-1" })
   mocks.openTerminalTab.mockReset()
   mocks.openSplitTerminals.mockReset()
   mocks.openHerdrTab.mockReset()
@@ -380,6 +384,16 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     )
     expect(mocks.openConversations).toHaveBeenCalledTimes(3)
     expect(window.location.hash).toBe("")
+  })
+
+  it("opens the native task board on the selected Super Agent project", () => {
+    mocks.requestedProjectId = mocks.otherProject.id
+    renderHome()
+    fireEvent.click(screen.getByRole("radio", { name: "Super Agent" }))
+    fireEvent.click(screen.getByRole("button", { name: "项目任务看板" }))
+    expect(mocks.setRoute).toHaveBeenCalledWith("tasks")
+    expect(peekTasksFocus()?.folderId).toBe(mocks.otherProject.id)
+    clearTasksFocus(peekTasksFocus())
   })
 
   it("keeps all launch modes disabled until a native project is selected", () => {
@@ -528,7 +542,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
   })
 
   it.each([
-    { available: false, key: "", status: "未装" },
+    { available: false, key: "", status: "目标平台不支持" },
     { available: true, key: "", status: "需配置 API Key" },
     { available: true, key: "test-key", status: "可用" },
   ])("shows DeepSeek status $status before selection", async ({ available, key, status }) => {
@@ -554,9 +568,21 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     }
 
     fireEvent.click(deepseek)
-    expect(screen.getByText(available ? status : "未安装")).toBeInTheDocument()
+    expect(screen.getAllByText(status).length).toBeGreaterThan(0)
   })
 
+  it("keeps disabled user-defined agents in the launch directory without enabling launch", async () => {
+    mocks.extraAgents = [{
+      ...mocks.agent, agent_type: "custom:team-review", name: "Team Review", enabled: false,
+    }]
+    renderHome("en")
+    const custom = screen.getByRole("button", { name: /Team Review.*Disabled/ })
+    fireEvent.click(custom)
+    expect(screen.getByRole("button", { name: "Structured" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Terminal" })).toBeDisabled()
+    await waitFor(() => expect(mocks.acpPreflight).toHaveBeenCalled())
+    expect(mocks.acpPreflight).not.toHaveBeenCalledWith("custom:team-review", expect.anything())
+  })
   it("keeps structured launch closed and launches nothing while preflight is pending or fails", async () => {
     let resolvePreflight: ((value: PreflightResult) => void) | null = null
     mocks.acpPreflight.mockImplementationOnce(
@@ -1055,7 +1081,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     expect(mocks.createModelProvider).not.toHaveBeenCalled()
   })
 
-  it("opens the Herdr workspace from Claude Code without a vendor CLI and from DeepSeek Harness", async () => {
+  it("explains unavailable work modes and ACP-only agents before Herdr launch", async () => {
     const previousAgent = mocks.agent
     mocks.agent = { ...previousAgent, agent_type: "claude_code", name: "Claude Code" }
     mocks.extraAgents = [
@@ -1082,19 +1108,15 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       renderHome()
       await screen.findByText("预检未通过")
       const claude = await screen.findByRole("button", { name: "Herdr" })
-      expect(claude).toBeEnabled()
+      await waitFor(() => expect(claude).toHaveAttribute("title", "此 Agent 暂不支持 Herdr 工作模式"))
+      expect(claude).toBeDisabled()
       fireEvent.click(claude)
-      await waitFor(() => expect(mocks.openConversations).toHaveBeenCalledTimes(1))
 
       fireEvent.click(screen.getByRole("button", { name: /DeepSeek Harness/ }))
       const deepseek = await screen.findByRole("button", { name: "Herdr" })
-      expect(deepseek).toBeEnabled()
-      fireEvent.click(deepseek)
-      await waitFor(() => expect(mocks.openConversations).toHaveBeenCalledTimes(2))
-      expect(mocks.openHerdrTab.mock.calls.map((call) => call.slice(0, 3))).toEqual([
-        [mocks.project.id, mocks.project.path, "claude_code"],
-        [mocks.project.id, mocks.project.path, "deepseek"],
-      ])
+      expect(deepseek).toBeDisabled()
+      expect(deepseek).toHaveAttribute("title", "此 Agent 不支持 Herdr 交互终端")
+      expect(mocks.openHerdrTab).not.toHaveBeenCalled()
     } finally {
       mocks.agent = previousAgent
       delete (window as unknown as { __tetherEmbeddedHost?: boolean }).__tetherEmbeddedHost
@@ -1118,7 +1140,8 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
         mocks.project.id,
         mocks.project.path,
         "codex",
-        undefined
+        undefined,
+        expect.objectContaining({ id: "default" })
       )
       expect(window.location.hash).toBe("")
       await waitFor(() => expect(mocks.openConversations).toHaveBeenCalledOnce())
@@ -1133,6 +1156,45 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       } catch {
         // ignore
       }
+    }
+  })
+
+  it("opens the installed Antigravity CLI through the target without installing a second ACP server", async () => {
+    const previousAgent = mocks.agent
+    mocks.agent = { ...previousAgent, agent_type: "antigravity", name: "Google Antigravity",
+      available: false, distribution_type: "binary" }
+    vi.stubGlobal("__tetherEmbeddedHost", true)
+    const path = "C:/Tools/Antigravity/agy.exe"
+    const calls = vi.fn()
+    const listeners = new Set<(reply: unknown) => void>()
+    vi.stubGlobal("__tetherNodeCliBridge", {
+      send(request: { id: string; command: string; args: unknown }) {
+        calls(request.command, request.args)
+        for (const listener of listeners) listener({
+          id: request.id, ok: true, data: request.command === "list" ? [{
+            id: "antigravity", name: "Google Antigravity", available: true,
+            antigravity: { cli_path: path, ide_path: "", legacy_acp_path: "", install_dir: "" },
+          }] : { terminalId: "fixture" },
+        })
+      },
+      onReply(listener: (reply: unknown) => void) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    })
+    try {
+      renderHome("en")
+      expect(await screen.findByText(path)).toBeInTheDocument()
+      expect(screen.getByText("CLI installed")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: /^Install$/ })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: /^Terminal$/ }))
+      expect(calls).toHaveBeenCalledWith("open", {
+        agentId: "antigravity", cwd: mocks.project.path, folderId: mocks.project.id,
+      })
+      expect(mocks.openTerminalTab).not.toHaveBeenCalled()
+    } finally {
+      mocks.agent = previousAgent
+      window.sessionStorage.removeItem("tether_embedded_host")
     }
   })
 

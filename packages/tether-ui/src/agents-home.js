@@ -2,7 +2,7 @@ import { AGENT_ICONS } from './agent-icons.js'
 import { AgentAccountsPanel } from './agent-accounts-panel.js'
 
 export function AgentHome({ React, Glyph, C, post, device, catalog, harnesses = [], panes = [], loading = false, error = '',
-  installing = '', onInstall, onOpen, onOpenCatalog, onOpenPane, onClosePane, onLoginTerminal }) {
+  installing = '', onInstall, onOpen, onOpenCatalog, onOpenPane, onClosePane }) {
   const h = React.createElement
   const agents = (catalog && catalog.agents) || []
   const installed = agents.filter((agent) => agent.available)
@@ -25,7 +25,7 @@ export function AgentHome({ React, Glyph, C, post, device, catalog, harnesses = 
     return hay.includes(String(agent.id || '').toLowerCase()) || hay.includes(String(agent.name || '').toLowerCase())
   })
   const actions = (agent) => {
-    if (!agent) return []
+    if (!agent || agent.enabled === false) return []
     if (!agent.available) {
       return agent.install && agent.install.kind === 'npm'
         ? [{ id: 'install', label: '安装', icon: 'plus', primary: true }] : []
@@ -59,7 +59,8 @@ export function AgentHome({ React, Glyph, C, post, device, catalog, harnesses = 
       h('span', { style: { minWidth: 0, display: 'grid', gap: 1, flex: '1 1 auto' } },
         h('span', { style: { fontSize: 12.5, fontWeight: active ? 600 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, agent.name),
         agent.version ? h('span', { style: { fontSize: 10, color: C.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, agent.version) : null),
-      agent.available ? null : h('span', { style: { fontSize: 10, color: '#d97706', flex: '0 0 auto' } }, '未装'))
+      agent.enabled !== false && agent.available ? null
+        : h('span', { style: { fontSize: 10, color: '#d97706', flex: '0 0 auto' } }, agent.enabled === false ? '已禁用' : '未装'))
   }
   const actionTile = (agent, action) => h('button', {
     key: action.id, type: 'button',
@@ -97,7 +98,7 @@ export function AgentHome({ React, Glyph, C, post, device, catalog, harnesses = 
       h('div', { style: { minWidth: 0 } },
         h('div', { style: { fontSize: 19, fontWeight: 600 } }, selected.name),
         h('div', { style: { fontSize: 11, color: C.mute } }, selected.version || '—')),
-      h('button', { type: 'button', title: 'Agent 目录', 'aria-label': 'Agent 设置', onClick: onOpenCatalog,
+      h('button', { type: 'button', title: 'CLI 目录', 'aria-label': 'CLI 目录', disabled: !device, onClick: onOpenCatalog,
         style: { ...ghost, height: 30, width: 30, padding: 0, marginLeft: 'auto', display: 'grid', placeItems: 'center', flex: '0 0 auto' } },
         h(Glyph, { name: 'gear', size: 14 }))),
     h('div', { style: { display: 'grid', gap: 8, gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))' } },
@@ -106,13 +107,11 @@ export function AgentHome({ React, Glyph, C, post, device, catalog, harnesses = 
       info('版本', selected.version || '—'),
       info('工作目录', selected.cwd || '默认工作区', true),
       info('来源', selected.source === 'detected' ? '已检测' : selected.source === 'builtin' ? '内置' : (selected.source || '—')),
-      info('账号', selected.accounts ? '多账号' : '—'),
       h('div', { style: { gridColumn: '1 / -1' } }, info('命令', selected.command || '—', true)))) : h('div', { style: { ...card, display: 'grid', placeItems: 'center', color: C.mute, fontSize: 12 } },
     loading ? '…' : '')
-  const accounts = selected && selected.accounts
+  const accounts = selected
     ? h('div', { style: { ...card, padding: 14, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 } },
-      h(AgentAccountsPanel, { key: selected.id, React, Glyph, post, C, device, agent: selected,
-        onLoginTerminal: (target, command, argv) => onLoginTerminal && onLoginTerminal(target, command, argv) }))
+      h(AgentAccountsPanel, { key: selected.id, React, Glyph, post, C, device, agent: selected }))
     : null
   const quickAction = (agent, action) => h('button', {
     key: action.id, type: 'button', title: action.label, 'aria-label': action.label,

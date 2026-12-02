@@ -4,6 +4,7 @@ import type {
   FolderGroupDetail,
   SidebarLayoutEntry,
 } from "@/lib/types"
+import type { ProjectTerminal } from "@/stores/tab-store"
 import {
   DEFAULT_SECTION_ORDER,
   normalizeSectionOrder,
@@ -1092,6 +1093,7 @@ export type SidebarRow =
   | FolderHeaderRow
   | RootGroupHeaderRow
   | ConversationRow
+  | { kind: "terminal"; terminal: ProjectTerminal; depth: number }
   | EmptyHintRow
   | ChatsEmptyRow
   | FoldersEmptyRow
@@ -1249,6 +1251,7 @@ export function buildRows(args: {
   pinnedExpanded: boolean
   orderedFolderIds: readonly number[]
   byFolder: Map<number, DbConversationSummary[]>
+  projectTerminals?: readonly ProjectTerminal[]
   folderExpanded: Record<number, boolean>
   folderTotalCounts: Map<number, number>
   foldersExpanded: boolean
@@ -1330,6 +1333,7 @@ export function buildRows(args: {
     pinnedExpanded,
     orderedFolderIds,
     byFolder,
+    projectTerminals = [],
     folderExpanded,
     folderTotalCounts,
     foldersExpanded,
@@ -1350,6 +1354,14 @@ export function buildRows(args: {
     hideEmptyFolders = false,
   } = args
   const rows: SidebarRow[] = []
+  const terminalsByFolder = new Map<number, ProjectTerminal[]>()
+  if (!hideEmptyFolders) {
+    for (const terminal of projectTerminals) {
+      const entries = terminalsByFolder.get(terminal.folderId)
+      if (entries) entries.push(terminal)
+      else terminalsByFolder.set(terminal.folderId, [terminal])
+    }
+  }
 
   // Under `hideEmptyFolders`: does this display bucket hold any row, and does
   // this folder entry — a container counts its worktrees too — hold any?
@@ -1391,7 +1403,8 @@ export function buildRows(args: {
   // renderer derives its indent from the folder id (worktree/container → 1).
   const pushFolderBody = (folderId: number, baseDepth: number) => {
     const convs = byFolder.get(folderId)
-    if (!convs || convs.length === 0) {
+    const terminals = terminalsByFolder.get(folderId)
+    if (!convs?.length && !terminals?.length) {
       rows.push({
         kind: "empty",
         folderId,
@@ -1399,7 +1412,7 @@ export function buildRows(args: {
       })
       return
     }
-    for (const conv of convs) {
+    for (const conv of convs ?? []) {
       pushConversationRow(
         rows,
         conv,
@@ -1408,6 +1421,9 @@ export function buildRows(args: {
         childrenByParent,
         childrenLoading
       )
+    }
+    for (const terminal of terminals ?? []) {
+      rows.push({ kind: "terminal", terminal, depth: baseDepth })
     }
   }
 

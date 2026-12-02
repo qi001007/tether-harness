@@ -1,6 +1,15 @@
 import { useMemo } from "react"
 import { toast } from "sonner"
-import { herdrCall, herdrError, isHerdrConnectionError, type HerdrPoll } from "@/lib/terminal/herdr"
+import {
+  callProjectTerminalIndex,
+  canSyncProjectTerminals,
+  herdrCall,
+  herdrError,
+  isHerdrConnectionError,
+  type HerdrPoll,
+} from "@/lib/terminal/herdr"
+import type { HerdrTerminalStatus } from "@/lib/terminal/herdr"
+import { workModeText, type WorkMode } from "@/lib/tether-work-modes"
 import { extractAppCommandError, isNotFoundError } from "@/lib/app-error"
 import {
   folderScope,
@@ -19,6 +28,7 @@ import {
   terminalSnapshot,
 } from "@/lib/api"
 import { randomUUID } from "@/lib/utils"
+import { getActiveRemoteConnectionId } from "@/lib/transport"
 import { resolveDefaultAgent } from "@/lib/resolve-default-agent"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
@@ -98,6 +108,7 @@ export interface TabItemInternal {
   terminalShell?: string
   terminalHerdr?: boolean
   terminalInitialCommand?: string
+  terminalAttachOnly?: boolean
   status?: ConversationStatus
   /**
    * Marks `agentType` as a system best-guess that should be replaced once
@@ -128,6 +139,18 @@ export interface TabItemInternal {
 }
 
 export type TabItem = TabItemInternal
+
+export interface ProjectTerminal {
+  id: string
+  folderId: number
+  workingDir: string
+  agentType: AgentType
+  title: string
+  terminalId: string
+  terminalHerdr?: boolean
+  terminalNodePty?: boolean
+  shared?: boolean
+}
 
 interface DraftRetargetRequest {
   tabId: string
@@ -168,6 +191,15 @@ export interface TabLabels {
 }
 
 export interface TabStoreState {
+  projectTerminals: ProjectTerminal[]
+  projectTerminalBackend: string
+  herdrTerminalStatus: Record<string, HerdrTerminalStatus>
+  setHerdrTerminalStatus: (terminalId: string, status?: HerdrTerminalStatus) => void
+  syncProjectTerminals: (publishLocal?: boolean) => Promise<void>
+  registerProjectTerminal: (terminalId: string) => void
+  reopenProjectTerminal: (id: string) => void
+  stopProjectTerminal: (id: string) => Promise<void>
+  restartTerminalTab: (id: string) => void
   rawTabs: TabItemInternal[]
   activeTabId: string | null
   previewReplacedTabIds: string[]
@@ -311,7 +343,8 @@ export interface TabStoreState {
     folderId: number,
     workingDir: string,
     agentType?: AgentType,
-    targetGroup?: string
+    targetGroup?: string,
+    workMode?: WorkMode
   ) => Promise<boolean>
   openTerminalTab: (
     folderId: number,
@@ -323,6 +356,7 @@ export interface TabStoreState {
       shell?: string
       herdrSession?: string
       targetGroup?: string
+      existing?: ProjectTerminal
     }
   ) => { tabId: string; terminalId: string }
   openSplitTerminals: (
@@ -946,7 +980,9 @@ function readPersistedGroupState(): {
       const parsed = JSON.parse(raw) as Record<string, unknown>
       if (parsed && isLayoutNode(parsed.layout)) {
         pendingRestoreDrafts = sanitizeDrafts(parsed.drafts)
-        pendingRestoreTerminals = sanitizeTerminalTabs(parsed.terminals)
+        if ((parsed.terminalBackend ?? "local") === terminalBackend()) {
+          pendingRestoreTerminals = sanitizeTerminalTabs(parsed.terminals)
+        }
         pendingRestoreActiveLocalTab =
           typeof parsed.activeLocalTab === "string"
             ? parsed.activeLocalTab
@@ -1078,6 +1114,7 @@ function persistGroupState() {
     tileByGroup: normal.tileByGroup,
     drafts,
     terminals,
+    terminalBackend: terminalBackend(),
     // Bound conversation focus rides the synced `opened_tabs.is_active`.
     activeLocalTab: activeTab?.conversationId === null ? activeTab.id : null,
     activeDraft:
@@ -1107,7 +1144,7 @@ async function isHerdrSessionAlive(sessionId?: string): Promise<boolean> {
   try {
     const frame = await herdrCall<HerdrPoll>("poll", {
       session_id: sessionId,
-      since: 0,
+      since: Number.MAX_SAFE_INTEGER,
     })
     return frame?.closed !== true
   } catch (error) {
@@ -1192,6 +1229,7 @@ function mergeRestoredLocalTabs(
         conversationId: null,
         isPinned: true,
         terminalId: previousTerminalId,
+        terminalAttachOnly: true,
       })
       continue
     }
@@ -1677,9 +1715,91 @@ function resolveAgentForFolder(
   })
 }
 
+function terminalBackend(): string {
+  // Web storage is already isolated by origin (and by target partition in Tether).
+  const remoteId = getActiveRemoteConnectionId()
+  return remoteId == null ? "local" : "remote:" + remoteId
+}
+
+function projectTerminalStorageKey(): string {
+  return "workspace:project-terminals:v1:" + terminalBackend()
+}
+
+function readProjectTerminals(): ProjectTerminal[] {
+  try {
+    const entries: unknown = JSON.parse(localStorage.getItem(projectTerminalStorageKey()) ?? "[]")
+    if (!Array.isArray(entries)) return []
+    return entries.filter((entry): entry is ProjectTerminal =>
+      entry != null &&
+      typeof entry.id === "string" &&
+      Number.isSafeInteger(entry.folderId) && entry.folderId > 0 &&
+      typeof entry.workingDir === "string" &&
+      typeof entry.agentType === "string" &&
+      typeof entry.title === "string" &&
+      typeof entry.terminalId === "string" && entry.terminalId.length > 0 &&
+      (entry.terminalHerdr === undefined || typeof entry.terminalHerdr === "boolean")
+    )
+  } catch {
+    return []
+  }
+}
+
+function saveProjectTerminals(projectTerminals: ProjectTerminal[]) {
+  useTabStore.setState({ projectTerminals })
+  try {
+    localStorage.setItem(projectTerminalStorageKey(), JSON.stringify(projectTerminals))
+  } catch {
+    // A browser without storage can still reopen terminals in this window.
+  }
+}
+
+function rememberProjectTerminal(tab: TabItemInternal) {
+  if (tab.kind !== "terminal" || tab.folderId <= 0 || !tab.terminalId || tab.workingDir === undefined) return
+  const { id, folderId, workingDir, agentType, title, terminalId, terminalHerdr } = tab
+  const current = useTabStore.getState().projectTerminals
+  if (current.some((entry) => entry.id === id && entry.terminalId === terminalId)) return
+  const entry = { id, folderId, workingDir, agentType, title, terminalId, terminalHerdr }
+  saveProjectTerminals([entry, ...current.filter((item) => item.id !== id)])
+}
+
+let projectIndexQueue = Promise.resolve()
+
+function queueProjectIndex(operation: (isCurrent: () => boolean) => Promise<void>) {
+  if (!canSyncProjectTerminals()) return Promise.resolve()
+  const backend = terminalBackend()
+  const isCurrent = () => backend === terminalBackend()
+  const next = projectIndexQueue.then(async () => {
+    if (isCurrent()) await operation(isCurrent)
+  })
+  projectIndexQueue = next.catch(() => {})
+  return next
+}
+
+async function publishProjectTerminal(terminal: ProjectTerminal, isCurrent: () => boolean) {
+  await callProjectTerminalIndex({
+    action: "put",
+    terminal_id: terminal.terminalId,
+    folder_id: terminal.folderId,
+    title: terminal.title,
+    kind: terminal.terminalNodePty ? "node-pty" : terminal.terminalHerdr ? "herdr" : "pty",
+  })
+  if (!isCurrent()) return
+  const entries = useTabStore.getState().projectTerminals
+  if (!entries.includes(terminal)) return
+  saveProjectTerminals(entries.map((entry) => entry === terminal ? { ...entry, shared: true } : entry))
+}
+
+function detachTerminalTab(tab: TabItemInternal) {
+  if (tab.folderId > 0) rememberProjectTerminal(tab)
+  else void stopTabTerminal(tab).catch(() => {})
+}
+
 function initialTabState() {
   return {
     rawTabs: [] as TabItemInternal[],
+    projectTerminals: readProjectTerminals(),
+    projectTerminalBackend: terminalBackend(),
+    herdrTerminalStatus: {} as Record<string, HerdrTerminalStatus>,
     activeTabId: null as string | null,
     previewReplacedTabIds: [] as string[],
     draftRetargetRequests: [] as DraftRetargetRequest[],
@@ -1693,23 +1813,42 @@ function initialTabState() {
   }
 }
 
-async function stopTabTerminal(tab: TabItemInternal) {
+async function stopTabTerminal(tab: Pick<TabItemInternal, "terminalId" | "terminalHerdr"> & {
+  terminalNodePty?: boolean
+}) {
   if (!tab.terminalId) return
-  if (tab.terminalHerdr) {
+  if (tab.terminalNodePty) {
+    const terminalId = tab.terminalId
+    await queueProjectIndex(async () => {
+      await callProjectTerminalIndex({ action: "stop", terminal_id: terminalId })
+    })
+  } else if (tab.terminalHerdr) {
     try {
       await herdrCall("stop", { session_id: tab.terminalId })
     } catch (error) {
-      if (!isNotFoundError(error)) toast.error(herdrError(error))
+      const code = extractAppCommandError(error)?.code
+      if (!isNotFoundError(error) && code !== "session_not_found" && code !== "session_gone") {
+        throw error
+      }
     }
   } else {
     await terminalKill(tab.terminalId)
   }
 }
 
-const herdrStarts = new Set<number>()
+const herdrStarts = new Set<string>()
 
 export const useTabStore = create<TabStoreState>()((set, get) => ({
   ...initialTabState(),
+
+  setHerdrTerminalStatus: (terminalId, status) => {
+    const current = get().herdrTerminalStatus
+    if (current[terminalId] === status || (current[terminalId] === "stopping" && status)) return
+    const next = { ...current }
+    if (status) next[terminalId] = status
+    else delete next[terminalId]
+    set({ herdrTerminalStatus: next })
+  },
 
   openTab: (folderId, conversationId, agentType, pin = false, title, opts) => {
     useFolderTabsStore.getState().activateScope(folderScope(folderId))
@@ -1827,7 +1966,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         pushClosedTab(snapshotConversationTab(closingTab, index))
       }
       if (closingTab.kind === "terminal" && closingTab.terminalId) {
-        void stopTabTerminal(closingTab).catch(() => {})
+        detachTerminalTab(closingTab)
       }
       const next = prevState.rawTabs.filter((t) => t.id !== tabId)
       // A closing draft's composer text is scoped to that tab's key. Drop it —
@@ -1950,7 +2089,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     )
     for (const [tab, slot] of closing) {
       if (tab.kind === "terminal") {
-        void stopTabTerminal(tab).catch(() => {})
+        detachTerminalTab(tab)
       } else {
         pushClosedTab(snapshotConversationTab(tab, slot))
       }
@@ -1964,7 +2103,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       const st = get()
       for (const [tab, slot] of batchCloseSlots(st.rawTabs, isTabInScope)) {
         if (tab.kind === "terminal") {
-          void stopTabTerminal(tab).catch(() => {})
+          detachTerminalTab(tab)
         } else {
           pushClosedTab(snapshotConversationTab(tab, slot))
         }
@@ -1983,7 +2122,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       }
       for (const [tab, slot] of batchCloseSlots(prevState.rawTabs)) {
         if (tab.kind === "terminal") {
-          void stopTabTerminal(tab).catch(() => {})
+          detachTerminalTab(tab)
         } else {
           pushClosedTab(snapshotConversationTab(tab, slot))
         }
@@ -1999,7 +2138,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
     for (const [tab, slot] of batchCloseSlots(prevState.rawTabs)) {
       if (tab.kind === "terminal") {
-        void stopTabTerminal(tab).catch(() => {})
+        detachTerminalTab(tab)
       } else {
         pushClosedTab(snapshotConversationTab(tab, slot))
       }
@@ -2011,12 +2150,24 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   closeTabsByFolder: (folderId) => {
     const prevState = get()
     const remaining = prevState.rawTabs.filter((t) => t.folderId !== folderId)
-    if (remaining.length === prevState.rawTabs.length) return
+    const terminals = prevState.projectTerminals.filter((entry) => entry.folderId === folderId)
+    if (terminals.length > 0) {
+      saveProjectTerminals(prevState.projectTerminals.filter((entry) => entry.folderId !== folderId))
+    }
+    const sessionIds = new Set(terminals.map((entry) => entry.terminalId))
     for (const tab of prevState.rawTabs) {
-      if (tab.folderId === folderId && tab.kind === "terminal" && tab.terminalId) {
+      if (tab.folderId === folderId && tab.kind === "terminal" && tab.terminalId && !sessionIds.has(tab.terminalId)) {
         void stopTabTerminal(tab).catch(() => {})
       }
     }
+    for (const terminal of terminals) void stopTabTerminal(terminal).catch(() => {})
+    for (const { terminalId, terminalNodePty } of terminals) {
+      if (terminalNodePty) continue
+      void queueProjectIndex(async () => {
+        await callProjectTerminalIndex({ action: "remove", terminal_id: terminalId })
+      }).catch(() => {})
+    }
+    if (remaining.length === prevState.rawTabs.length) return
     // Deliberately not recorded for reopen: this runs when the folder itself
     // stops existing (a removed worktree, or the sidebar's "remove folder"),
     // so every tab it drops points at a cwd that is gone.
@@ -2646,17 +2797,36 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
   },
 
-  openHerdrTab: async (folderId, workingDir, agentType, targetGroup) => {
-    if (herdrStarts.has(folderId)) return false
-    herdrStarts.add(folderId)
+  openHerdrTab: async (folderId, workingDir, agentType, targetGroup, workMode) => {
+    const backend = terminalBackend()
+    const startKey = JSON.stringify([backend, folderId])
+    if (herdrStarts.has(startKey)) return false
+    herdrStarts.add(startKey)
     try {
-      const existing = get().rawTabs.find(
-        (tab) => tab.terminalHerdr && tab.folderId === folderId
-      )
+      const matches = (tab: Pick<TabItemInternal, "terminalHerdr" | "folderId">) =>
+        tab.terminalHerdr && tab.folderId === folderId
+      const existing = get().rawTabs.find(matches) ?? get().projectTerminals.find(matches)
       if (existing) {
-        if (await isHerdrSessionAlive(existing.terminalId)) {
-          get().switchTab(existing.id)
+        const status = existing.terminalId ? get().herdrTerminalStatus[existing.terminalId] : undefined
+        if (status === "stopping") return false
+        const mounted = get().rawTabs.some((tab) => tab.id === existing.id)
+        const alive = status !== "closed" && (mounted || await isHerdrSessionAlive(existing.terminalId))
+        if (terminalBackend() !== backend) return false
+        if (alive) {
+          if (get().rawTabs.some((tab) => tab.id === existing.id)) {
+            get().switchTab(existing.id)
+          } else {
+            get().reopenProjectTerminal(existing.id)
+          }
           return true
+        }
+        saveProjectTerminals(get().projectTerminals.filter((item) => item.id !== existing.id))
+        if (existing.terminalId) {
+          const terminalId = existing.terminalId
+          get().setHerdrTerminalStatus(terminalId)
+          void queueProjectIndex(async () => {
+            await callProjectTerminalIndex({ action: "remove", terminal_id: terminalId })
+          }).catch(() => {})
         }
         // Remove stale/dead Herdr tab without calling stop on a dead session,
         // then create a fresh Herdr session below.
@@ -2675,10 +2845,15 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       }
       const { session_id } = await herdrCall<{ session_id: string }>("start", {
         cwd: workingDir, cols: 100, rows: 30,
+        ...(agentType && workMode ? {
+          herdr_agent_type: agentType,
+          herdr_work_mode: workModeText(workMode),
+        } : {}),
       })
       if (typeof session_id !== "string" || !session_id) {
         throw new Error("Herdr did not return a session ID.")
       }
+      if (terminalBackend() !== backend) return false
       get().openTerminalTab(folderId, workingDir, {
         agentType, title: "Herdr", herdrSession: session_id, targetGroup,
       })
@@ -2687,7 +2862,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       toast.error(herdrError(error))
       return false
     } finally {
-      herdrStarts.delete(folderId)
+      herdrStarts.delete(startKey)
     }
   },
 
@@ -2695,19 +2870,21 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     useFolderTabsStore.getState().activateScope(folderScope(folderId))
     const prevState = get()
     const targetGroup = resolveTargetGroup(prevState, options?.targetGroup)
-    const tabId = makeTerminalTabId()
-    const terminalId = options?.herdrSession ?? `tether-tab-${randomUUID()}`
+    const existing = options?.existing
+    const tabId = existing?.id ?? makeTerminalTabId()
+    const terminalId = existing?.terminalId ?? options?.herdrSession ?? `tether-tab-${randomUUID()}`
     const newTab: TabItemInternal = {
       id: tabId,
       kind: "terminal",
       folderId,
       conversationId: null,
-      agentType: options?.agentType ?? "deepseek",
-      title: options?.title ?? "终端",
+      agentType: existing?.agentType ?? options?.agentType ?? "deepseek",
+      title: existing?.title ?? options?.title ?? "终端",
       isPinned: true,
       workingDir,
       terminalId,
-      ...(options?.herdrSession ? { terminalHerdr: true } : {}),
+      ...(existing?.terminalHerdr || options?.herdrSession ? { terminalHerdr: true } : {}),
+      ...(existing ? { terminalAttachOnly: true } : {}),
       ...(options?.shell ? { terminalShell: options.shell } : {}),
       ...(options?.initialCommand
         ? { terminalInitialCommand: options.initialCommand }
@@ -2718,10 +2895,125 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       activeTabId: tabId,
       groupOf: { ...prevState.groupOf, [tabId]: targetGroup },
     })
+    rememberProjectTerminal(newTab)
+    if (!existing && newTab.terminalHerdr) get().registerProjectTerminal(terminalId)
     recomputeTabs()
     runtime.activateConversationPane()
     return { tabId, terminalId }
   },
+
+  reopenProjectTerminal: (id) => {
+    const entry = get().projectTerminals.find((terminal) => terminal.id === id)
+    if (!entry || entry.terminalNodePty) return
+    if (get().rawTabs.some((tab) => tab.id === id)) {
+      get().switchTab(id)
+      return
+    }
+    get().openTerminalTab(entry.folderId, entry.workingDir, { existing: entry })
+  },
+
+  stopProjectTerminal: async (id) => {
+    const entry = get().projectTerminals.find((terminal) => terminal.id === id)
+    if (!entry) return
+    const backend = terminalBackend()
+    if (entry.terminalHerdr) {
+      if (get().herdrTerminalStatus[entry.terminalId] === "stopping") return
+      get().setHerdrTerminalStatus(entry.terminalId, "stopping")
+      if (get().rawTabs.some((tab) => tab.id === id)) get().closeTab(id)
+    }
+    try {
+      await stopTabTerminal(entry)
+      if (!entry.terminalNodePty) {
+        await queueProjectIndex(async () => {
+          try {
+            await callProjectTerminalIndex({ action: "remove", terminal_id: entry.terminalId })
+          } catch (error) {
+            // Old Nodes use device-local terminal shortcuts.
+            if (entry.shared) throw error
+          }
+        })
+      }
+    } catch (error) {
+      if (entry.terminalHerdr && terminalBackend() === backend) get().setHerdrTerminalStatus(entry.terminalId)
+      toast.error(herdrError(error))
+      return
+    }
+    if (terminalBackend() !== backend || !get().projectTerminals.some((terminal) => terminal.terminalId === entry.terminalId)) return
+    if (get().rawTabs.some((tab) => tab.id === id)) get().closeTab(id)
+    if (entry.terminalHerdr) get().setHerdrTerminalStatus(entry.terminalId)
+    saveProjectTerminals(get().projectTerminals.filter((terminal) => terminal.id !== id))
+  },
+
+  restartTerminalTab: (id) => {
+    const previous = get().rawTabs.find((tab) => tab.id === id)
+    if (!previous || previous.kind !== "terminal" || previous.terminalHerdr) return
+    const next = { ...previous, terminalId: `tether-tab-${randomUUID()}`, terminalAttachOnly: false }
+    set({ rawTabs: get().rawTabs.map((tab) => tab === previous ? next : tab) })
+    rememberProjectTerminal(next)
+    if (previous.terminalId) {
+      const terminalId = previous.terminalId
+      void queueProjectIndex(async () => {
+        await callProjectTerminalIndex({ action: "remove", terminal_id: terminalId })
+      }).catch(() => {})
+    }
+    recomputeTabs()
+  },
+
+  registerProjectTerminal: (terminalId) => {
+    void queueProjectIndex(async (isCurrent) => {
+      const entry = get().projectTerminals.find((terminal) => terminal.terminalId === terminalId)
+      if (entry && !entry.shared) await publishProjectTerminal(entry, isCurrent)
+    }).catch(() => {})
+  },
+
+  syncProjectTerminals: (publishLocal = false) => queueProjectIndex(async (isCurrent) => {
+    const result = await callProjectTerminalIndex({ action: "list" })
+    if (!isCurrent() || !Array.isArray(result.terminals)) return
+    const local = get().projectTerminals
+    const localById = new Map(local.map((entry) => [entry.terminalId, entry] as const))
+    const folders = new Map(useAppWorkspaceStore.getState().allFolders.map((folder) => [folder.id, folder] as const))
+    const terminals = new Map<string, ProjectTerminal>()
+    for (const row of result.terminals) {
+      if (!row || typeof row.terminal_id !== "string" || typeof row.title !== "string" ||
+          (row.kind !== "herdr" && row.kind !== "pty" && row.kind !== "node-pty")) continue
+      const folder = folders.get(row.folder_id)
+      if (!folder) continue
+      const entry = localById.get(row.terminal_id)
+      terminals.set(row.terminal_id, entry?.shared ? entry : {
+        id: entry?.id ?? ("term-index-" + row.terminal_id),
+        terminalId: row.terminal_id,
+        folderId: row.folder_id,
+        workingDir: entry?.workingDir ?? folder.path,
+        agentType: entry?.agentType ?? folder.default_agent_type ?? "deepseek",
+        title: row.title,
+        terminalHerdr: row.kind === "herdr",
+        terminalNodePty: row.kind === "node-pty",
+        shared: true,
+      })
+    }
+    const fallback = local.filter((entry) => !entry.shared && !terminals.has(entry.terminalId))
+    const next = [...terminals.values(), ...fallback]
+    for (const entry of local) {
+      if (entry.shared && folders.has(entry.folderId) && !terminals.has(entry.terminalId) &&
+          get().rawTabs.some((tab) => tab.id === entry.id && tab.terminalId === entry.terminalId)) {
+        get().closeTab(entry.id)
+      }
+    }
+    if (next.length !== local.length || next.some((entry, index) => entry !== local[index])) {
+      saveProjectTerminals(next)
+    }
+    if (publishLocal) {
+      await Promise.all(fallback.map(async (entry) => {
+        if (entry.terminalNodePty) return
+        const alive = entry.terminalHerdr
+          ? await isHerdrSessionAlive(entry.terminalId)
+          : await isTerminalPtyAlive(entry.terminalId)
+        if (alive && isCurrent() && get().projectTerminals.includes(entry)) {
+          await publishProjectTerminal(entry, isCurrent)
+        }
+      }))
+    }
+  }).catch(() => {}),
 
   openSplitTerminals: (folderId, workingDir, options) => {
     const primary = get().openTerminalTab(folderId, workingDir, {
@@ -2878,16 +3170,26 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   hydrate: () => {
+    // The remote connection gate can configure transport after module import.
+    const backend = terminalBackend()
+    if (get().projectTerminalBackend !== backend) {
+      set({
+        ...readPersistedGroupState(),
+        projectTerminals: readProjectTerminals(),
+        projectTerminalBackend: backend,
+        herdrTerminalStatus: {},
+      })
+    }
     let cancelled = false
     void (async () => {
       let snapshotLoaded = false
       try {
         const snap = await listOpenedTabs()
-        if (cancelled) return
+        if (cancelled || terminalBackend() !== backend) return
         const liveTerminals = await resolveLiveRestoredTerminals(
           pendingRestoreTerminals
         )
-        if (cancelled) return
+        if (cancelled || terminalBackend() !== backend) return
         snapshotLoaded = true
         tabsSnapshotLoaded = true
         version = snap.version
@@ -2928,6 +3230,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
           conversationActive,
           liveTerminals
         )
+        for (const tab of tabs) rememberProjectTerminal(tab)
         set({
           rawTabs: tabs,
           activeTabId,
@@ -2945,11 +3248,11 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         )
       } catch (err) {
         console.error("[TabStore] listOpenedTabs failed:", err)
-        if (!cancelled) {
+        if (!cancelled && terminalBackend() === backend) {
           const liveTerminals = await resolveLiveRestoredTerminals(
             pendingRestoreTerminals
           )
-          if (cancelled) return
+          if (cancelled || terminalBackend() !== backend) return
           // The snapshot is the conversation half only; non-blank drafts and
           // still-live terminals are device-local and still valid, so restore
           // them rather than starting blank. Everything that could destroy
@@ -2963,6 +3266,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
             liveTerminals
           )
           if (tabs.length > 0) {
+            for (const tab of tabs) rememberProjectTerminal(tab)
             set({
               rawTabs: tabs,
               activeTabId,

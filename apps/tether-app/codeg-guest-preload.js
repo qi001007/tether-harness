@@ -1,6 +1,19 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 if (process.isMainFrame === true) {
+  contextBridge.exposeInMainWorld('__tetherBrowserSurface', {
+    show(payload) {
+      ipcRenderer.sendToHost('tether:browser-surface', payload)
+    },
+    hide(id) {
+      ipcRenderer.sendToHost('tether:browser-surface', { id })
+    }
+  })
+  contextBridge.exposeInMainWorld('__tetherAntigravityBrowser', {
+    open({ authorization, redirectUri }) {
+      return ipcRenderer.invoke('tether:antigravity-browser-open', { authorization, redirectUri })
+    }
+  })
   contextBridge.exposeInMainWorld('__tetherHerdrBridge', {
     send(payload) {
       ipcRenderer.sendToHost('tether:herdr-terminal', payload)
@@ -22,6 +35,26 @@ if (process.isMainFrame === true) {
       const receive = (_event, payload) => listener(payload)
       ipcRenderer.on('tether:native-dsh-reply', receive)
       return () => ipcRenderer.removeListener('tether:native-dsh-reply', receive)
+    }
+  })
+  contextBridge.exposeInMainWorld('__tetherNodeCliBridge', {
+    send(payload) {
+      ipcRenderer.sendToHost('tether:node-cli-catalog', payload)
+    },
+    onReply(listener) {
+      const receive = (_event, payload) => listener(payload)
+      ipcRenderer.on('tether:node-cli-catalog-reply', receive)
+      return () => ipcRenderer.removeListener('tether:node-cli-catalog-reply', receive)
+    }
+  })
+  contextBridge.exposeInMainWorld('__tetherGeminiAccountBridge', {
+    send(payload) {
+      ipcRenderer.sendToHost('tether:gemini-account-save', payload)
+    },
+    onReply(listener) {
+      const receive = (_event, payload) => listener(payload)
+      ipcRenderer.on('tether:gemini-account-save-reply', receive)
+      return () => ipcRenderer.removeListener('tether:gemini-account-save-reply', receive)
     }
   })
 }

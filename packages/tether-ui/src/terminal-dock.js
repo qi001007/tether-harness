@@ -47,7 +47,7 @@ export function requireManagedHerdr(catalog) {
   throw error
 }
 
-export function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, onHeight, onClose }) {
+export function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialSessionId = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, onHeight, onClose }) {
   const h = React.createElement
   const { TetherMenu } = React.useMemo(() => createUiOverlays(React, {
     createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
@@ -259,7 +259,41 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
         inFlight = false
       }
     }
+    let herdrResizeInFlight = false
+    let nextHerdrSize
+    let lastHerdrSize
+    const flushHerdrResize = async () => {
+      if (herdrResizeInFlight || disposed) return
+      herdrResizeInFlight = true
+      try {
+        while (!disposed && nextHerdrSize) {
+          const size = nextHerdrSize
+          nextHerdrSize = undefined
+          if (size.session_id !== sessionRef.current) continue
+          if (lastHerdrSize?.session_id === size.session_id &&
+              lastHerdrSize.cols === size.cols && lastHerdrSize.rows === size.rows) continue
+          try {
+            await postRef.current(url('terminal_resize'), size)
+            lastHerdrSize = size
+          } catch (_) { /* A detached workspace has no size to update. */ }
+        }
+      } finally {
+        herdrResizeInFlight = false
+      }
+    }
     const applyResize = () => {
+      const isHerdr = initialHerdrAgentType || (initialHerdrProject && shellRef.current === 'herdr')
+      if (isHerdr) {
+        if (resizeTimer) clearTimeout(resizeTimer)
+        resizeTimer = setTimeout(() => {
+          const current = sessionRef.current
+          if (!current || disposed) return
+          fitNow()
+          nextHerdrSize = { session_id: current, cols: term.cols, rows: term.rows }
+          void flushHerdrResize()
+        }, 60)
+        return
+      }
       fitNow()
       if (resizeTimer) clearTimeout(resizeTimer)
       resizeTimer = setTimeout(() => {
@@ -326,6 +360,12 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
 
     const boot = async () => {
       try {
+        if (initialSessionId) {
+          sessionRef.current = initialSessionId
+          setStatus('ready')
+          applyResize()
+          return
+        }
         const catalog = await postRef.current(url('terminal_shells'), {})
         if (disposed) return
         const list = (catalog && Array.isArray(catalog.shells) ? catalog.shells : [])
@@ -395,11 +435,11 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
       host.removeEventListener('pointerdown', clickFocus)
       const current = sessionRef.current
       sessionRef.current = ''
-      if (current) void postRef.current(url('terminal_stop'), { session_id: current }).catch(() => {})
+      if (current && !initialSessionId) void postRef.current(url('terminal_stop'), { session_id: current }).catch(() => {})
       termRef.current = null
       try { term.dispose() } catch (_) {}
     }
-  }, [device, cwd])
+  }, [device, cwd, initialSessionId])
 
   const sendLegacy = async (event) => {
     event.preventDefault()
@@ -466,7 +506,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
   }
 
   return h('div', {
-    className: 'tether-dock-enter', 'data-terminal-dock': '',
+    className: fill ? undefined : 'tether-dock-enter', 'data-terminal-dock': '',
     style: {
       flex: fill ? '1 1 auto' : '0 0 auto', height: fill ? '100%' : height, minHeight: 0, display: 'flex', flexDirection: 'column',
       position: 'relative', overflow: 'hidden', borderTopLeftRadius: 10, borderTopRightRadius: 10,
@@ -476,15 +516,6 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
     h('style', null, `
       .tether-dock-grip > span { opacity: .36; }
       .tether-dock-grip:hover > span, .tether-dock-grip[data-active="true"] > span { opacity: .9; }
-      @media (prefers-reduced-motion: no-preference) {
-        .tether-dock-enter[data-terminal-dock] { animation: tether-terminal-enter 180ms cubic-bezier(0.22, 1, 0.36, 1); }
-        .tether-dock-enter .tether-dock-enter[data-terminal-dock] { animation: none; }
-        .tether-dock-enter:has(> [data-terminal-dock]) { animation-fill-mode: none; }
-        .tether-dock-grip > span { transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1); }
-      }
-      @keyframes tether-terminal-enter {
-        from { opacity: 0; transform: translateY(8px); }
-      }
     `),
     onHeight ? h('div', {
       className: 'tether-dock-grip', role: 'separator', 'aria-orientation': 'horizontal',
@@ -496,7 +527,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
     },
       h('span', { style: { display: 'grid', placeItems: 'center', color: palette.mute, flex: '0 0 auto' } },
         h(Glyph, { name: 'terminal', size: 13 })),
-      initialAgent || initialHerdrAgentType ? h('span', {
+      initialAgent || initialHerdrAgentType || initialSessionId ? h('span', {
         style: { height: 20, maxWidth: 160, display: 'flex', alignItems: 'center', color: palette.ink, fontSize: 11.5, flex: '0 0 auto' }
       }, label || initialAgent || 'Herdr') : h('button', {
         type: 'button', 'aria-label': '终端类型', 'aria-haspopup': 'menu', 'aria-expanded': !!shellMenu,
@@ -531,15 +562,16 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
         onClick: () => actionsRef.current.splitHerdr(),
         className: 'tether-hover', style: iconButton
       }, h(Glyph, { name: 'plus', size: 13 })) : null,
-      h('button', {
+      !initialSessionId ? h('button', {
         type: 'button', title: '在此目录重启终端', 'aria-label': '在此目录重启终端',
         onClick: () => actionsRef.current.restart(),
         className: 'tether-hover',
         style: iconButton
-      }, h(Glyph, { name: 'refresh', size: 13 })),
+      }, h(Glyph, { name: 'refresh', size: 13 })) : null,
       h('button', {
-        type: 'button', title: '关闭终端', 'aria-label': '关闭终端',
-        onClick: () => { actionsRef.current.stop(); if (onClose) onClose() },
+        type: 'button', title: initialSessionId ? '关闭视图' : '关闭终端',
+        'aria-label': initialSessionId ? '关闭视图' : '关闭终端',
+        onClick: () => { if (!initialSessionId) actionsRef.current.stop(); if (onClose) onClose() },
         className: 'tether-hover',
         style: { ...iconButton, color: palette.ink, fontSize: 16, lineHeight: 1 }
       }, '×')

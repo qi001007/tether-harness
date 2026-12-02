@@ -25,7 +25,7 @@ function agent(
     registry_id: `${agentType}-registry`,
     registry_version: null,
     supports_custom_version: false,
-    name: agentType,
+    name: getAgentLabel(agentType),
     description: "",
     available: true,
     distribution_type: "system",
@@ -130,6 +130,52 @@ beforeEach(() => {
 })
 
 describe("AgentSelector", () => {
+  it("adds CLI-only rows without giving them ACP identities", () => {
+    mockUseAcpAgents.mockReturnValue({
+      agents: [agent("codex")], fresh: true, refresh: vi.fn(), refreshRoster: vi.fn(),
+    })
+    const onSelect = vi.fn()
+    const onSelectNodeCli = vi.fn()
+    renderWithIntl(
+      <AgentSelector requireSelection onSelect={onSelect} onSelectNodeCli={onSelectNodeCli}
+        nodeCliAgents={[
+          { id: "codex", name: "Duplicate Codex CLI", available: true },
+          { id: "copilot", name: "GitHub Copilot CLI", available: false },
+          { id: "team-cli", name: "Team CLI", available: true },
+        ]}
+      />
+    )
+    expect(screen.queryByRole("button", { name: "Duplicate Codex CLI" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "GitHub Copilot CLI" }))
+    fireEvent.click(screen.getByRole("button", { name: "Team CLI" }))
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(onSelectNodeCli.mock.calls.map(([item]) => item.id)).toEqual(["copilot", "team-cli"])
+  })
+
+  it("keeps the complete launch catalog and authoritative custom name in scrollable overflow", () => {
+    stubLayout({ wrapper: 300, pill: 38, more: 32 })
+    const custom = agent("custom:reviewer", { name: "Team Review", enabled: false })
+    const unavailable = agent("antigravity", { name: "Google Antigravity", available: false })
+    const list = [...MANY_AGENTS.map((type) => agent(type)), unavailable, custom]
+    mockUseAcpAgents.mockReturnValue({
+      agents: list, fresh: true, refresh: vi.fn(), refreshRoster: vi.fn(),
+    })
+    const onSelect = vi.fn()
+    const { container } = renderWithIntl(
+      <AgentSelector requireSelection showUnavailable onSelect={onSelect}
+        getAgentIssue={(item) => !item.enabled ? "Disabled"
+          : !item.available ? "Unsupported on this platform" : undefined} />
+    )
+    expect(pills(container)).toHaveLength(7)
+    fireEvent.click(screen.getByLabelText("More agents (8)"))
+    const overflow = screen.getByRole("dialog", { name: "More agents (8)" })
+    expect(overflow.className).toContain("overflow-y-auto")
+    expect(screen.getByRole("button", { name: "Google Antigravity" })).toBeInTheDocument()
+    expect(screen.getByText("Unsupported on this platform")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Team Review" }))
+    expect(onSelect).toHaveBeenCalledWith("custom:reviewer")
+  })
+
   it("shows the empty state when no enabled agents are returned", () => {
     mockUseAcpAgents.mockReturnValue({
       agents: [],

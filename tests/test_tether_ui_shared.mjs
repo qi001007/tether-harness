@@ -6,6 +6,7 @@ import {
   hubUnavailableLocalState
 } from '../packages/tether-ui/src/app.js'
 import { createWebNative } from '../packages/tether-ui/src/hosts/web.js'
+import { readCodegPreferenceOverrides } from '../packages/tether-ui/src/settings-panel.js'
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -24,9 +25,25 @@ const dshHost = fs.readFileSync(path.join(root, 'packages/tether-ui/src/hosts/ds
 const tetherGlyph = fs.readFileSync(path.join(root, 'packages/tether-ui/src/tether-glyph.js'), 'utf8').replace(/\r\n/g, '\n')
 const agentsPage = fs.readFileSync(path.join(root, 'packages/tether-ui/src/agents-page.js'), 'utf8').replace(/\r\n/g, '\n')
 
+test('CodeG preference sync sends only explicitly saved Tether values', () => {
+  const saved = new Map()
+  const storage = { getItem: (key) => saved.get(key) ?? null }
+  assert.deepEqual(readCodegPreferenceOverrides(storage), {})
+  saved.set('tether.colorizeCommandOutput', '0')
+  assert.deepEqual(readCodegPreferenceOverrides(storage), { colorizeCommandOutput: false })
+  saved.set('tether.defaultShell', 'system')
+  saved.set('tether.notifications', '1')
+  assert.deepEqual(readCodegPreferenceOverrides(storage), {
+    defaultShell: null, colorizeCommandOutput: false, desktopNotifications: true,
+  })
+  assert.deepEqual(readCodegPreferenceOverrides({ getItem() { throw new Error('disabled') } }), {})
+})
+
 test('DSH plugin bundle is up to date with the shared tether-ui source', () => {
-  const bundledPanel = connectionPanel.replace(/^export /gm, '').trim()
+  const bundledPanel = connectionPanel.slice(connectionPanel.indexOf('export function createConnectionPanel')).replace(/^export /gm, '').trim()
   assert.ok(plugin.includes(bundledPanel), 'plugin bundle embeds the shared connection component')
+  const treeStyle = fs.readFileSync(path.join(root, 'third_party/codeg/src/lib/tether-explorer-style.mjs'), 'utf8')
+  assert.ok(plugin.includes(treeStyle.replace(/\r\n/g, '\n').replace(/^export /gm, '').trim()), 'plugin bundle embeds the shared file tree styles')
   assert.match(fs.readFileSync(path.join(root, 'packages/tether-ui/scripts/build.mjs'), 'utf8'), /connectionPanel/)
 })
 
@@ -674,7 +691,9 @@ test('the shared factory accepts a DSH host and a Web host without DSH globals',
   assert.equal(ppt.type, 'svg')
   assert.equal(ppt.children[0].props.fill, '#dd6b20')
   assert.equal(pdf.children[0].props.fill, '#d64545')
-  assert.equal(folder.children[0].props.stroke, 'currentColor')
+  assert.equal(folder.children.find(child => child?.type === 'path').props.stroke, 'currentColor')
+  assert.equal(native.FileTypeIcon({ path: 'build.PS1' }).props['data-entry-kind'], 'powershell')
+  assert.equal(native.FileTypeIcon({ path: 'package-lock.json' }).props['data-entry-kind'], 'lock')
 })
 
 test('refresh indicators have a sized rotation animation and track their request state', () => {

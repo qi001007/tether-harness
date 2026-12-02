@@ -120,8 +120,9 @@ test('external Node configuration skips spawn and exposes local API only after e
   assert.match(mainSource, /cfg\.nodeMode === 'external'[\s\S]*?env\.TETHER_NODE_MODE = cfg\.nodeMode/)
   assert.match(mainSource, /current\.nodeMode === 'external'[\s\S]*?nodeMode: 'external'/,
     'Hub config rewrites preserve the existing external Node selection')
-  assert.match(mainSource, /localApi: supervisor\.remoteUrl && localApiReady && supervisor\.hasLocalNodeApi\(\)/,
-    'the local API is exposed only after authenticated readiness and explicit ownership/configuration')
+  assert.match(mainSource, /localApi: supervisor\.readyLocalApi/)
+  assert.match(mainSource, /supervisor\.onLocalApiHealth\(bindLocalApi\)/,
+    'only the authenticated API is bound, including after a late start')
   assert.match(supervisorSource, /this\.nodeMode === 'external' && \(externalPort !== undefined \|\| externalToken !== undefined\)/)
   assert.match(supervisorSource, /hasLocalNodeApi\(\)/)
   assert.match(supervisorSource, /this\.nodeMode !== 'external' && \(this\.nodeToken \|\| this\.userToken\)/,

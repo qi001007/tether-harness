@@ -1,8 +1,21 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
+async function startAccountLogin(channel, ...args) {
+  try { return await ipcRenderer.invoke(channel, ...args) }
+  catch (error) {
+    const message = String(error.message || '').replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+    throw new Error(message || '未能发起登录，请检查目标节点后重试。')
+  }
+}
+
 contextBridge.exposeInMainWorld('tetherApp', {
   info: () => ipcRenderer.invoke('tether:app-info'),
   services: () => ipcRenderer.invoke('tether:services'),
+  onLocalNodeReady: (callback) => {
+    const listener = (_event, device) => callback(device)
+    ipcRenderer.on('tether:local-node-ready', listener)
+    return () => ipcRenderer.off('tether:local-node-ready', listener)
+  },
   probeServices: () => ipcRenderer.invoke('tether:probe-services'),
   startServices: () => ipcRenderer.invoke('tether:start-services'),
   stopServices: () => ipcRenderer.invoke('tether:stop-services'),
@@ -28,7 +41,9 @@ contextBridge.exposeInMainWorld('tetherApp', {
   unsubscribeHubEvents: () => ipcRenderer.invoke('tether:hub-events-unsubscribe'),
   workbenchCatalog: (targetId) => ipcRenderer.invoke('tether:workbench-catalog', targetId),
   workbenchOpen: (targetId, serviceId) => ipcRenderer.invoke('tether:workbench-open', targetId, serviceId),
-  startCodexAccountLogin: (targetId, profile, mode, requestId) => ipcRenderer.invoke('tether:codex-account-login-start', targetId, profile, mode, requestId),
+  startQoderAccountLogin: (targetId, requestId) => startAccountLogin('tether:qoder-account-login-start', targetId, requestId),
+  cancelQoderAccountLogin: (targetId, requestId) => ipcRenderer.invoke('tether:qoder-account-login-cancel', targetId, requestId),
+  startCodexAccountLogin: (targetId, profile, mode, requestId) => startAccountLogin('tether:codex-account-login-start', targetId, profile, mode, requestId),
   cancelCodexAccountLogin: (targetId, requestId) => ipcRenderer.invoke('tether:codex-account-login-cancel', targetId, requestId),
   startDshAccountLogin: (targetId, grantId, instance) => ipcRenderer.invoke('tether:dsh-account-login-start', targetId, grantId, instance),
   cancelDshAccountLogin: (grantId) => ipcRenderer.invoke('tether:dsh-account-login-cancel', grantId),

@@ -20,6 +20,7 @@ import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { QoderAccountPanel } from "@/components/workspace/qoder-account-panel"
 import {
   requestTetherAgentAccounts,
   resolveTetherAccountAgentId,
@@ -27,8 +28,10 @@ import {
   type TetherAccountLoginStatusResult,
   type TetherAccountProfile,
   type TetherAccountsListResult,
+  type TargetAgentAccountStatus,
 } from "@/lib/tether-agent-accounts"
 import type { AgentType } from "@/lib/types"
+import { requestAgentConfiguration } from "@/lib/tether-settings-routing"
 import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
 
 const PLAN_LABELS: Record<string, string> = {
@@ -83,17 +86,76 @@ function quotaToneClass(percent: number): string {
   return "bg-emerald-600 dark:bg-emerald-500"
 }
 
-export function TetherAgentAccountsPanel({
-  agentType,
-  hostBridgeReady,
-  onOpenTerminal,
-  onSwitchState,
-}: {
+type AccountPanelProps = {
   agentType: AgentType
   hostBridgeReady: boolean
-  onOpenTerminal?: () => void
   onSwitchState?: (state: "pending" | "ready" | "failed") => void
-}) {
+}
+
+export function TetherAgentAccountsPanel(props: AccountPanelProps) {
+  if (props.agentType === "qoder") return props.hostBridgeReady ? <QoderAccountPanel /> : null
+  if (props.agentType === "codex") return <AgentProfilesPanel {...props} />
+  return props.hostBridgeReady ? <TargetAccountPanel key={props.agentType} agentType={props.agentType} /> : null
+}
+
+function TargetAccountPanel({ agentType }: { agentType: AgentType }) {
+  const zh = useLocale().toLowerCase().startsWith("zh")
+  const [account, setAccount] = useState<TargetAgentAccountStatus | null>(null)
+  const [loading, setLoading] = useState(true)
+  const active = useRef(false)
+  const refresh = useCallback(async () => {
+    setLoading(true)
+    try {
+      const state = await requestTetherAgentAccounts<TargetAgentAccountStatus>("target_status", { agent: agentType })
+      if (active.current) setAccount(state)
+    } catch {
+      if (active.current) setAccount(null)
+    } finally {
+      if (active.current) setLoading(false)
+    }
+  }, [agentType])
+  useEffect(() => {
+    active.current = true
+    void refresh()
+    return () => { active.current = false }
+  }, [refresh])
+  const provider = account?.login_mode === "provider_settings" && account.codeg_agent_type === agentType
+  const labels = {
+    logged_in: zh ? "已登录" : "Signed in",
+    logged_out: zh ? "未登录" : "Signed out",
+    configured: zh ? "已配置，登录未验证" : "Configured, sign-in unverified",
+    unknown: zh ? "登录未验证" : "Sign-in unverified",
+    not_installed: zh ? "目标未安装" : "Not installed on target",
+  }
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border tether-agent-detail-card bg-background/60 p-3 text-xs">
+      <span role="status">
+        {loading ? zh ? "检测中…" : "Checking…" : account ? labels[account.state] : labels.unknown}
+      </span>
+      <div className="flex items-center gap-1">
+        {provider ? (
+          <Button type="button" variant="outline" size="sm" onClick={() => requestAgentConfiguration(agentType)}>
+            {zh ? "账号设置" : "Account settings"}
+          </Button>
+        ) : account?.login_mode === "dsh" ? (
+          <span className="text-muted-foreground">{zh ? "在目标 DSH 登录" : "Sign in on target DSH"}</span>
+        ) : account?.login_mode === "vendor" && account.installed ? (
+          <span className="text-muted-foreground">{zh ? "使用目标 Agent 的官方登录" : "Use the target agent's sign-in"}</span>
+        ) : null}
+        <Button type="button" variant="ghost" size="icon-xs" disabled={loading} onClick={() => void refresh()}
+          aria-label={zh ? "刷新账号状态" : "Refresh account status"}>
+          <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function AgentProfilesPanel({
+  agentType,
+  hostBridgeReady,
+  onSwitchState,
+}: AccountPanelProps) {
   const locale = useLocale()
   const zh = locale.toLowerCase().startsWith("zh")
   const accountAgent = resolveTetherAccountAgentId(agentType)
@@ -109,7 +171,6 @@ export function TetherAgentAccountsPanel({
   const mountedRef = useRef(true)
   const pendingLogin = useRef("")
   const startingRequest = useRef("")
-  const [deviceLoginFailed, setDeviceLoginFailed] = useState(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -150,7 +211,6 @@ export function TetherAgentAccountsPanel({
 
   useEffect(() => {
     setDeleteId("")
-    setDeviceLoginFailed(false)
     setError("")
     setLogin(null)
     if (!hostBridgeReady || !accountAgent) {
@@ -180,7 +240,6 @@ export function TetherAgentAccountsPanel({
             void loadAccounts(true)
           } else if (status.status !== "pending") {
             setLogin(null)
-            setDeviceLoginFailed(login.mode === "device" && status.status !== "cancelled")
             if (status.status !== "cancelled") setError(status.error || (zh ? "目标 Codex 未完成登录，可重新选择登录方式。" : "Target sign-in did not complete. Choose a sign-in method to retry."))
           }
         })
@@ -189,7 +248,6 @@ export function TetherAgentAccountsPanel({
           pendingLogin.current = ""
           void requestTetherAgentAccounts("login_cancel", { loginId }).catch(() => {})
           setLogin(null)
-          setDeviceLoginFailed(login.mode === "device")
           setError(err instanceof Error ? err.message : String(err))
         }).finally(() => { reading = false })
     }, 1200)
@@ -246,10 +304,13 @@ export function TetherAgentAccountsPanel({
     }
   }
 
-  const startLogin = async (profileId = "", mode?: "loopback") => {
+  const startLogin = async (
+    profileId = "",
+    mode: "loopback" | "device" | undefined = accountAgent === "codex" ? "loopback" : undefined
+  ) => {
+    if (startingRequest.current || pendingLogin.current || data?.loginAvailable === false) return
     const requestId = randomUUID()
     startingRequest.current = requestId
-    setDeviceLoginFailed(false)
     setBusyOp("login")
     setError("")
     try {
@@ -267,7 +328,6 @@ export function TetherAgentAccountsPanel({
         setLogin({ ...res, status: "pending" })
       } else if (res.mode === "command") {
         setLogin({ ...res, status: "command" })
-        onOpenTerminal?.()
       } else {
         await runAction("save")
       }
@@ -275,7 +335,6 @@ export function TetherAgentAccountsPanel({
       if (!mountedRef.current || startingRequest.current !== requestId) return
       if (accountAgent === "codex") {
         void requestTetherAgentAccounts("login_cancel", { startRequestId: requestId }).catch(() => {})
-        setDeviceLoginFailed(!mode)
       }
       const msg = err instanceof Error ? err.message : String(err)
       setError(msg)
@@ -334,7 +393,7 @@ export function TetherAgentAccountsPanel({
     }>
 
     return (
-      <div className="mt-2 grid gap-1.5 rounded-[8px] bg-background/80 px-2.5 py-2">
+      <div className="mt-2 grid gap-1.5 rounded-[8px] tether-agent-detail-inset bg-background/80 px-2.5 py-2">
         {rows.map(({ key, win }) => {
           const pct = Math.max(0, Math.min(100, win.usedPercent))
           return (
@@ -365,7 +424,7 @@ export function TetherAgentAccountsPanel({
   }
 
   return (
-    <div className="space-y-3 rounded-[10px] bg-muted/55 p-4">
+    <div className="space-y-3 rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-medium text-foreground">
           <UserCheck aria-hidden className="size-3.5 text-muted-foreground" />
@@ -395,7 +454,14 @@ export function TetherAgentAccountsPanel({
               <RefreshCw className="size-3.5" />
             )}
           </Button>
-          {loginMode === "snapshot" ? (
+          {accountAgent === "codex" && data?.loginAvailable === false ? (
+            <Button asChild size="xs" variant="outline">
+              <a href="https://learn.chatgpt.com/docs/codex/cli" target="_blank" rel="noreferrer"
+                title={zh ? "在目标设备上安装 Codex CLI" : "Install Codex CLI on the target"}>
+                {zh ? "Codex 安装指南" : "Codex install guide"}
+              </a>
+            </Button>
+          ) : loginMode === "snapshot" ? (
             <Button
               type="button"
               size="xs"
@@ -413,7 +479,7 @@ export function TetherAgentAccountsPanel({
                 type="button"
                 size="xs"
                 variant="secondary"
-                disabled={!!busyOp}
+                disabled={!!busyOp || login?.status === "pending"}
                 onClick={() => void startLogin("")}
                 className="rounded-[6px] bg-background hover:bg-background/85"
               >
@@ -424,10 +490,10 @@ export function TetherAgentAccountsPanel({
                 )}
                 {zh ? "添加账号" : "Add Account"}
               </Button>
-              {accountAgent === "codex" && loginMode === "device" && deviceLoginFailed && (
-                <Button type="button" variant="secondary" disabled={!!busyOp}
-                  onClick={() => void startLogin("", "loopback")}>
-                  {zh ? "浏览器登录" : "Browser sign-in"}
+              {accountAgent === "codex" && loginMode === "device" && (
+                <Button type="button" size="xs" variant="ghost" disabled={!!busyOp || !!login}
+                  onClick={() => void startLogin("", "device")}>
+                  {zh ? "设备码" : "Device code"}
                 </Button>
               )}
               {loginMode === "command" && (
@@ -455,7 +521,7 @@ export function TetherAgentAccountsPanel({
               <div
                 key={profile.id}
                 className={cn(
-                  "rounded-[8px] px-3 py-2.5 text-xs transition-colors",
+                  "rounded-[8px] tether-agent-detail-inset px-3 py-2.5 text-xs transition-colors",
                   profile.current
                     ? "bg-background ring-1 ring-primary/30"
                     : "bg-background/65"
@@ -559,7 +625,7 @@ export function TetherAgentAccountsPanel({
           })}
         </div>
       ) : (
-        <div className="rounded-[8px] bg-background/55 px-3 py-2 text-xs text-muted-foreground">
+        <div className="rounded-[8px] tether-agent-detail-inset bg-background/55 px-3 py-2 text-xs text-muted-foreground">
           {loading
             ? zh
               ? "正在加载账号…"
@@ -571,7 +637,7 @@ export function TetherAgentAccountsPanel({
       )}
 
       {login && (
-        <div className="space-y-2 rounded-[8px] bg-background p-3 text-xs">
+        <div className="space-y-2 rounded-[8px] tether-agent-detail-inset bg-background p-3 text-xs">
           {login.status !== "command" ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -588,7 +654,7 @@ export function TetherAgentAccountsPanel({
                 ) : (
                   <span className="text-muted-foreground">
                     {login.mode === "loopback"
-                      ? (zh ? "等待浏览器授权" : "Browser authorization")
+                      ? (zh ? "等待授权" : "Waiting for authorization")
                       : (zh ? "等待设备码授权" : "Device authorization")}
                   </span>
                 )}
@@ -621,7 +687,7 @@ export function TetherAgentAccountsPanel({
                   </Button>
                   <span className="ml-auto inline-flex items-center gap-1.5 text-muted-foreground">
                     <Loader2 className="size-3 animate-spin" />
-                    {zh ? "等待浏览器完成登录…" : "Waiting for browser…"}
+                    {zh ? "等待授权…" : "Waiting for authorization…"}
                   </span>
                 </div>
               )}

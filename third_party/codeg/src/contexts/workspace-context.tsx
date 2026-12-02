@@ -357,6 +357,7 @@ export interface WorkspaceActionsValue {
       device?: EmulatedBrowserDevice
     }
   ) => string | null
+  setWebBrowserTabUrl: (tabId: string, url: string) => void
   // Register a tab for a webview the BACKEND already created — a popup the
   // page opened that the host adopted. `backendTabId` is the backend's id
   // (`<opener>-p<n>`); the record is inserted right after its opener.
@@ -1514,6 +1515,15 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     },
     [setActiveFileTabId]
   )
+
+  const setWebBrowserTabUrl = useCallback((tabId: string, url: string) => {
+    if (!normalizeUrlForDedupe(url)) return
+    setFileTabs((prev) => prev.map((tab) =>
+      tab.id === tabId && tab.kind === "browser" && tab.browser.initialUrl !== url
+        ? { ...tab, title: displayHostPort(url) ?? url, browser: { ...tab.browser, initialUrl: url } }
+        : tab
+    ))
+  }, [])
 
   const setBrowserTabDevice = useCallback(
     (tabId: string, device: "desktop" | EmulatedBrowserDevice) => {
@@ -3758,6 +3768,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       toggleFilesMaximized,
       toggleConversationMaximized,
       openBrowserTab,
+      setWebBrowserTabUrl,
       adoptBrowserTab,
       restoreBrowserTabs,
       suspendBrowserTab,
@@ -3792,6 +3803,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       toggleFilesMaximized,
       toggleConversationMaximized,
       openBrowserTab,
+      setWebBrowserTabUrl,
       adoptBrowserTab,
       restoreBrowserTabs,
       suspendBrowserTab,

@@ -112,7 +112,7 @@ describe("BrowserBridgeView", () => {
       expectedSrc.slice(0, expectedSrc.indexOf("/__codeg_bridge"))
     )
     // The address shown is the one the user opened, not the bridge's.
-    expect(screen.getByTitle("http://localhost:3000/docs?x=1")).toBeTruthy()
+    expect(screen.getByRole("textbox", { name: "Enter an address" })).toHaveValue("http://localhost:3000/docs?x=1")
   })
 
   // A phone's page in web mode: a frame element the phone's size is the
@@ -143,7 +143,7 @@ describe("BrowserBridgeView", () => {
       expect(frame.style.transform).toMatch(/^scale\(0\.6\d+, 0\.6\d+\)$/)
       // The control sits right of the address.
       expect(
-        screen.getByTitle("http://localhost:3000/docs?x=1").nextElementSibling
+        screen.getByRole("textbox", { name: "Enter an address" }).closest("form")?.nextElementSibling
       ).toBe(screen.getByRole("button", { name: "Device: Phone" }))
     } finally {
       vi.restoreAllMocks()
@@ -253,18 +253,50 @@ describe("BrowserBridgeView", () => {
     expect(notice).not.toHaveTextContent("CODEG_BRIDGE_PORTS")
   })
 
-  it("shows the server's refusal", async () => {
-    api.bridgeOpen.mockRejectedValue(
-      new Error("192.168.1.9 is not the server's loopback")
-    )
+  it("keeps a private network address out of the loopback bridge", async () => {
     renderView(<BrowserBridgeView tab={tab("http://192.168.1.9:3000/")} />)
-    await screen.findByText("This page can't be shown here")
+    await screen.findByText("Address unavailable")
     expect(screen.getByRole("status")).toHaveTextContent(
-      "192.168.1.9 is not the server's loopback"
+      "Use an HTTP localhost address on the target device."
     )
+    expect(api.bridgeOpen).not.toHaveBeenCalled()
     expect(
       screen.getByRole("button", { name: "Open in a new tab" })
     ).toBeDisabled()
+  })
+
+  it("presents an editable blank tab without the bridge opening about:blank", () => {
+    renderView(<BrowserBridgeView tab={tab("about:blank")} />)
+    expect(screen.getByRole("textbox", { name: "Enter an address" })).toHaveValue("")
+    expect(api.bridgeOpen).not.toHaveBeenCalled()
+  })
+
+  it("opens a public page externally when a native surface is unavailable", () => {
+    renderView(<BrowserBridgeView tab={tab("https://example.com/")} />)
+    fireEvent.click(screen.getByRole("button", { name: "Open in a new tab" }))
+    expect(api.openExternalTab).toHaveBeenLastCalledWith("https://example.com/")
+    expect(api.bridgeOpen).not.toHaveBeenCalled()
+  })
+
+  it("mounts and releases a public page through the separate Electron surface", async () => {
+    const show = vi.fn()
+    const hide = vi.fn()
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ x: 20, y: 40, width: 600, height: 400 } as DOMRect)
+    window.__tetherBrowserSurface = { show, hide }
+    try {
+      const view = renderView(<BrowserBridgeView tab={tab("https://example.com/")} />)
+      await waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+        id: "tab-1:0", url: "https://example.com/",
+        rect: expect.objectContaining({ x: 20, y: 40, width: 600, height: 400 }),
+      })))
+      expect(api.bridgeOpen).not.toHaveBeenCalled()
+      view.unmount()
+      expect(hide).toHaveBeenCalledWith("tab-1:0")
+    } finally {
+      delete window.__tetherBrowserSurface
+      rect.mockRestore()
+    }
   })
 
   it("keeps the address's fragment for the frame", async () => {

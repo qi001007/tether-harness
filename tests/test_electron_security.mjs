@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
+import antigravityBrowserAuth from '../apps/tether-app/antigravity-browser-auth.js'
 import dshWebNavigation from '../apps/tether-app/dsh-web-navigation.js'
 
 const main = fs.readFileSync(new URL('../apps/tether-app/main.js', import.meta.url), 'utf8')
@@ -46,6 +47,7 @@ test('only an active CodeG grant can attach the packaged Herdr preload', () => {
     assert.equal(preferences.sandbox, true)
     assert.equal(preferences.webSecurity, true)
     assert.equal(preferences.allowRunningInsecureContent, false)
+    if (partition === 'persist:tether-browser') assert.equal(preferences.webviewTag, false)
     return { preload: preferences.preload, blocked }
   }
   const codeg = records[0]
@@ -54,6 +56,9 @@ test('only an active CodeG grant can attach the packaged Herdr preload', () => {
   })
   for (const partition of [...records.slice(1).map((record) => record.partition), 'persist:tether-browser', '']) {
     assert.deepEqual(attach(partition, 'https://workbench.test/workspace'), { preload: undefined, blocked: false })
+  }
+  for (const target of ['file:///C:/Windows', 'http://127.0.0.1:4200/', 'https://user:secret@example.test/']) {
+    assert.deepEqual(attach('persist:tether-browser', target), { preload: undefined, blocked: true })
   }
   assert.deepEqual(attach(codeg.partition, 'https://workbench.test:444/workspace'), { preload: undefined, blocked: true })
   assert.equal(allowCodegPreload({ partition: codeg.partition, src: 'about:blank' }), false)
@@ -75,6 +80,7 @@ test('the CodeG preload exposes fixed channels in the main frame and strips IPC 
   const exposed = new Map()
   const sent = []
   ipcRenderer.sendToHost = (...args) => sent.push(args)
+  ipcRenderer.invoke = (...args) => sent.push(args)
   const require = () => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (key, api) => exposed.set(key, api) } })
   for (const isMainFrame of [false, undefined]) {
     vm.runInNewContext(source, { process: { isMainFrame }, require })
@@ -82,10 +88,27 @@ test('the CodeG preload exposes fixed channels in the main frame and strips IPC 
   }
   vm.runInNewContext(source, { process: { isMainFrame: true }, require })
   const bridges = [
+    ['__tetherGeminiAccountBridge', 'tether:gemini-account-save', { id: 'request-test' }],
+    ['__tetherNodeCliBridge', 'tether:node-cli-catalog', { command: 'list' }],
     ['__tetherHerdrBridge', 'tether:herdr-terminal', { action: 'poll' }],
     ['__tetherNativeDshBridge', 'tether:native-dsh', { command: 'native_dsh_capabilities' }]
   ]
-  assert.deepEqual([...exposed.keys()], bridges.map(([name]) => name))
+  assert.deepEqual([...exposed.keys()].sort(),
+    [...bridges.map(([name]) => name), '__tetherAntigravityBrowser', '__tetherBrowserSurface'].sort())
+  const surface = exposed.get('__tetherBrowserSurface')
+  const bounds = { id: 'browser-1', url: 'https://example.test/', rect: { width: 500, height: 400 } }
+  surface.show(bounds)
+  assert.deepEqual(sent.pop(), ['tether:browser-surface', bounds])
+  surface.hide(bounds.id)
+  const [closeChannel, closed] = sent.pop()
+  assert.equal(closeChannel, 'tether:browser-surface')
+  assert.deepEqual({ ...closed }, { id: bounds.id })
+  const browser = exposed.get('__tetherAntigravityBrowser')
+  assert.deepEqual(Object.keys(browser), ['open'])
+  browser.open({ authorization: 'authorization-link', redirectUri: 'loopback-callback', extra: 'ignored' })
+  const [browserChannel, browserRequest] = sent.pop()
+  assert.equal(browserChannel, 'tether:antigravity-browser-open')
+  assert.deepEqual({ ...browserRequest }, { authorization: 'authorization-link', redirectUri: 'loopback-callback' })
   for (const [name, channel, operation] of bridges) {
     const bridge = exposed.get(name)
     assert.deepEqual(Object.keys(bridge), ['send', 'onReply'])
@@ -100,6 +123,53 @@ test('the CodeG preload exposes fixed channels in the main frame and strips IPC 
     ipcRenderer.emit(channel + '-reply', { sender: ipcRenderer }, reply)
     assert.deepEqual(replies, [[reply]])
   }
+})
+
+test('Antigravity external authorization requires a focused target grant and native confirmation', async () => {
+  const frame = { url: 'https://active-codeg.test/workspace' }
+  let scope = { targetId: 'linux-target' }
+  let focused = true
+  let confirmed = false
+  let changeTarget = false
+  let confirmations = 0
+  let handler
+  const opened = []
+  const sender = { mainFrame: frame, isFocused: () => focused }
+  const event = { sender, senderFrame: frame }
+  const redirectUri = 'http://127.0.0.1:54926/'
+  const challenge = new URL('https://accounts.google.com/o/oauth2/v2/auth')
+  challenge.search = new URLSearchParams({
+    redirect_uri: redirectUri, state: 'test-state', response_type: 'code', client_id: 'test.apps.googleusercontent.com'
+  })
+  const request = { authorization: challenge.href, redirectUri }
+
+  antigravityBrowserAuth.registerAntigravityBrowserAuth({
+    ipcMain: { handle(_channel, callback) { handler = callback } },
+    getNativeWorkbench: () => ({ allowCodegBrowserAuth: (caller) => caller === sender ? scope : null }),
+    confirmAuthorization: async (_sender, targetId) => {
+      assert.equal(targetId, 'linux-target')
+      confirmations++
+      if (changeTarget) scope = { targetId: 'other-target' }
+      return confirmed
+    },
+    openExternal: async (url) => opened.push(url)
+  })
+
+  assert.equal(await handler({ ...event, senderFrame: { ...frame } }, request), false)
+  assert.equal(await handler(event, { ...request, redirectUri: 'http://127.0.0.1:12345/' }), false)
+  assert.equal(await handler(event, { ...request, authorization: challenge.href.replace('accounts.google.com', 'evil.test') }), false)
+  focused = false
+  assert.equal(await handler(event, request), false)
+  focused = true
+  assert.equal(confirmations, 0)
+  assert.equal(await handler(event, request), false)
+  assert.deepEqual(opened, [])
+
+  confirmed = true
+  assert.equal(await handler(event, request), true)
+  changeTarget = true
+  assert.equal(await handler(event, request), false)
+  assert.deepEqual(opened, [challenge.href])
 })
 
 test('controller state probe waits for the desktop login and uses its authenticated transport', async () => {
@@ -199,12 +269,14 @@ test('settings entries reuse one non-modal child and only deliver new content', 
   const windows = main.slice(main.indexOf('function sendPanelWindowOptions'), main.indexOf('function createTray'))
   const ipc = main.slice(main.indexOf("handleTrusted('tether:window-control'"), main.indexOf("handleTrusted('tether:services'"))
   const parent = { isDestroyed: () => false }
-  vm.runInNewContext(windows + ipc, {
+  const context = {
     BrowserWindow, URL, path, panelWindows: new Map(), mainWindow: parent,
     PANEL_WINDOW_CONFIGS: { settings: { title: 'Settings', width: 800, height: 600, minWidth: 450, minHeight: 300 } },
     uiOrigin: 'http://127.0.0.1:8080', packaged: false, repoRoot: '.', __dirname: '.', sendWindowStateFor: () => {},
+    shotPath: '',
     handleTrusted: (channel, handler) => handlers.set(channel, handler)
-  })
+  }
+  vm.runInNewContext(windows + ipc, context)
   const open = (options, sender) => handlers.get('tether:panel-window-open')({ sender }, { kind: 'settings', ...options })
   await open({ section: 'general' })
   const initialUrl = panel.url
@@ -243,6 +315,48 @@ test('settings entries reuse one non-modal child and only deliver new content', 
   assert.equal(result.visible, false)
   assert.deepEqual(activations, ['restore', 'close'])
   assert.equal(sent.length, 3)
+
+  context.shotPath = 'offscreen.png'
+  activations.length = 0
+  await open({ section: 'general' })
+  panel.emit('ready-to-show')
+  panel.minimized = true
+  await open({ section: 'account' })
+  assert.equal(panel.isVisible(), false)
+  assert.deepEqual(activations, [])
+})
+
+test('main window close uses the persisted Tether choice without prompting in shot mode', async () => {
+  const source = main.slice(main.indexOf('function bindMainWindowClose'), main.indexOf('function createTray'))
+  for (const [behavior, answer, shotPath, expected] of [
+    ['minimize', 0, '', ['prevent', 'hide', 'tray']],
+    ['exit', 0, '', ['prevent', 'quit']],
+    ['ask', 0, '', ['prevent', 'ask', 'hide', 'tray']],
+    ['ask', 1, '', ['prevent', 'ask', 'quit']],
+    ['ask', 2, '', ['prevent', 'ask']],
+    ['ask', 1, 'offscreen.png', []],
+    [null, 0, '', ['prevent', 'hide', 'tray']],
+  ]) {
+    const actions = []
+    const win = new EventEmitter()
+    win.webContents = {
+      getURL: () => 'http://127.0.0.1:8080/workspace',
+      executeJavaScript: async (expression) => {
+        assert.match(expression, /tether\.closeBehavior/)
+        return { behavior, locale: 'en' }
+      },
+    }
+    win.isDestroyed = () => false
+    win.hide = () => actions.push('hide')
+    vm.runInNewContext(source + '\nbindMainWindowClose(win)', {
+      URL, win, shotPath, isQuitting: false, uiOrigin: 'http://127.0.0.1:8080',
+      app: { quit: () => actions.push('quit') },
+      createTray: () => actions.push('tray'),
+      dialog: { showMessageBox: async () => { actions.push('ask'); return { response: answer } } },
+    })
+    await win.listeners('close')[0]({ preventDefault: () => actions.push('prevent') })
+    assert.deepEqual(actions, expected)
+  }
 })
 
 test('a DSH guest attached at about:blank may establish one allowed LAN origin', () => {

@@ -16,12 +16,16 @@ from typing import Any
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
-def resolve_codex_command() -> list[str]:
-    override = os.environ.get("TETHER_CODEX_COMMAND")
-    if override:
-        return [override]
-    found = shutil.which("codex")
-    if not found:
+class CodexCliMissing(RuntimeError):
+    pass
+
+
+def resolve_codex_command(executable: str = "") -> list[str]:
+    selection = os.environ.get("TETHER_CODEX_COMMAND") or executable
+    found = shutil.which(selection or "codex")
+    if not found and selection and Path(selection).is_absolute() and Path(selection).is_file():
+        found = selection
+    if not found and not selection and os.name == "nt":
         for candidate in (
             Path.home() / "AppData/Roaming/npm/codex.cmd",
             Path("E:/npm-global/codex.CMD"),
@@ -30,7 +34,7 @@ def resolve_codex_command() -> list[str]:
                 found = str(candidate)
                 break
     if not found:
-        raise RuntimeError("codex is not installed on this node")
+        raise CodexCliMissing("codex is not installed on this node")
     path = Path(found)
     if os.name == "nt" and path.suffix.lower() in (".cmd", ".bat"):
         prefix = path.parent

@@ -77,6 +77,8 @@ const stableTabFns = vi.hoisted(() => ({
   closeConversationTab: vi.fn(),
   closeTabsByFolder: vi.fn(),
   openNewConversationTab: vi.fn(),
+  reopenProjectTerminal: vi.fn(),
+  stopProjectTerminal: vi.fn(),
 }))
 
 const routeCtl = vi.hoisted(() => ({
@@ -243,6 +245,10 @@ vi.mock("@/contexts/tab-context", () => ({
     selector: (s: {
       activeTabId: string | null
       tabs: Array<Record<string, unknown>>
+      projectTerminals: ReturnType<typeof useTabStore.getState>["projectTerminals"]
+      herdrTerminalStatus: ReturnType<typeof useTabStore.getState>["herdrTerminalStatus"]
+      reopenProjectTerminal: typeof stableTabFns.reopenProjectTerminal
+      stopProjectTerminal: typeof stableTabFns.stopProjectTerminal
     }) => unknown
   ) =>
     selector({
@@ -251,6 +257,10 @@ vi.mock("@/contexts/tab-context", () => ({
       // what the list's reuseSelected/reuseSet must absorb to keep folders
       // memoized.
       tabs: store.tabSpec.map((t) => ({ ...t })),
+      projectTerminals: useTabStore.getState().projectTerminals,
+      herdrTerminalStatus: useTabStore.getState().herdrTerminalStatus,
+      reopenProjectTerminal: stableTabFns.reopenProjectTerminal,
+      stopProjectTerminal: stableTabFns.stopProjectTerminal,
     }),
 }))
 vi.mock("@/contexts/workbench-route-context", () => {
@@ -398,6 +408,36 @@ beforeEach(() => {
   routeCtl.requestedTargetGroup = null
   routeCtl.openAgentsHome.mockReset()
   stableTabFns.openNewConversationTab.mockReset()
+  stableTabFns.reopenProjectTerminal.mockReset()
+  stableTabFns.stopProjectTerminal.mockReset()
+})
+
+it("opens a detached Herdr session from its project and ends it through the row menu", () => {
+  const folders = [folder(1, "Project 1"), folder(2, "Project 2")]
+  useAppWorkspaceStore.setState({ folders, allFolders: folders, conversations: [] })
+  const tabs = useTabStore.getState()
+  const { tabId } = tabs.openTerminalTab(1, "/p/1", {
+    title: "Herdr",
+    herdrSession: "sidebar-herdr-fixture",
+  })
+  tabs.closeTab(tabId)
+  try {
+    render(tree())
+    const row = screen.getByRole("button", { name: "Herdr" })
+    const first = document.querySelector('[data-folder-id="1"]')!
+    const second = document.querySelector('[data-folder-id="2"]')!
+    expect(first.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(row.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(row)
+    expect(stableTabFns.reopenProjectTerminal).toHaveBeenCalledWith(tabId)
+    expect(stableTabFns.stopProjectTerminal).not.toHaveBeenCalled()
+    fireEvent.contextMenu(row)
+    fireEvent.click(screen.getByRole("menuitem", { name: "End terminal" }))
+    expect(stableTabFns.stopProjectTerminal).toHaveBeenCalledWith(tabId)
+  } finally {
+    useTabStore.setState({ projectTerminals: [] })
+    localStorage.removeItem("workspace:project-terminals:v1:local")
+  }
 })
 
 describe("SidebarConversationList — single status event re-render scope", () => {

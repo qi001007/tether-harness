@@ -2,31 +2,45 @@ import { createTerminalDock } from './terminal-dock.js'
 import { TargetFileExplorer } from './target-file-explorer.js'
 import { TetherFolderPickDialog } from './tether-folder-pick-dialog.js'
 import { AgentHome } from './agents-home.js'
+import { AgentCatalogView } from './agent-catalog.js'
 import { readCatalog, writeCatalog, readHarnesses, writeHarnesses } from './agent-cache.js'
 import { writeAccount } from './agent-account-cache.js'
+import { readCodegPreferenceOverrides } from './settings-panel.js'
 
 export const CODEG_EDITOR_PREFERENCES_KEY = 'tether.codegEditorPreferences'
 const CODEG_EDITOR_FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20]
 const HERDR_TERMINAL_REQUEST = 'tether:herdr-terminal'
 const HERDR_TERMINAL_REPLY = 'tether:herdr-terminal-reply'
 const HERDR_TERMINAL_FIELDS = {
-  start: ['cwd', 'cols', 'rows', 'herdr_agent_type', 'herdr_session_id', 'pending_pane_id', 'herdr_theme'],
+  start: ['cwd', 'cols', 'rows', 'herdr_agent_type', 'herdr_session_id', 'pending_pane_id', 'herdr_theme', 'herdr_work_mode'],
   poll: ['session_id', 'since'],
   write: ['session_id', 'data'],
   resize: ['session_id', 'cols', 'rows'],
   theme: ['session_id', 'herdr_theme'],
-  stop: ['session_id', 'pane_id', 'cancel_pending']
+  stop: ['session_id', 'pane_id', 'cancel_pending'],
+  project_index: ['action', 'terminal_id', 'folder_id', 'title', 'kind']
 }
 // The guest may only name one of these native DeepSeek commands and the
 // arguments below; the host supplies the node token, device and active base.
 const NATIVE_DSH_REQUEST = 'tether:native-dsh'
 const NATIVE_DSH_REPLY = 'tether:native-dsh-reply'
+const NODE_CLI_REQUEST = 'tether:node-cli-catalog'
+const NODE_CLI_REPLY = 'tether:node-cli-catalog-reply'
+const NODE_CLI_FIELDS = { list: [], open: ['agentId', 'cwd', 'folderId'], reopen: ['terminalId', 'folderId'],
+  bind_antigravity: ['path'] }
+function isAntigravityCliPath(path) {
+  return typeof path === 'string' && path.length <= 4096 && !path.includes('\0')
+    && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path) && /[\\/]agy(?:\.exe)?$/i.test(path)
+}
+const NODE_CLI_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const NATIVE_DSH_FIELDS = {
+  native_work_mode_connect: ["agentType", "workingDir", "sessionId", "preferredModeId", "preferredConfigValues", "instructions", "superWorkers"],
   native_dsh_capabilities: [],
   native_dsh_create: ['folderId'],
   native_dsh_prepare: ['folderId'],
   native_dsh_history: ['conversationId', 'afterSeq', 'recheckArchive'],
   native_dsh_prompt: ['conversationId', 'text', 'requestId'],
+  native_dsh_fork: ['conversationId', 'folderId', 'turnId'],
   native_dsh_archive: ['conversationId'],
   native_dsh_settings: ['folderId', 'conversationId', 'selection', 'planActive']
 }
@@ -103,22 +117,8 @@ function readCodegAppearance() {
   try { const z = Number(window.localStorage.getItem('tether.zoom')); if (Number.isFinite(z) && z >= 80) zoomLevel = z } catch (_) {}
   try { const fs = Number(window.localStorage.getItem('tether.fontScale')); if (Number.isFinite(fs) && fs >= 80) fontScale = fs } catch (_) {}
   try { herdrTheme = window.localStorage.getItem('tether.herdrTheme') } catch (_) {}
-  return { type: 'tether:sync-settings', theme, themeColor, zoomLevel, fontScale, herdrTheme }
-}
-
-const RUNTIME_AGENT_TYPE_BY_ID = {
-  codex: 'codex',
-  opencode: 'open_code',
-  claude: 'claude_code',
-  gemini: 'gemini',
-  qoder: 'qoder',
-  cursor: 'cursor',
-  kimi: 'kimi_code',
-  qwen: 'qwen_code',
-  openclaw: 'open_claw',
-  codebuddy: 'code_buddy',
-  mcode: 'minimax_code',
-  'command-code': 'command_code'
+  return { type: 'tether:sync-settings', theme, themeColor, zoomLevel, fontScale, herdrTheme,
+    ...readCodegPreferenceOverrides() }
 }
 
 export function createAgentsPage(props) {
@@ -161,7 +161,7 @@ export function syncDeviceSessionIndex(post, device) {
     { command: 'native_dsh_sync', args: {} })
 }
 
-function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, isCurrentTarget = true, devices = [], localDevice = '', activeDevice = '', initialDevice = '', onDeviceChange, onOpenWorkbench, onError, codegSettingsRequest, onCodegSettingsSettled }) {
+function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, isCurrentTarget = true, devices = [], localDevice = '', activeDevice = '', initialDevice = '', onDeviceChange, onOpenWorkbench, onOpenSystemSettings, onError, codegSettingsRequest, onCodegSettingsSettled }) {
   const h = React.createElement
   const online = devices.filter((item) => item && item.online)
   const initial = initialDevice || activeDevice
@@ -198,6 +198,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
   const [extensionsOverview, setExtensionsOverview] = React.useState(null)
   const [panes, setPanes] = React.useState([])
   const [activePane, setActivePane] = React.useState('')
+  const [browserSurface, setBrowserSurface] = React.useState(null)
   const [workspaceOpen, setWorkspaceOpen] = React.useState(false)
   const [homeOpen, setHomeOpen] = React.useState(false)
   const [homeError, setHomeError] = React.useState('')
@@ -222,9 +223,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
   const codegEndpoint = codegPane?.service?.endpoint || codegPane?.url
   const settingsRequestId = isActive && codegSettingsRequest?.targetId === device ? codegSettingsRequest.id : ''
   const settingsMessageType = codegSettingsRequest?.kind === 'editor'
-    ? 'tether:open-editor-settings' : 'tether:open-delegation-settings'
+    ? 'tether:open-editor-settings' : codegSettingsRequest?.kind === 'preferences'
+      ? 'tether:open-preferences-settings' : 'tether:open-delegation-settings'
   const accountPaneVisible = !!(isActive && isCurrentTarget && workspaceOpen && codegPane && activePane === codegPane.key)
-  codegScopeRef.current = { pane: codegPane, isCurrentTarget, accountPaneVisible, settingsRequestId, settingsMessageType, post }
+  codegScopeRef.current = { pane: codegPane, isCurrentTarget, accountPaneVisible, settingsRequestId, settingsMessageType, post,
+    openSystemSettings: isActive && isCurrentTarget ? onOpenSystemSettings : null }
 
   const matchesCodegGuest = (binding) => {
     if (!binding?.element || codegScopeRef.current.pane !== binding.pane) return false
@@ -282,13 +285,20 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
   const handledAgentLaunchRequests = React.useRef(new Set())
   const handledAgentAccountRequests = React.useRef(new Set())
   const accountChallenge = React.useRef(null)
+  const qoderChallenge = React.useRef(null)
   const cancelAccountChallenge = (challenge) => {
     if (!challenge) return
     if (accountChallenge.current === challenge) accountChallenge.current = null
     void window.tetherApp?.cancelCodexAccountLogin?.(challenge.device, challenge.requestId)?.catch(() => {})
   }
+  const cancelQoderChallenge = (challenge) => {
+    if (!challenge) return
+    if (qoderChallenge.current === challenge) qoderChallenge.current = null
+    return window.tetherApp?.cancelQoderAccountLogin?.(challenge.device, challenge.requestId)?.catch(() => {})
+  }
   React.useEffect(() => () => {
     cancelAccountChallenge(accountChallenge.current)
+    void cancelQoderChallenge(qoderChallenge.current)
   }, [device, accountPaneVisible, codegPane])
   const AGENT_ACCOUNT_BRIDGE_OPS = {
     list: 'agents_accounts',
@@ -299,7 +309,12 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     login_status: 'agents_account_login_status',
     login_cancel: 'agents_account_login_cancel',
     logout: 'agents_account_logout',
-    probe: 'agents_account_probe'
+    probe: 'agents_account_probe',
+    target_status: 'agents_account_status',
+    qoder_auth_start: 'agents_qoder_auth',
+    qoder_auth_probe: 'agents_qoder_auth',
+    qoder_auth_status: 'agents_qoder_auth',
+    qoder_auth_cancel: 'agents_qoder_auth'
   }
   const runAgentAccountsBridge = async ({ id, op, agent: agentName = '', args = {}, mode, source, guest }) => {
     const fsOp = AGENT_ACCOUNT_BRIDGE_OPS[String(op || '')]
@@ -331,6 +346,63 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       const fsBase = '/api/devices/' + encodeURIComponent(device) + '/fs/'
       if (body.login_id == null && typeof body.loginId === 'string') body.login_id = body.loginId
       delete body.loginId
+      if (op === 'target_status') {
+        if (typeof body.id !== 'string' || body.id !== agentName) throw new Error('目标 Agent 无效')
+        const data = await post(fsBase + fsOp, { id: body.id })
+        if (data?.device_id !== device || data?.agent_id !== body.id) throw new Error('目标 Agent 已切换')
+        const { state, installed, login_mode, codeg_agent_type } = data
+        sendReply({ type: 'tether:agent-accounts-result', id, ok: true,
+          data: { state, installed, login_mode, codeg_agent_type } })
+        return
+      }
+      if (op.startsWith('qoder_auth_')) {
+        const action = op.slice('qoder_auth_'.length)
+        const challenge = qoderChallenge.current
+        let data
+        if (action === 'start') {
+          const start = window.tetherApp?.startQoderAccountLogin
+          if (!start) throw new Error('请在 Tether APP 内登录 Qoder')
+          await cancelQoderChallenge(challenge)
+          if (!sameGuest()) return
+          const binding = { element, device, requestId: id }
+          qoderChallenge.current = binding
+          try {
+            data = await start(device, id)
+          } catch (error) {
+            await cancelQoderChallenge(binding)
+            throw error
+          }
+          if (!sameGuest() || qoderChallenge.current !== binding) {
+            await cancelQoderChallenge(binding)
+            return
+          }
+          binding.loginId = data?.loginId
+          if (data?.status !== 'pending') await cancelQoderChallenge(binding)
+        } else if (action === 'probe') {
+          data = await post(fsBase + fsOp, { action })
+        } else {
+          const matches = challenge && challenge.element === element && (
+            (body.login_id && body.login_id === challenge.loginId) ||
+            (action === 'cancel' && body.startRequestId === challenge.requestId)
+          )
+          if (!matches) throw new Error('该 Qoder 登录请求已结束')
+          if (action === 'cancel') {
+            await cancelQoderChallenge(challenge)
+            data = { device_id: device, loginId: challenge.loginId || challenge.requestId, status: 'cancelled' }
+          } else {
+            data = await post(fsBase + fsOp, { action, login_id: challenge.loginId })
+            if (qoderChallenge.current !== challenge) return
+            if (data?.status !== 'pending') await cancelQoderChallenge(challenge)
+          }
+        }
+        if ((data?.device_id || data?.deviceId) !== device) throw new Error('Qoder 登录设备已切换')
+        const { loginId, status, region, installed, logged_in, version, error } = data
+        sendReply({ type: 'tether:agent-accounts-result', id, ok: true,
+          data: { loginId, status, region, installed, logged_in,
+            version: typeof version === 'string' && /^v?\d+\.\d+\.\d+([\w.+-]+)?$/.test(version) ? version : undefined,
+            error: error ? 'probe_failed' : undefined } })
+        return
+      }
       const challenge = accountChallenge.current
       const existingChallenge = op === 'login_status' || op === 'login_cancel'
       const matchesChallenge = !!challenge && challenge.element === element && (
@@ -372,7 +444,10 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       }
       sendReply({ type: 'tether:agent-accounts-result', id, ok: true, data })
     } catch (error) {
-      sendReply({ type: 'tether:agent-accounts-result', id, ok: false, error: String((error && error.message) || error || '操作失败') })
+      const message = String(op).startsWith('qoder_auth_')
+        ? '目标 Qoder 登录操作未完成'
+        : String((error && error.message) || error || '操作失败')
+      sendReply({ type: 'tether:agent-accounts-result', id, ok: false, error: message })
     }
   }
   const MAGPIE_CONTROL_OPS = {
@@ -956,15 +1031,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     })
   }
 
-  const openTerminal = (agent) => {
-    addPane({ key: 'term:' + agent.id, kind: 'terminal', agentId: agent.id,
+  const openTerminal = (agent, cwd, terminalId) => {
+    const project = (cwd || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    addPane({ key: terminalId ? 'node-pty:' + device + ':' + terminalId : 'term:' + device + ':' + agent.id + ':' + project,
+      kind: 'terminal', agentId: terminalId ? '' : agent.id, targetId: device, cwd, terminalId,
       title: agent.name, icon: agent.icon, color: agent.color, dark: true })
-  }
-
-  const openLogin = (agent, command, argv) => {
-    if (!agent || (!command && !(Array.isArray(argv) && argv.length))) return
-    addPane({ key: 'login:' + agent.id, kind: 'terminal', title: '登录 ' + agent.name,
-      icon: agent.icon, dark: true, initialCommand: command, initialArgv: argv })
   }
 
   const openHerdr = () => {
@@ -1005,6 +1076,10 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       let origin = ''
       try { origin = new URL(pane && pane.url).origin } catch (_) { /* no active Codeg frame */ }
       if (!event || !frame || event.source !== frame.contentWindow || !origin || event.origin !== origin) return
+      if (data?.type === 'tether:open-system-settings' && matchesCodegGuest({ pane, element: frame })) {
+        codegScopeRef.current.openSystemSettings?.()
+        return
+      }
       if (data?.type === 'tether:settings-ready') {
         const binding = data.editorBindingVersion === 1 ? bindCodegGuest(frame, pane, origin) : null
         frame.contentWindow.postMessage({
@@ -1112,13 +1187,18 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     let capabilitiesRequest
 
     const onNavigation = (event) => {
-      if (iframe || (event.isMainFrame && !event.isInPlace)) navigationRevision += 1
+      if (iframe || (event.isMainFrame && !event.isInPlace)) {
+        navigationRevision += 1
+        setBrowserSurface((current) => current?.paneKey === codegPane.key ? null : current)
+      }
     }
     const guestHasOrigin = () => {
       try { return new URL(element.getURL()).origin === origin } catch (_) { return false }
     }
     const capabilities = (pinnedBase) => {
       if (capabilitiesRequest?.base === pinnedBase) return capabilitiesRequest.promise
+      if (verified?.base === pinnedBase && verified.data?.herdr_installed === true &&
+          Date.now() < verified.expires) return Promise.resolve(verified.data)
       const request = { base: pinnedBase }
       request.promise = codegScopeRef.current.post(fsPath + 'shells', {}, pinnedBase).then((data) => {
         // Older Nodes may ignore herdr_only. Require the companion protocol's
@@ -1126,7 +1206,9 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         if (capabilitiesRequest === request) {
           const nativeAgentStart = data?.herdr_native_agent_start
           verified = nativeAgentStart === 1 || nativeAgentStart === 0
-            ? { base: pinnedBase, nativeAgentStart } : undefined
+            ? { base: pinnedBase, nativeAgentStart, hasWorkModes: Array.isArray(data?.herdr_work_mode_agents),
+                projectIndex: data?.project_terminal_index === 1,
+                data, expires: Date.now() + 5000 } : undefined
         }
         return data
       }).finally(() => {
@@ -1154,15 +1236,22 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       let reply
       try {
         if (action === 'poll' && args?.capabilities === true) {
-          reply = { ok: true, data: await capabilities(pinnedBase) }
+          const data = await capabilities(pinnedBase)
+          reply = { ok: true, data: args.project_terminal_index === true
+            ? { project_terminal_index_bridge: data?.project_terminal_index === 1 ? 1 : 0 }
+            : data }
         } else {
           if (verified?.base !== pinnedBase) await capabilities(pinnedBase)
           if (!current()) return
           if (verified?.base !== pinnedBase
-              || (action === 'start' && args && Object.hasOwn(args, 'herdr_agent_type') && verified.nativeAgentStart !== 1)) {
+              || (action === 'project_index' && !verified.projectIndex)
+              || (action === 'start' && args && (
+                (Object.hasOwn(args, 'herdr_agent_type') && verified.nativeAgentStart !== 1)
+                || (Object.hasOwn(args, 'herdr_work_mode') && !verified.hasWorkModes)))) {
             throw Object.assign(new Error('Update the target Node to use Herdr.'), { code: 'upgrade_required' })
           }
-          const body = action === 'start' ? { herdr_codeg: 1 } : { herdr_only: 1 }
+          const body = action === 'project_index' ? {}
+            : action === 'start' ? { herdr_codeg: 1 } : { herdr_only: 1 }
           for (const field of HERDR_TERMINAL_FIELDS[action]) {
             if (args && Object.hasOwn(args, field)) body[field] = args[field]
           }
@@ -1183,16 +1272,20 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         else await element.send(HERDR_TERMINAL_REPLY, { id, ...reply })
       } catch (_) { /* the guest may have detached */ }
     }
-    // Same guards as Herdr, but the six native DeepSeek commands go to the
-    // node's bounded adapter. Only named fields cross the boundary, so a guest
-    // cannot widen the target (device/base/token stay host-owned).
-    const dispatchNativeDsh = async (payload, source) => {
+    // Node-side sessions and the CLI projection share the guest binding.
+    // Only per-command arguments cross; the target and credentials stay here.
+    let cliProjection = new Map()
+    let cliProjectionRevision = -1
+    let cliProjectionBase
+    const dispatchNativeBridge = async (payload, source, nodeCli = false) => {
       const { id, command, args } = payload || {}
+      const fields = nodeCli ? NODE_CLI_FIELDS : NATIVE_DSH_FIELDS
+      const replyChannel = nodeCli ? NODE_CLI_REPLY : NATIVE_DSH_REPLY
       if (typeof id !== 'string' || !id || id.length > 128
-          || typeof command !== 'string' || !Object.hasOwn(NATIVE_DSH_FIELDS, command)) return
+          || typeof command !== 'string' || !Object.hasOwn(fields, command)) return
       const safeArgs = {}
       if (args && typeof args === 'object' && !Array.isArray(args)) {
-        for (const field of NATIVE_DSH_FIELDS[command]) {
+        for (const field of fields[command]) {
           if (Object.hasOwn(args, field)) safeArgs[field] = args[field]
         }
       }
@@ -1210,35 +1303,176 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       if (!current()) return
       let reply
       try {
-        reply = { ok: true, data: await codegScopeRef.current.post(
-          '/api/devices/' + encodeURIComponent(device) + '/fs/agents_native_dsh',
-          { command, args: safeArgs }, pinnedBase) }
+        const base = '/api/devices/' + encodeURIComponent(device) + '/fs/'
+        const postToTarget = codegScopeRef.current.post
+        let data
+        if (nodeCli && command === 'list') {
+          const catalog = await postToTarget(base + 'agents_catalog', { fresh: false }, pinnedBase)
+          if (!current()) return
+          cliProjection = new Map()
+          if (Array.isArray(catalog?.agents)) {
+            for (const row of catalog.agents) {
+              if (!row || typeof row.id !== 'string' || !NODE_CLI_ID.test(row.id)
+                  || typeof row.name !== 'string' || !row.name.trim()) continue
+              const installation = row.id === 'antigravity' && row.antigravity
+              const details = installation ? Object.fromEntries(
+                ['cli_path', 'ide_path', 'legacy_acp_path', 'install_dir'].map((key) => [
+                  key, typeof installation[key] === 'string' ? installation[key].slice(0, 4096) : ''
+                ])
+              ) : row.id === 'antigravity' && row.kind === 'cli' && row.source === 'overridden'
+                && isAntigravityCliPath(row.command) && Array.isArray(row.args) && row.args.length === 0
+                ? { cli_path: row.command, ide_path: '', legacy_acp_path: '', install_dir: '', read_only: true }
+                : null
+              cliProjection.set(row.id, {
+                id: row.id, name: row.name.slice(0, 128),
+                available: row.available === true && row.enabled !== false && (!details || !!details.cli_path),
+                ...(details ? { antigravity: details } : {})
+              })
+            }
+          }
+          cliProjectionRevision = revision
+          cliProjectionBase = pinnedBase
+          data = [...cliProjection.values()]
+        } else if (nodeCli && command === 'bind_antigravity') {
+          const { path } = safeArgs
+          if (!isAntigravityCliPath(path)) {
+            throw new Error('请选择目标设备上的 agy 或 agy.exe。')
+          }
+          await postToTarget(base + 'agents_antigravity_cli_path', { path }, pinnedBase)
+          if (!current()) return
+          data = { saved: true }
+        } else if (nodeCli && command === 'open') {
+          const agent = cliProjectionRevision === revision && cliProjectionBase === pinnedBase
+            ? cliProjection.get(safeArgs.agentId) : undefined
+          const { cwd, folderId } = safeArgs
+          if (!agent?.available || typeof cwd !== 'string' || !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(cwd)
+              || cwd.length > 4096 || cwd.includes('\0') || !Number.isSafeInteger(folderId) || folderId <= 0) {
+            throw new Error('目标 CLI 不可用，或未选定项目。')
+          }
+          const capabilities = await postToTarget(base + 'terminal_shells', {}, pinnedBase)
+          if (!current()) return
+          if (capabilities?.project_terminal_node_pty !== 1) {
+            throw new Error('请更新目标 Node，或从原生 CLI 目录打开。')
+          }
+          const session = await postToTarget(base + 'terminal_start', { agent: agent.id, cwd, cols: 100, rows: 30 }, pinnedBase)
+          const terminalId = session?.session_id
+          if (typeof terminalId !== 'string' || !/^[0-9a-f]{24}$/.test(terminalId)) {
+            throw new Error('目标 Node 未返回有效的 CLI 会话。')
+          }
+          try {
+            if (!current() || session.pty !== true) throw new Error('目标 CLI 未提供项目交互终端。')
+            await postToTarget(base + 'terminal_project_index', {
+              action: 'put', terminal_id: terminalId, folder_id: folderId, title: agent.name, kind: 'node-pty'
+            }, pinnedBase)
+          } catch (error) {
+            await postToTarget(base + 'terminal_stop', { session_id: terminalId }, pinnedBase).catch(() => {})
+            throw error
+          }
+          if (!current()) return
+          openTerminal(agent, cwd, terminalId)
+          data = { terminalId }
+        } else if (nodeCli) {
+          const { terminalId, folderId } = safeArgs
+          if (typeof terminalId !== 'string' || !/^[0-9a-f]{24}$/.test(terminalId)
+              || !Number.isSafeInteger(folderId) || folderId <= 0) throw new Error('无效的项目 CLI 会话。')
+          const index = await postToTarget(base + 'terminal_project_index', { action: 'list' }, pinnedBase)
+          if (!current()) return
+          const entry = Array.isArray(index?.terminals) && index.terminals.find((row) =>
+            row.terminal_id === terminalId && row.folder_id === folderId && row.kind === 'node-pty')
+          if (!entry) throw new Error('此项目没有该 CLI 会话。')
+          openTerminal({ name: entry.title }, '', terminalId)
+          data = { terminalId }
+        } else {
+          data = await codegScopeRef.current.post(base + 'agents_native_dsh', { command, args: safeArgs }, pinnedBase)
+        }
+        reply = { ok: true, data }
       } catch (error) {
         if (error?.code === 'authority_changed') return
         const status = error?.status || 0
         reply = { ok: false, error: {
           code: error?.code || (status && status < 500 ? 'request_failed' : 'network_error'),
-          message: String(error?.message || error || 'Native DeepSeek request failed'),
+          message: String(error?.message || error || (nodeCli ? 'Target CLI request failed' : 'Native DeepSeek request failed')),
           status
         } }
       }
       if (!current()) return
       try {
-        if (iframe) source.postMessage({ type: NATIVE_DSH_REPLY, id, ...reply }, origin)
-        else await element.send(NATIVE_DSH_REPLY, { id, ...reply })
+        if (iframe) source.postMessage({ type: replyChannel, id, ...reply }, origin)
+        else await element.send(replyChannel, { id, ...reply })
       } catch (_) { /* the guest may have detached */ }
+    }
+    const dispatchGeminiKey = async ({ id, key } = {}) => {
+      if (typeof id !== 'string' || !/^[\w-]{1,96}$/.test(id)
+          || typeof key !== 'string' || !/^[A-Za-z0-9_-]{20,512}$/.test(key)) return
+      const pinnedBase = activeBase()
+      const revision = navigationRevision
+      const current = () => {
+        const scope = codegScopeRef.current
+        return active && revision === navigationRevision && scope.isCurrentTarget
+          && scope.pane?.targetId === device && scope.pane.key === codegPane.key
+          && (scope.pane.service?.openRevision ?? 0) === codegOpenRevisionValue
+          && activeBase() === pinnedBase && matchesCodegGuest({ pane: codegPane, element })
+          && guestHasOrigin()
+      }
+      if (!current()) return
+      let status = 'gemini_profile_unavailable'
+      try {
+        const result = await codegScopeRef.current.post(
+          '/api/devices/' + encodeURIComponent(device) + '/fs/agents_gemini_key_save', { key }, pinnedBase)
+        if (result?.device_id === device && result?.state === 'configured') status = 'configured'
+      } catch (error) {
+        if (error?.code === 'authority_changed') return
+        if (['gemini_select_key_mode', 'gemini_key_exists', 'gemini_key_unverified'].includes(error?.code)) {
+          status = error.code
+        }
+      }
+      if (!current()) return
+      try { await element.send('tether:gemini-account-save-reply', { id, status }) }
+      catch (_) { /* the guest may have detached */ }
+    }
+    const showBrowserSurface = ({ id, url, rect } = {}) => {
+      const scope = codegScopeRef.current
+      if (typeof id !== 'string' || !/^[\w:-]{1,160}$/.test(id) || !scope.isCurrentTarget ||
+          scope.pane?.targetId !== device || !matchesCodegGuest({ pane: codegPane, element }) ||
+          !guestHasOrigin()) return
+      if (url === undefined) {
+        setBrowserSurface((current) => current?.id === id && current.paneKey === codegPane.key ? null : current)
+        return
+      }
+      if (typeof url !== 'string' || url.length > 8192 || !rect) return
+      let parsed
+      try { parsed = new URL(url) } catch (_) { return }
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return
+      const { x, y, width, height, viewportWidth: vw, viewportHeight: vh } = rect
+      if (![x, y, width, height, vw, vh].every(Number.isFinite) || vw <= 0 || vh <= 0) return
+      const left = Math.max(0, x), top = Math.max(0, y)
+      const right = Math.min(vw, x + width), bottom = Math.min(vh, y + height)
+      if (left >= right || top >= bottom) return
+      setBrowserSurface({
+        paneKey: codegPane.key, id, url: parsed.href,
+        left: left / vw * 100 + '%', top: top / vh * 100 + '%',
+        width: (right - left) / vw * 100 + '%', height: (bottom - top) / vh * 100 + '%'
+      })
     }
     const onMessage = (event) => {
       if (iframe) {
         if (event.data?.type === HERDR_TERMINAL_REQUEST && event.origin === origin) {
           void dispatch(event.data, event.source)
         } else if (event.data?.type === NATIVE_DSH_REQUEST && event.origin === origin) {
-          void dispatchNativeDsh(event.data, event.source)
+          void dispatchNativeBridge(event.data, event.source)
+        } else if (event.data?.type === NODE_CLI_REQUEST && event.origin === origin) {
+          void dispatchNativeBridge(event.data, event.source, true)
         }
       } else if (event.channel === HERDR_TERMINAL_REQUEST) {
         void dispatch(event.args?.[0], null)
       } else if (event.channel === NATIVE_DSH_REQUEST) {
-        void dispatchNativeDsh(event.args?.[0], null)
+        void dispatchNativeBridge(event.args?.[0], null)
+      } else if (event.channel === NODE_CLI_REQUEST) {
+        void dispatchNativeBridge(event.args?.[0], null, true)
+      } else if (event.channel === 'tether:gemini-account-save' && event.args?.[0]) {
+        void dispatchGeminiKey(event.args[0])
+      } else if (event.channel === 'tether:browser-surface') {
+        showBrowserSurface(event.args?.[0])
       }
     }
     const sender = iframe ? window : element
@@ -1248,6 +1482,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     sender.addEventListener(messageEvent, onMessage)
     return () => {
       active = false
+      setBrowserSurface((current) => current?.paneKey === codegPane.key ? null : current)
       element.removeEventListener(navigationEvent, onNavigation)
       sender.removeEventListener(messageEvent, onMessage)
     }
@@ -1285,27 +1520,54 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     return request
   }
   React.useEffect(() => {
-    if (!device || catalogOpen) return undefined
+    if (!isActive || !device || catalogOpen || host?.kind !== 'app' || !host.workbench) return undefined
+    let alive = true
+    let pending = false
+    let timer
+    let delay = 1000
+    const read = async () => {
+      if (!alive || pending || homeOpenedRef.current === device) return
+      clearTimeout(timer)
+      pending = true
+      try {
+        const catalog = await host.workbench.catalog(device)
+        if (!alive) return
+        setServiceCatalog(catalog)
+        setHomeError('')
+        setWorkbenchLoginRequired(false)
+        if (catalog?.services?.some((item) => item.id === 'codeg' && item.state === 'starting')) {
+          timer = setTimeout(read, 2000)
+        } else {
+          homeOpenedRef.current = device
+          autoOpenAttemptedRef.current = ''
+        }
+      } catch (error) {
+        if (!alive) return
+        const login = error?.status === 401 || error?.status === 403
+          || ['auth_required', 'oidc_identity_unbound'].includes(error?.code)
+        const transient = !login && (error?.retryable || /fetch failed|ERR_CONNECTION|ECONNREFUSED|ETIMEDOUT/i.test(error?.message || ''))
+        if (login) setWorkbenchLoginRequired(true)
+        setHomeError(transient ? '正在重新连接目标节点…' : login ? '请登录后打开工作区。' : '无法读取目标节点的服务目录。')
+        if (transient) {
+          timer = setTimeout(read, delay)
+          delay = Math.min(delay * 2, 15000)
+        }
+      } finally {
+        pending = false
+        if (alive) setServiceCatalogBusy(false)
+      }
+    }
+    if (homeOpenedRef.current !== device) setServiceCatalogBusy(true)
+    void read()
+    const off = host.workbench.onLocalNodeReady?.((target) => { if (target === device) void read() })
+    return () => { alive = false; clearTimeout(timer); off?.() }
+  }, [isActive, device, catalogOpen, homeRetry])
+
+  React.useEffect(() => {
+    if (!device || catalogOpen || (host?.kind === 'app' && host.workbench)) return undefined
     if (homeOpenedRef.current === device) return undefined
     homeOpenedRef.current = device
     let alive = true
-    if (host && host.kind === 'app' && host.workbench) {
-      setServiceCatalogBusy(true)
-      void host.workbench.catalog(device).then((result) => {
-        if (!alive) return
-        setServiceCatalog(result)
-        setHomeError('')
-      }).catch((error) => {
-        if (alive) {
-          if (error && (error.status === 401 || error.status === 403 || error.code === 'auth_required'
-            || error.code === 'oidc_identity_unbound')) setWorkbenchLoginRequired(true)
-          setHomeError(String((error && error.message) || error || '服务目录暂不可用。'))
-        }
-      }).finally(() => {
-        if (alive) setServiceCatalogBusy(false)
-      })
-      return () => { alive = false }
-    }
     const openHome = async () => {
       try {
         const result = await getAgentsRuntime(device, true)
@@ -1476,6 +1738,22 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       setServiceOpening(false)
     }
   }
+
+  const recoverCodegView = React.useRef(null)
+  recoverCodegView.current = () => {
+    if (workspaceOpen && codegPane?.kind === 'native-service' && activePane === codegPane.key
+        && serviceFrameState === 'error' && !workbenchLoginRequired && !serviceOpening) {
+      void openNativeCodeg({ preserveExisting: true })
+    }
+  }
+  React.useEffect(() => {
+    if (!isActive || !device || !host?.workbench) return undefined
+    const recover = () => recoverCodegView.current()
+    recover()
+    window.addEventListener('focus', recover)
+    const off = host.workbench.onLocalNodeReady?.((target) => { if (target === device) recover() })
+    return () => { window.removeEventListener('focus', recover); off?.() }
+  }, [isActive, device])
 
   const openNativeDesktop = async () => {
     if (!device || serviceOpening || !host || !host.workbench || !desktopService
@@ -1667,6 +1945,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         if (typeof guest.executeJavaScript === 'function') {
           void guest.executeJavaScript('if (' + currentAction + ') ' + clearAction).catch(() => {})
         }
+      }
+      if (action === 'open_system_settings' && actionUrl.hash === '#tether_action=open_system_settings') {
+        clearActionHash()
+        codegScopeRef.current.openSystemSettings?.()
+        return
       }
       if (action === 'editor_preferences') {
         if (actionUrl.hash.length > 1600) return
@@ -1913,10 +2196,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     if (surface === 'web') { void openWeb(agent); return }
     if (surface === 'acp' && harness) { setHomeOpen(false); void start(harness); setWorkspaceOpen(false); return }
     setHomeOpen(false)
-    const cwd = defaultAgentCwd()
-    const runtimeType = RUNTIME_AGENT_TYPE_BY_ID[String((agent && agent.id) || '')] || ''
-    if (cwd && runtimeType) openRuntimeCli(cwd, runtimeType)
-    else openTerminal(agent)
+    openTerminal(agent, defaultAgentCwd())
   }
 
   const field = {
@@ -2020,27 +2300,17 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
             let locale = 'zh_cn'
             let chatAnimations = true
             let chatContentWidth = 768
-            let desktopNotifications = true
             let closeBehavior = 'minimize'
-            let defaultShell = null
-            let colorizeCommandOutput = true
             try { locale = window.localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) {}
             try { chatAnimations = window.localStorage.getItem('tether.chatAnimations') !== '0' } catch (_) {}
             try { const w = Number(window.localStorage.getItem('tether.chatWidth')); if (Number.isFinite(w) && w >= 480) chatContentWidth = w } catch (_) {}
-            try { desktopNotifications = window.localStorage.getItem('tether.notifications') !== '0' } catch (_) {}
             try {
               const cb = window.localStorage.getItem('tether.closeBehavior') || 'minimize'
               closeBehavior = cb === 'tray' ? 'minimize' : cb === 'quit' ? 'exit' : cb
             } catch (_) {}
-            try {
-              const ds = window.localStorage.getItem('tether.defaultShell') || 'system'
-              defaultShell = (!ds || ds === 'system' || ds === 'auto') ? null : ds
-            } catch (_) {}
-            try { colorizeCommandOutput = window.localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) {}
             frame.contentWindow.postMessage({
               ...readCodegAppearance(), locale,
-              chatAnimations, chatContentWidth, desktopNotifications, closeBehavior,
-              defaultShell, colorizeCommandOutput
+              chatAnimations, chatContentWidth, closeBehavior
             }, origin)
           }
         } catch (_) {}
@@ -2056,6 +2326,14 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
           ref: pane.service.serviceId === 'codeg' ? codegWebviewRef : desktopWebviewRef,
           title: pane.title, src: pane.service.endpoint, partition: pane.service.partition,
           style: { flex: '1 1 auto', width: '100%', minHeight: 0, border: 0, background: '#fff' } }),
+        pane.key === browserSurface?.paneKey && pane.service.serviceId === 'codeg' && workspaceOpen && activePane === pane.key
+          ? h('webview', {
+            key: 'browser:' + browserSurface.id, title: '浏览器',
+            partition: 'persist:tether-browser', src: browserSurface.url,
+            style: { position: 'absolute', left: browserSurface.left, top: browserSurface.top,
+              width: browserSurface.width, height: browserSurface.height, border: 0, background: '#fff' }
+          })
+          : null,
         pane.service.serviceId === serviceView?.serviceId && serviceFrameState === 'loading' ? h('div', { role: 'status', style: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
           background: 'rgba(255,255,255,.94)', color: C.sub, fontSize: 13, pointerEvents: 'none' } }, '正在连接目标 ' + pane.title + '…') : null,
         pane.service.serviceId === serviceView?.serviceId && serviceFrameState === 'error' ? h('div', { role: 'alert', style: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
@@ -2065,6 +2343,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     : h(createTerminalDock, {
       key: pane.key, React, Glyph, post, C, device: pane.targetId || device, cwd: pane.cwd || '',
       initialAgent: pane.agentId || '', initialShell: pane.shell || '', initialHerdrProject: pane.herdrProject || false,
+      initialSessionId: pane.terminalId || '',
       initialHerdrAgentType: pane.herdrAgentType || '',
       initialRuntimeAgentType: pane.runtimeAgentType || '',
       initialCommand: pane.initialCommand || '', initialArgv: pane.initialArgv || null, label: pane.title,
@@ -2107,6 +2386,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         const paneActive = pane.key === activePane
         return h('div', {
           key: pane.key,
+          className: paneActive ? 'tether-tab-reveal' : undefined,
           'aria-hidden': !paneActive ? 'true' : undefined,
           style: {
             position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0,
@@ -2120,11 +2400,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     : null
   const homeButton = { height: 28, padding: '0 10px', border: '1px solid ' + C.line, borderRadius: 8,
     background: C.bg, color: C.ink, fontSize: 11.5, cursor: 'pointer' }
-  const agentHomeView = !panes.length && homeOpen ? h('div', { key: 'agent-home', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg } },
+  const agentHomeView = !panes.length && homeOpen && !catalogOpen ? h('div', { key: 'agent-home', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg } },
     h('div', { style: { height: 42, flex: '0 0 42px', display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', borderBottom: '1px solid ' + C.line } },
       h('button', { type: 'button', onClick: () => setHomeOpen(false), style: homeButton }, '← 返回工作台'),
       h('strong', { style: { fontSize: 13 } }, 'Agent 主页'),
-      h('button', { type: 'button', onClick: () => setCatalogOpen(true), style: { ...homeButton, marginLeft: 'auto' } }, 'Agent 设置'),
+      h('button', { type: 'button', disabled: !device, onClick: () => setCatalogOpen(true), style: { ...homeButton, marginLeft: 'auto' } }, 'CLI 目录'),
       h('button', {
         type: 'button', title: '刷新 Agent 状态', 'aria-label': '刷新 Agent 状态',
         'aria-busy': catalogRefreshing, disabled: catalogRefreshing, className: 'tether-hover',
@@ -2140,7 +2420,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     h(AgentHome, { React, Glyph, C, post, device, catalog, harnesses, panes, loading: catalogBusy,
       error: catalogError, installing, onInstall: installAgent, onOpen: openAgent,
       onOpenCatalog: () => setCatalogOpen(true), onOpenPane: (key) => { setActivePane(key); setWorkspaceOpen(true) },
-      onClosePane: closePane, onLoginTerminal: openLogin })) : null
+      onClosePane: closePane })) : null
   const sessionView = session ? h('div', { key: 'acp-session', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg } },
     h('div', { style: { height: 42, flex: '0 0 42px', display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', borderBottom: '1px solid ' + C.line } },
       h('button', { type: 'button', onClick: () => { void stop(); setHomeOpen(true) }, style: homeButton }, '← 返回 Agent 主页'),
@@ -2247,6 +2527,16 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
   },
     sessionView,
     agentHomeView,
+    catalogOpen && homeOpen && device && !panes.length ? h('div', {
+      style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: 12 }
+    }, h(AgentCatalogView, {
+      key: device, React, Glyph, post, C, device,
+      onClose: () => {
+        setCatalogOpen(false)
+        const updated = readCatalog(device)
+        if (updated) setCatalog(updated)
+      }
+    })) : null,
     workspace,
     !panes.length && !homeOpen && !session && nativeWorkbench ? (() => {
       const codegReadyToAutoOpen = isActive && !!codegService && !legacyCodegBlocked

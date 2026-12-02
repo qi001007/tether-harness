@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { resolveFileTreeDropZone } from "@/lib/file-tree-dnd"
 
 import { FileTree, FileTreeFile, FileTreeFolder } from "./file-tree"
+import { fileAppearance } from "@/lib/tether-entry-icon.mjs"
 
 function renderTree(keyboardNavigation: boolean) {
   return render(
@@ -101,13 +102,15 @@ describe("FileTree row chrome", () => {
     const folder = screen.getByRole("button", { name: "dir" })
     const file = screen.getByRole("treeitem", { name: "file.ts" })
     const openIcon = folder.querySelector(".tether-explorer-tree-icon")
+    const openShape = openIcon?.innerHTML
     expect(openIcon).toBeInTheDocument()
     expect(file.firstElementChild).toHaveClass("tether-explorer-tree-chevron")
+    expect(file.querySelector(".tether-explorer-tree-icon")).toHaveAttribute("data-entry-kind", fileAppearance("file.ts").kind)
     expect(folder.style.paddingLeft).toBe(file.style.paddingLeft)
 
     fireEvent.click(folder)
     expect(folder).toHaveAttribute("aria-expanded", "false")
-    expect(folder.querySelector(".tether-explorer-tree-icon")).not.toBe(openIcon)
+    expect(folder.querySelector(".tether-explorer-tree-icon")?.innerHTML).not.toBe(openShape)
   })
 
   it("indents one glyph width (1rem) per nesting level", () => {

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, session, safeStorage, webFrameMain, Tray, Menu, nativeImage, nativeTheme, dialog, screen } = require('electron')
+const { app, BrowserWindow, ipcMain, shell, session, safeStorage, webFrameMain, Tray, Menu, nativeImage, nativeTheme, dialog, screen, powerMonitor } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { PARTITION_PREFIX, PARTITION_CACHE_SUBDIRS, partitionBudgetReport,
@@ -13,6 +13,7 @@ const { finishStandaloneUpgrade } = require('./standalone-node-migration.js')
 const { EventSource } = require('eventsource')
 const iconv = require('iconv-lite')
 const { migrateLegacyData, registerAppInstallation } = require('./app-installation.js')
+const { openAgentAuthorization } = require('./agent-authorization.js')
 const { createNativeWorkbench } = require('./native-workbench.js')
 const { createOidcAuth, createCandidateOidcOpenExternal } = require('./oidc-auth')
 const { rendererDiagnostic, isSurfaceBootFailure, isSurfaceErrorPage, isSurfaceUnstyled, rendererFrameState, rendererFrameStyleState, rendererFrameText, rendererRequestScope, rendererSettledFrameState, safeRendererMessage, safeRendererPath } = require('./renderer-diagnostics.js')
@@ -168,18 +169,24 @@ const { createDshWebNavigationGuard, createExactEndpointNavigationGuard, createS
 
 const BROWSER_WEBVIEW_PARTITION = 'persist:tether-browser'
 
+function browserWebviewUrlAllowed(value) {
+  if (value === 'about:blank') return true
+  try {
+    const parsed = new URL(value)
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return false
+    const hostname = parsed.hostname.replace(/\.$/, '')
+    return hostname.includes('.') && !hostname.endsWith('.localhost') && !hostname.endsWith('.local') &&
+      !/^(?:0\.|10\.|127\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(hostname)
+  } catch (_) { return false }
+}
+
 function webviewAttachAllowed(params) {
   const partition = String(params.partition || '')
   if (partition.startsWith('persist:tether-wb-')) {
     return !!(nativeWorkbench && nativeWorkbench.allowGuest(partition, params.src))
   }
   if (params.partition !== BROWSER_WEBVIEW_PARTITION) return dshViewUrlAllowed(params.src)
-  const src = String(params.src || '')
-  if (src === 'about:blank') return true
-  try {
-    const parsed = new URL(src)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
-  } catch (_) { return false }
+  return browserWebviewUrlAllowed(String(params.src || ''))
 }
 
 try {
@@ -403,6 +410,7 @@ const PANEL_WINDOW_CONFIGS = {
   'sftp-relay': { title: '自动中转', width: 460, height: 320, minWidth: 360, minHeight: 260 }
 }
 let webServer = null
+let stopLocalHealthListener
 let tray = null
 let isQuitting = false
 let rendererConsoleErrors = 0
@@ -410,6 +418,20 @@ let surfaceBootFailureSentAt = 0
 let surfaceStyleFailureSentAt = 0
 let workbenchLoginSession = null
 let nativeWorkbench = null
+require('./antigravity-browser-auth.js').registerAntigravityBrowserAuth({
+  ipcMain, getNativeWorkbench: () => nativeWorkbench,
+  async confirmAuthorization(sender, targetId) {
+    const parent = BrowserWindow.fromWebContents(sender.hostWebContents || sender)
+    if (!parent || parent.isDestroyed()) return false
+    const result = await dialog.showMessageBox(parent, {
+      type: 'question', title: 'Antigravity 登录',
+      message: '在这台电脑的浏览器中打开 Google 授权页？',
+      detail: '目标节点 · ' + targetId, buttons: ['继续授权', '取消'], defaultId: 1, cancelId: 1,
+    })
+    return result.response === 0
+  },
+  openExternal: (url) => shell.openExternal(url),
+})
 let workbenchActorId = ''
 let hubEventSource = null
 let hubEventsSubscribed = false
@@ -492,8 +514,8 @@ async function openPanelWindow(rawOptions = {}) {
     const visible = existing.isVisible()
     if (sameContent && visible && !minimized) return { ok: true, reused: true, unchanged: true }
     if (previous.title !== title) existing.setTitle('Tether · ' + title)
-    if (minimized) existing.restore()
-    if (!isSettings) {
+    if (!shotPath && minimized) existing.restore()
+    if (!shotPath && !isSettings) {
       if (!visible) existing.show()
       const changed = previous.title !== title || previous.section !== requested.section || previous.deviceId !== requested.deviceId
       if ((changed || minimized || !visible) && !existing.isFocused()) existing.focus()
@@ -560,7 +582,7 @@ async function openPanelWindow(rawOptions = {}) {
   })
   win.__tetherPanel = { kind, requested: { title, section: initialSection, deviceId }, applied: null }
   panelWindows.set(kind, win)
-  win.once('ready-to-show', () => win.show())
+  if (!shotPath) win.once('ready-to-show', () => win.show())
   win.on('closed', () => {
     if (panelWindows.get(kind) === win) panelWindows.delete(kind)
   })
@@ -599,6 +621,54 @@ function closePanelWindow(kind) {
   if (!win || win.isDestroyed()) return { ok: true }
   win.close()
   return { ok: true }
+}
+
+function bindMainWindowClose(win) {
+  let pending = false
+  win.on('close', async (event) => {
+    if (isQuitting || shotPath) return
+    event.preventDefault()
+    if (pending) return
+    pending = true
+    try {
+      let preference
+      try {
+        if (new URL(win.webContents.getURL()).origin === uiOrigin) {
+          preference = await win.webContents.executeJavaScript(
+            "({ behavior: localStorage.getItem('tether.closeBehavior'), locale: localStorage.getItem('tether.locale') })")
+        }
+      } catch (_) { /* The closing window might not have a ready renderer. */ }
+      if (win.isDestroyed() || isQuitting) return
+      let exit = preference?.behavior === 'exit' || preference?.behavior === 'quit'
+      if (preference?.behavior === 'ask') {
+        const english = preference.locale === 'en'
+        let response
+        try {
+          const choice = await dialog.showMessageBox(win, {
+            type: 'question',
+            title: 'Tether',
+            message: english ? 'What should Tether do when you close this window?' : '关闭窗口后，Tether 应该怎么做？',
+            buttons: english ? ['Minimize to tray', 'Quit Tether', 'Cancel'] : ['最小化到托盘', '退出 Tether', '取消'],
+            defaultId: 0,
+            cancelId: 2,
+            noLink: true,
+          })
+          response = choice.response
+        } catch (_) { return }
+        if (response === 2 || win.isDestroyed() || isQuitting) return
+        exit = response === 1
+      }
+      if (exit) {
+        isQuitting = true
+        app.quit()
+      } else {
+        win.hide()
+        createTray()
+      }
+    } finally {
+      pending = false
+    }
+  })
 }
 
 function createTray() {
@@ -654,21 +724,6 @@ async function createWindow() {
     log('services failed ' + (error.stack || error))
     return null
   })
-  let localApiReady = null
-  const localApiStartup = (async () => {
-    if (!supervisor.remoteUrl) return null
-    if (supervisor.nodeMode === 'external') {
-      if (!supervisor.externalLocalApiConfigured) return null
-    } else if ((await servicesStarted)?.node.state !== 'running') return null
-    const api = {
-      port: supervisor.consolePort,
-      device: supervisor.device,
-      token: supervisor.localApiToken
-    }
-    if (await waitForLocalNodeApi(api, { timeoutMs: 3000 })) return api
-    log('local node API readiness timed out; loading UI')
-    return null
-  })().then((api) => { localApiReady = api })
 
   workbenchLoginSession = session.fromPartition('persist:tether-hub-login')
   const localCodegRuntimePath = managedNode && managedNode.database
@@ -738,7 +793,7 @@ async function createWindow() {
     getActorId: async (targetId) => {
       if (supervisor.device && targetId === supervisor.device) return workbenchActorId || 'local:' + supervisor.device
       const response = await controllerFetch(new URL('/api/auth/me', controller).toString(), { redirect: 'error' })
-      if (!response.ok) throw new Error(response.status === 401 ? 'Controller login required' : 'Controller identity unavailable')
+      if (!response.ok) throw Object.assign(new Error('Controller identity unavailable'), { status: response.status })
       const user = await response.json()
       if (!user || typeof user.user_id !== 'string' || !user.user_id) throw new Error('Controller returned no authenticated actor')
       return user.user_id
@@ -755,7 +810,7 @@ async function createWindow() {
     log('Controller authentication status unavailable code=' + String(error && error.code || 'status_failed').slice(0, 64))
     return { authenticated: false, retryable: true }
   }).finally(() => { startupAuth = null })
-  const startupGrace = waitForSupervisorStart(Promise.all([servicesStarted, localApiStartup, startupAuth]), 1200)
+  const startupGrace = waitForSupervisorStart(Promise.all([servicesStarted, startupAuth]), 1200)
   const { createWebServer } = await import(pathToFileURL(path.join(webRoot, 'server.mjs')).href)
   if (!(await startupGrace).completed) log('services or authentication still starting; loading UI')
   webServer = createWebServer({
@@ -774,13 +829,17 @@ async function createWindow() {
     },
     accessToken: env.TETHER_ACCESS_TOKEN || '',
     insecureTls: ['1', 'true', 'yes'].includes(String(env.TETHER_INSECURE_TLS || '').toLowerCase()),
-    localApi: supervisor.remoteUrl && localApiReady && supervisor.hasLocalNodeApi() ? localApiReady : null
+    localApi: supervisor.readyLocalApi
   })
-  void localApiStartup.then(() => {
-    const api = localApiReady
-    if (api && supervisor.hasLocalNodeApi() && supervisor.device === api.device
-        && supervisor.localApiToken === api.token) webServer.setLocalIdentity(api.device, api)
-  }).catch(() => log('local node API readiness check failed'))
+  const bindLocalApi = (api) => {
+    if (!api) { webServer.setLocalIdentity(supervisor.device, null); return }
+    if (!supervisor.hasLocalNodeApi() || supervisor.device !== api.device
+        || supervisor.localApiToken !== api.token || supervisor.consolePort !== api.port) return
+    webServer.setLocalIdentity(api.device, api)
+    broadcastRendererEvent('tether:local-node-ready', api.device)
+  }
+  stopLocalHealthListener?.()
+  stopLocalHealthListener = supervisor.onLocalApiHealth(bindLocalApi)
   const url = await webServer.listen()
   uiOrigin = new URL(url).origin
   log('app start ' + app.getVersion() + ' ui ' + url + ' controller ' + controller)
@@ -811,12 +870,7 @@ async function createWindow() {
       backgroundThrottling: shotIndex < 0
     }
   })
-  mainWindow.on('close', (event) => {
-    if (isQuitting) return
-    event.preventDefault()
-    mainWindow.hide()
-    createTray()
-  })
+  bindMainWindowClose(mainWindow)
   // The shared web document is titled "Tether WebUI". Letting it rename the window
   // would make the taskbar and Alt-Tab disagree with the name the installer puts
   // on the desktop entry, so the shell keeps its own title.
@@ -829,10 +883,11 @@ async function createWindow() {
     webPreferences.sandbox = true
     webPreferences.webSecurity = true
     webPreferences.allowRunningInsecureContent = false
+    if (params.partition === BROWSER_WEBVIEW_PARTITION) webPreferences.webviewTag = false
     if (!webviewAttachAllowed(params)) {
       event.preventDefault()
       log('blocked webview attach')
-    } else if (nativeWorkbench && typeof nativeWorkbench.allowCodegPreload === 'function'
+    } else if (params.partition !== BROWSER_WEBVIEW_PARTITION && nativeWorkbench && typeof nativeWorkbench.allowCodegPreload === 'function'
         && nativeWorkbench.allowCodegPreload(params)) {
       webPreferences.preload = path.join(__dirname, 'codeg-guest-preload.js')
     }
@@ -857,15 +912,17 @@ async function createWindow() {
       ? createSameOriginNavigationGuard(workbenchPolicy.endpoint, contents.getURL())
       : createDshWebNavigationGuard(contents.getURL())
     contents.setWindowOpenHandler(({ url }) => {
-      if (browserView) {
-        try {
-          const target = new URL(String(url))
-          if (target.protocol === 'http:' || target.protocol === 'https:') void contents.loadURL(target.toString())
-        } catch (_) { /* deny malformed and non-http(s) URLs */ }
-      }
+      if (browserView && browserWebviewUrlAllowed(url)) void contents.loadURL(url).catch(() => {})
       return { action: 'deny' }
     })
-    if (browserView) return
+    if (browserView) {
+      contents.session.setPermissionCheckHandler(() => false)
+      contents.session.setPermissionRequestHandler((_page, _permission, callback) => callback(false))
+      const guard = (event, target) => { if (!browserWebviewUrlAllowed(target)) event.preventDefault() }
+      contents.on('will-navigate', guard)
+      contents.on('will-redirect', guard)
+      return
+    }
     if (workbenchPolicy.managed && workbenchPolicy.serviceId === 'codeg') {
       contents.on('did-navigate-in-page', (_event, target, isMainFrame) => {
         void nativeWorkbench.recoverGuestAuth(contents, target, isMainFrame)
@@ -995,16 +1052,24 @@ async function createWindow() {
     log('shot stage wait started')
     await new Promise((resolve) => setTimeout(resolve, shotDelay))
     log('shot stage wait complete')
-    if (panel) {
+    if (panel === 'settings') {
+      const opened = await withShotTimeout(openPanelWindow({ kind: 'settings', section: 'general' }), 'open settings panel', 15000)
+      if (!opened.ok) throw new Error('Could not load the offscreen settings panel')
+      await new Promise((resolve) => setTimeout(resolve, shotPanelDelay))
+    } else if (panel) {
       await mainWindow.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.getAttribute('aria-label') === ${JSON.stringify(panel)} || x.title === ${JSON.stringify(panel)} || x.innerText.includes(${JSON.stringify(panel)})); if (b) b.click(); return !!b })()`)
       await new Promise((resolve) => setTimeout(resolve, shotPanelDelay))
     }
+    const settingsWindow = panelWindows.get('settings')
+    const shotWindow = settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow : mainWindow
+    if (shotWindow.isVisible()) throw new Error('Screenshot window must remain hidden')
+    log('shot surface ' + (shotWindow === mainWindow ? 'main' : 'settings') + ' visible=false')
     if (row) {
-      await mainWindow.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.title === ${JSON.stringify(row)}); if (b) b.click(); return !!b })()`)
+      await shotWindow.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.title === ${JSON.stringify(row)}); if (b) b.click(); return !!b })()`)
       await new Promise((resolve) => setTimeout(resolve, 2000))
     }
     log('shot stage renderState started')
-    const renderState = await withShotTimeout(mainWindow.webContents.executeJavaScript(`({ readyState: document.readyState, rootContent: !!document.querySelector('#root')?.childElementCount, hasUpdateCenter: (document.querySelector('#root')?.innerText || '').includes('更新中心'), hasWorkspaceError: (document.querySelector('#root')?.innerText || '').includes('工作区接口返回的数据格式无效'), appBridge: !!window.tetherApp, qaRendererErrorCount: window.__qaRendererErrorCount || 0 })`), 'renderState', 10000)
+    const renderState = await withShotTimeout(shotWindow.webContents.executeJavaScript(`({ readyState: document.readyState, rootContent: !!document.querySelector('#root')?.childElementCount, hasUpdateCenter: (document.querySelector('#root')?.innerText || '').includes('更新中心'), hasWorkspaceError: (document.querySelector('#root')?.innerText || '').includes('工作区接口返回的数据格式无效'), appBridge: !!window.tetherApp, qaRendererErrorCount: window.__qaRendererErrorCount || 0 })`), 'renderState', 10000)
     log('shot stage renderState complete')
     renderState.rendererConsoleErrors = rendererConsoleErrors
     log('renderer state ' + JSON.stringify(renderState))
@@ -1015,7 +1080,7 @@ async function createWindow() {
       throw new Error('Renderer did not show the update center: ' + JSON.stringify(renderState))
     }
     log('shot stage capturePage started')
-    const image = await withShotTimeout(mainWindow.webContents.capturePage(), 'capturePage', 15000)
+    const image = await withShotTimeout(shotWindow.webContents.capturePage(), 'capturePage', 15000)
     log('shot stage capturePage complete')
     fs.mkdirSync(path.dirname(shotPath), { recursive: true })
     fs.writeFileSync(shotPath, image.toPNG())
@@ -1470,14 +1535,33 @@ handleTrusted('tether:workbench-logout', async () => {
   if (workbenchLoginSession) await workbenchLoginSession.clearStorageData()
   return { state: cleanupOk ? 'logged_out' : 'revocation_pending' }
 }, () => ({ state: 'error' }))
-handleTrusted('tether:workbench-catalog', async (_event, targetId) => nativeWorkbench.catalog(targetId), () => ({ ok: false }))
+handleTrusted('tether:workbench-catalog', async (_event, targetId) => {
+  try { return await nativeWorkbench.catalog(targetId) }
+  catch (error) {
+    const status = Number(error.status) || 0
+    const code = /^[a-z_]{1,64}$/.test(error.code || '') ? error.code : ''
+    const retryable = [408, 429, 502, 503, 504].includes(status)
+      || ['node_timeout', 'device_offline', 'device_busy', 'hub_unavailable'].includes(code)
+      || /fetch failed|ETIMEDOUT|ECONNREFUSED|ERR_CONNECTION/i.test(error.message || '')
+    return { ok: false, status, code, retryable }
+  }
+}, () => ({ ok: false }))
 handleTrusted('tether:workbench-open', async (_event, targetId, serviceId) => nativeWorkbench.open(targetId, serviceId), () => ({ ok: false }))
-handleTrusted('tether:codex-account-login-start', async (_event, targetId, profile, mode, requestId) =>
-  nativeWorkbench.startCodexAccountLogin(targetId, profile, mode, requestId, (url) => shell.openExternal(url)))
+function operatorAuthorization(event, targetId) {
+  const parent = BrowserWindow.fromWebContents(event.sender)
+  return (url, options) => openAgentAuthorization({ BrowserWindow, session, dialog, shell, parent,
+    dark: nativeTheme.shouldUseDarkColors, targetId }, url, options)
+}
+handleTrusted('tether:qoder-account-login-start', (event, targetId, requestId) =>
+  nativeWorkbench.startQoderAccountLogin(targetId, requestId, operatorAuthorization(event, targetId)))
+handleTrusted('tether:qoder-account-login-cancel', (_event, targetId, requestId) =>
+  nativeWorkbench.cancelQoderAccountLogin(targetId, requestId))
+handleTrusted('tether:codex-account-login-start', async (event, targetId, profile, mode, requestId) =>
+  nativeWorkbench.startCodexAccountLogin(targetId, profile, mode, requestId, operatorAuthorization(event, targetId)))
 handleTrusted('tether:codex-account-login-cancel', async (_event, targetId, requestId) =>
   nativeWorkbench.cancelCodexAccountLogin(targetId, requestId))
-handleTrusted('tether:dsh-account-login-start', async (_event, targetId, grantId, instance) =>
-  nativeWorkbench.startDshAccountLogin(targetId, grantId, instance, (url) => shell.openExternal(url)))
+handleTrusted('tether:dsh-account-login-start', async (event, targetId, grantId, instance) =>
+  nativeWorkbench.startDshAccountLogin(targetId, grantId, instance, operatorAuthorization(event, targetId)))
 handleTrusted('tether:dsh-account-login-cancel', (_event, grantId) => nativeWorkbench.cancelDshAccountLogin(grantId))
 handleTrusted('tether:workbench-account-status', async (_event, targetId, instance, grantId) => nativeWorkbench.accountStatus(targetId, instance, grantId), () => ({ ok: false, state: 'unknown', reason: 'workbench_unavailable' }))
 handleTrusted('tether:workbench-open-legacy-codeg', async (_event, targetId) => nativeWorkbench.openLegacyCodeg(targetId, {
@@ -1563,6 +1647,9 @@ handleTrusted('tether:hub-request', async (_event, request) => {
   }
   if (/^\/api\/devices\/[^/]+\/dsh\/surface\/?$/i.test(decodedPath)) {
     throw new Error('DSH surface route requires a separate trusted flow')
+  }
+  if (/^\/api\/devices\/[^/]+\/fs\/agents_qoder_auth\/?$/i.test(decodedPath) && request.body?.action === 'start') {
+    throw new Error('Account authorization requires the native login bridge')
   }
   const accountOp = /^\/api\/devices\/[^/]+\/fs\/(dsh_account_login|agents_account_login_start|agents_account_login_callback)\/?$/i.exec(decodedPath)
   if (accountOp && (accountOp[1].toLowerCase() !== 'agents_account_login_start' || request.body?.id === 'codex')) {
@@ -1926,6 +2013,7 @@ if (!locked) {
   }
 
   app.whenReady().then(async () => {
+    powerMonitor.on('resume', () => { void supervisor.checkLocalNodeHealth().catch(() => {}) })
     await configureUpdaterNetwork()
     void gcWorkbenchPartitions().catch((error) => log('partition gc failed ' + safeRendererMessage(error && error.message)))
     setInterval(() => void gcWorkbenchPartitions().catch(() => {}), 24 * 60 * 60 * 1000).unref?.()
@@ -1959,6 +2047,8 @@ app.on('window-all-closed', () => {
   if (isQuitting || !tray) app.quit()
 })
 app.on('before-quit', () => {
+  stopLocalHealthListener?.()
+  void nativeWorkbench?.cancelQoderAccountLogins?.()
   isQuitting = true
   for (const win of panelWindows.values()) {
     try { if (win && !win.isDestroyed()) win.destroy() } catch (_) { /* ignore closing panel window */ }

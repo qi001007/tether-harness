@@ -54,6 +54,8 @@ const connectionPanel = strip('connection-panel.js')
 const settingsPanel = strip('settings-panel.js')
 const teamManagement = strip('team-management.js')
 const tabMotion = strip('../../../third_party/codeg/src/lib/tether-tab-motion.mjs')
+const explorerTreeStyle = strip('../../../third_party/codeg/src/lib/tether-explorer-style.mjs')
+const entryIcons = strip('../../../third_party/codeg/src/lib/tether-entry-icon.mjs')
 const menuSurface = strip('../../../third_party/codeg/src/lib/tether-menu-surface.mjs')
 const designTokens = strip('design-tokens.js')
 const uiOverlays = strip('ui-overlays.js')
@@ -99,6 +101,8 @@ ${monacoRuntime}
     const PANEL_ID = 'tether'
     const PLUGIN_VERSION = ${JSON.stringify(pluginVersion)}
 ${tabMotion}
+${explorerTreeStyle}
+${entryIcons}
 ${menuSurface}
 ${designTokens}
 ${uiOverlays}

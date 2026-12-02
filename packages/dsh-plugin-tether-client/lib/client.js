@@ -36497,11 +36497,180 @@ const TAB_MOTION_CSS = `
     --tab-seat-origin: top right;
   }
   @media (prefers-reduced-motion: no-preference) {
+    .tether-tab-reveal { animation: tether-tab-reveal ${TAB_MOTION_MS}ms ${TAB_MOTION_EASING}; }
+    .tether-dock-enter { animation: tether-dock-reveal ${TAB_MOTION_MS}ms ${TAB_MOTION_EASING}; }
+    .tether-dock-grip > span { transition: opacity ${TAB_MOTION_MS}ms ${TAB_MOTION_EASING}; }
     .browser-tab-seat {
       transition: opacity var(--tether-tab-duration) ease;
     }
   }
+  @keyframes tether-tab-reveal { from { opacity: 0; } }
+  @keyframes tether-dock-reveal { from { opacity: 0; transform: translateY(6px); } }
 `
+const EXPLORER_TREE_CSS = `.tether-explorer-tree, .tether-explorer-entry-name {
+  font-family: system-ui, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+}
+.tether-explorer-entry-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tether-explorer-tree {
+  --tether-tree-indent: 14px;
+  --tether-tree-inset: 6px;
+  --tether-tree-row-height: 26px;
+  color: var(--foreground, var(--dsw-alias-label-primary, #171717));
+}
+
+.tether-explorer-tree-row,
+.tether-explorer-tree-header {
+  width: 100%;
+  min-width: 0;
+  height: var(--tether-tree-row-height);
+  line-height: var(--tether-tree-row-height);
+  padding-block: 0;
+  gap: 7px;
+  border-radius: var(--tether-radius-control, 6px);
+  white-space: nowrap;
+  contain: layout style;
+}
+
+.tether-explorer-tree-row {
+  overflow: hidden;
+}
+
+.tether-explorer-tree-row[aria-selected="true"],
+[aria-selected="true"] > .tether-explorer-tree-row {
+  background: var(--accent, var(--tether-tree-selected, rgba(127,127,127,.14)));
+}
+
+.tether-explorer-tree-chevron {
+  width: 18px;
+  height: 14px;
+  flex: 0 0 18px;
+}
+
+.tether-explorer-tree-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--muted-foreground, var(--dsw-alias-label-secondary, #60656c));
+}
+
+.tether-explorer-tree [data-slot="file-tree-name"] {
+  font: inherit;
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tether-explorer-tree-button {
+  display: flex;
+  align-items: center;
+  padding-inline: calc(var(--tether-tree-depth, 0) * var(--tether-tree-indent) + var(--tether-tree-inset)) 6px;
+  border: 0;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.tether-explorer-tree-button [data-slot="file-tree-name"] { flex: 1; }
+.tether-explorer-tree-button .tether-tree-bytes { font-size: 11px; color: var(--dsw-alias-label-tertiary, #666); }
+.tether-explorer-tree-chevron { transition: transform var(--tether-motion-fast, 140ms) ease; }
+@media (prefers-reduced-motion: reduce) { .tether-explorer-tree-chevron { transition: none; } }`
+// The tree, directory list and picker render the same 24-unit drawing at 16px.
+const documentLines = 'M7 7h10M7 12h10M7 17h7'
+const codeBrackets = 'm9 8-4 4 4 4m6-8 4 4-4 4'
+const promptMark = 'm6 7 5 5-5 5m7 0h5'
+const entryBadges = [
+  ['text', '#64748b', documentLines, 'txt text log out lst'],
+  ['document', '#2b6cb0', documentLines, 'doc docx odt rtf wps pages'],
+  ['pdf', '#d64545', 'M7 17c3-3 5-9 5-11-1 4 2 8 6 9-4-2-8-1-11 2Z', 'pdf'],
+  ['slides', '#dd6b20', 'M5 6h14v10H5zM12 16v3m-3 0h6', 'ppt pptx odp dps keynote key'],
+  ['sheet', '#2f855a', 'M5 6h14v12H5zM5 11h14M11 6v12', 'xls xlsx xlsm ods csv tsv et numbers'],
+  ['markdown', '#48596e', 'M5 16V8l3 4 3-4v8m5-8v8m-3-3 3 3 3-3', 'md markdown mdx qmd rmd'],
+  ['archive', '#b7791f', 'M10 5h3v3h-3v3h3m-3 0v3h3v-3m-4 5h5v3H9z', 'zip rar 7z tar gz tgz bz2 xz zst cab jar whl'],
+  ['image', '#6b46c1', 'M5 17l5-6 3 3 2-2 4 5zm10-10a1.5 1.5 0 1 0 .01 0', 'png jpg jpeg gif bmp ico tif tiff webp avif heic jpegxl jxl psd'],
+  ['vector', '#995b06', 'm6 17 4-10 8 6-12 4zm4-10 .1 0m8 6 .1 0', 'svg svgz ai eps'],
+  ['audio', '#a63879', 'M10 16V8l8-2v8M10 16a2 2 0 1 1-2-2h2m8 0a2 2 0 1 1-2-2h2', 'mp3 wav flac m4a aac ogg opus midi mid'],
+  ['video', '#8650a1', 'M6 7h9v10H6zm9 4 4-3v8l-4-3', 'mp4 mkv mov webm avi m4v mpg mpeg'],
+  ['python', '#356892', 'M6 12V8q0-2 2-2h5v5H9v3H6m12-2v4q0 2-2 2h-5v-5h4v-3h3', 'py pyw pyi pyx ipynb'],
+  ['javascript', '#927018', 'M9 7v8c0 3-2 3-4 1m13-8c-5-3-7 2-3 4s3 7-2 4', 'js mjs cjs'],
+  ['typescript', '#2764a3', 'M4 8h8m-4 0v9m11-9c-5-3-7 2-3 4s3 7-2 4', 'ts mts cts'],
+  ['react', '#13768a', 'M4 12c0-4 16-4 16 0s-16 4-16 0zm4-7c4-2 12 12 8 14S4 7 8 5Z', 'jsx tsx'],
+  ['web', '#b6542b', 'm8 8-4 4 4 4m8-8 4 4-4 4m-3-10-2 12', 'htm html xhtml xml xsl vue svelte astro'],
+  ['style', '#87578c', 'm10 5-2 14m8-14-2 14M5 10h14M4 15h14', 'css scss sass less styl'],
+  ['json', '#237b6b', 'M9 6H7v4l-2 2 2 2v4h2m6-12h2v4l2 2-2 2v4h-2', 'json jsonc jsonl ndjson geojson'],
+  ['powershell', '#395a9c', 'm6 6 7 6-7 6m7 0h6', 'ps1 psd1 psm1 ps1xml'],
+  ['shell', '#386947', promptMark, 'sh bash zsh fish cmd bat ksh'],
+  ['config', '#62688b', 'M5 8h4m4 0h6M9 5v6M5 16h9m3 0h2m-3-3v6', 'ini cfg conf env toml yml yaml properties plist editorconfig'],
+  ['database', '#356e85', 'M5 8c0-4 14-4 14 0s-14 4-14 0zm0 0v8c0 4 14 4 14 0V8m-14 4c0 4 14 4 14 0', 'sql db db3 sqlite sqlite3 parquet'],
+  ['rust', '#97503a', 'M7 17V7h5c6 0 6 6 0 6H7m6 0 4 4', 'rs'],
+  ['go', '#08788b', 'M4 9h6m-5 4h3m2 0c1-6 11-7 9 0s-11 6-9 0z', 'go'],
+  ['c-family', '#4e6895', 'M13 8c-8-5-11 11 0 8m4-7v6m-3-3h6', 'c h cc cpp cxx hpp hxx cs ino'],
+  ['java', '#a65328', 'M6 10h10v4q0 3-4 3H9q-3 0-3-3zm10 1h3v3h-3m-7-7 2-3m2 3 2-3', 'java kt kts groovy scala'],
+  ['code', '#0f766e', codeBrackets, 'rb php swift lua dart elm ex exs erl fs fsx pl r m v sv vhd vhdl zig asm s'],
+  ['package', '#99475b', 'm5 8 7-4 7 4v8l-7 4-7-4zm0 0 7 4 7-4m-7 4v8', 'nupkg gem'],
+  ['lock', '#706244', 'M6 11h12v8H6zm3 0V8a3 3 0 0 1 6 0v3m-3 3v2', 'lock'],
+  ['git', '#a64e34', 'M8 6v11m0-4c6 0 8-2 8-5m-8-3a2 2 0 1 0 .1 0m0 12a1.5 1.5 0 1 0 .1 0m8-12a2 2 0 1 0 .1 0', 'gitignore gitattributes gitmodules patch diff'],
+  ['container', '#307398', 'M4 12h15c-1 5-5 6-9 6-3 0-5-2-6-6zm3-2h3m2 0h3m-3-3h3', 'dockerfile containerfile'],
+  ['font', '#83566c', 'm5 17 5-11 5 11M7 13h6m2-3h5m-2-2v9', 'ttf ttc otf woff woff2 eot'],
+  ['data', '#387168', 'M5 17V7m0 10h14m-10-3 3-4 3 2 3-5', 'npy npz mat h5 hdf5 arrow feather fits nc'],
+  ['tex', '#536198', 'M5 7h12m-6 0v11m3-4 4 4m0-4-4 4', 'tex bib cls sty bst'],
+  ['binary', '#536272', 'M7 7h10v10H7zM9 4v3m6-3v3M9 17v3m6-3v3M4 9h3m-3 6h3m10-6h3m-3 6h3', 'exe dll so dylib bin wasm msi apk deb rpm appimage'],
+  ['unknown', '#748295', 'M7 5h7l3 3v11H7zm7 0v4h3', '']
+]
+const entryByExtension = new Map()
+const entryByKind = new Map()
+for (const [kind, color, path, extensions] of entryBadges) {
+  const appearance = { kind, color, paths: [path] }
+  entryByKind.set(kind, appearance)
+  for (const extension of extensions.split(' ').filter(Boolean)) entryByExtension.set(extension, appearance)
+}
+const entrySpecialNames = new Map([
+  ['package.json', 'package'], ['pyproject.toml', 'package'], ['cargo.toml', 'package'],
+  ['go.mod', 'package'], ['package-lock.json', 'lock'], ['npm-shrinkwrap.json', 'lock'],
+  ['pnpm-lock.yaml', 'lock'], ['bun.lockb', 'lock'], ['go.sum', 'lock'],
+  ['makefile', 'shell'], ['cmakelists.txt', 'config'], ['.npmrc', 'config'],
+  ['.bashrc', 'shell'], ['.zshrc', 'shell']
+])
+function fileAppearance(/** @type {string} */ path) {
+  const name = String(path || '').split(/[\\/]/).pop().toLowerCase()
+  let kind = entrySpecialNames.get(name)
+  if (!kind && (name === '.env' || name.startsWith('.env.'))) kind = 'config'
+  if (!kind && /^(?:dockerfile|containerfile)(?:\.|$)/.test(name)) kind = 'container'
+  if (kind) return entryByKind.get(kind)
+  const dot = name.lastIndexOf('.')
+  return (dot >= 0 && entryByExtension.get(name.slice(dot + 1))) || entryByKind.get('unknown')
+}
+const folderInk = 'var(--muted-foreground, var(--dsw-alias-label-secondary, #60656c))'
+const closedEntryFolder = { kind: 'folder', color: folderInk, paths: [
+  'M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z', 'M6 11h12'
+] }
+const openEntryFolder = { kind: 'folder-open', color: folderInk, paths: [
+  'M2 18V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2M2 18l2.5-6.7A2 2 0 0 1 6.4 10H21a1 1 0 0 1 1 1.2l-2.1 7.3A2 2 0 0 1 18 20H4a2 2 0 0 1-2-2Z'
+] }
+function folderAppearance(/** @type {boolean} */ open) {
+  return open ? openEntryFolder : closedEntryFolder
+}
+
+function createEntryIcon(/** @type {Pick<typeof import('react'), 'createElement'>} */ React) {
+  const h = React.createElement
+  /** @param {{ name?: string, directory?: boolean, open?: boolean, size?: number, className?: string }} props */
+  return function EntryIcon({ name = '', directory = false, open = false, size = 16, className }) {
+    const icon = directory ? folderAppearance(open) : fileAppearance(name)
+    return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+      'aria-hidden': true, 'data-entry-kind': icon.kind, className,
+      style: { color: icon.color, flexShrink: 0 }, strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round' },
+      directory ? null : h('rect', { x: 2.25, y: 2.25, width: 19.5, height: 19.5, rx: 4.5, fill: icon.color }),
+      directory && open ? h('path', { d: 'M2 18l2.5-6.7A2 2 0 0 1 6.4 10H21a1 1 0 0 1 1 1.2l-2.1 7.3A2 2 0 0 1 18 20H4a2 2 0 0 1-2-2Z', fill: 'currentColor', opacity: .16 }) : null,
+      ...icon.paths.map((d, key) => h('path', { key, d, stroke: directory ? 'currentColor' : '#fff' })))
+  }
+}
 // Shared Tether glass for shell overlays and CodeG menus. Only the tint
 // is translucent. Menus use a lighter tint than persistent shell overlays
 // so the blurred content reads behind the CodeG elevation and edge.
@@ -40866,12 +41035,11 @@ function formatPickSize(bytes) {
 // answer the same way. Confirming answers the chosen paths plus the matching
 // entry objects so the caller can read them without re-listing.
 function TetherFolderPickDialog({
-  React, C, Glyph, api, post, device, kind = 'folder', multiple = false,
+  React, C, api, post, device, kind = 'folder', multiple = false,
   title = '', loadRoots, listDirectory, onDone
 }) {
   const h = React.createElement
   const fileMode = kind === 'file'
-  const DrawGlyph = Glyph || createGlyph(React)
   const [rootList, setRootList] = React.useState({ workspaces: [], drives: [] })
   const [deviceName, setDeviceName] = React.useState(String(device || ''))
   const [path, setPath] = React.useState('')
@@ -41028,9 +41196,6 @@ function TetherFolderPickDialog({
     ? entries.filter((entry) => entry && chosen.includes(entry.path))
     : [])
   const dialogTitle = title || (fileMode ? '选择文件' : '选择工作区文件夹')
-  const fileIcon = (item) => h('span', {
-    style: { display: 'grid', placeItems: 'center', color: item && item.dir ? C.sub : C.mute }
-  }, h(DrawGlyph, { name: item && item.dir ? 'workspace' : 'files', size: 14 }))
   const mutedButton = {
     height: 28, padding: '0 12px', border: '1px solid ' + C.line, borderRadius: 6,
     background: C.bg, color: C.sub, fontSize: 12, cursor: 'pointer'
@@ -41111,7 +41276,6 @@ function TetherFolderPickDialog({
           if (fileMode) finish([item.path], [item])
         },
         onRefresh: (next) => { void enter(next) },
-        fileIcon,
         formatTime: formatPickTime,
         formatSize: formatPickSize,
         layoutKey: 'tether-folder-pick'
@@ -41219,7 +41383,7 @@ function TargetFileExplorer({
   loading = false, error = '', selectedPath = '', disabled = false,
   onRoot, onPath, onSelect, onOpen, onRefresh,
   singleClickOpens = false, editablePath = false, pathLabel = '路径',
-  fileIcon, formatTime = () => '', formatSize = () => '',
+  formatTime = () => '', formatSize = () => '',
   emptyText = '空文件夹', placeholder = '从左侧选择工作区或磁盘',
   searchPlaceholder = '搜索当前目录',
   sort = { key: 'name', dir: 'asc' }, onSort, search = '', onSearch = () => {},
@@ -41229,6 +41393,8 @@ function TargetFileExplorer({
 }) {
   const ReactRuntime = React
   const h = ReactRuntime.createElement
+  const TreeGlyph = ReactRuntime.useMemo(() => createGlyph(ReactRuntime), [ReactRuntime])
+  const EntryIcon = ReactRuntime.useMemo(() => createEntryIcon(ReactRuntime), [ReactRuntime])
   const { TetherMenu } = ReactRuntime.useMemo(() => createUiOverlays(ReactRuntime, {
     createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
       ? globalThis.__tetherCreatePortal
@@ -41355,11 +41521,6 @@ function TargetFileExplorer({
     }
   }, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, label),
     sort.key === key ? h('span', { 'aria-hidden': true, style: { fontSize: 9 } }, sort.dir === 'asc' ? '▲' : '▼') : null)
-  const chevron = (open) => h('svg', {
-    width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-    strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
-    className: 'tether-tree-chevron', style: { transform: open ? 'rotate(90deg)' : 'rotate(0deg)' }
-  }, h('path', { d: 'm9 18 6-6-6-6' }))
   const treeRow = (item, group, depth = 0, parentPath = '') => {
     const key = group + ':' + item.path
     const children = treeChildren && treeChildren[item.path]
@@ -41372,7 +41533,7 @@ function TargetFileExplorer({
       else if (onPath) onPath(item.path, { fromTree: true })
     }
     return h(ReactRuntime.Fragment, { key },
-      h('div', { style: { display: 'flex', alignItems: 'center', minWidth: 0, paddingLeft: depth * 14, whiteSpace: 'nowrap', overflow: 'hidden', contain: 'layout style' } },
+      h('div', { style: { minWidth: 0 } },
         h('button', {
           type: 'button', title: item.path, disabled,
           'aria-expanded': item.dir ? isOpen : undefined,
@@ -41383,21 +41544,15 @@ function TargetFileExplorer({
             event.stopPropagation()
             onTreeContextMenu(item, event, parentPath)
           }),
-          className: 'tether-hover',
-          style: {
-            display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: '1 1 auto',
-            height: 26, lineHeight: '26px', padding: '0 6px', border: 0, borderRadius: 6,
-            background: path === item.path ? (C.hover || C.soft) : 'transparent', color: C.ink,
-            font: 'inherit', fontSize: 13, textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden',
-            contain: 'layout style', cursor: disabled ? 'default' : 'pointer'
-          }
+          className: 'tether-explorer-tree-row tether-explorer-tree-button tether-hover',
+          'aria-current': path === item.path ? 'true' : undefined,
+          style: { '--tether-tree-depth': depth, background: path === item.path ? C.active || C.soft : undefined }
         },
-          h('span', {
-            'aria-hidden': true,
-            style: { width: 18, height: 18, flex: '0 0 auto', display: 'grid', placeItems: 'center', color: C.mute }
-          }, item.dir ? chevron(isOpen) : null),
-          fileIcon ? fileIcon(item) : null,
-          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } },
+          item.dir ? h(TreeGlyph, { name: 'chevronRight', size: 14, className: 'tether-explorer-tree-chevron',
+            style: { transform: isOpen ? 'rotate(90deg)' : undefined } })
+            : h('span', { 'aria-hidden': true, className: 'tether-explorer-tree-chevron' }),
+          h(EntryIcon, { name: item.name, directory: item.dir, open: isOpen, className: 'tether-explorer-tree-icon' }),
+          h('span', { 'data-slot': 'file-tree-name' },
             item.name))),
       isOpen && children ? children.map((child) => treeRow(child, group, depth + 1, item.path)) : null)
   }
@@ -41495,9 +41650,8 @@ function TargetFileExplorer({
       }
     },
       h('span', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
-        h('span', { style: { width: 16, height: 16, display: 'grid', placeItems: 'center', flex: '0 0 auto' } },
-          fileIcon ? fileIcon(item) : null),
-        h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+        h(EntryIcon, { name: item.name, directory: item.dir }),
+        h('span', { className: 'tether-explorer-entry-name' },
           item.name)),
       compact ? null : h('span', { style: { color: C.mute, fontSize: 11, whiteSpace: 'nowrap' } }, formatTime(item.mtime)),
       h('span', { style: { color: C.mute, fontSize: 11, textAlign: 'right' } }, item.dir ? '' : formatSize(Number(item.size))))
@@ -41704,7 +41858,7 @@ function TargetFileExplorer({
       }
     },
       h('div', {
-        className: 'tether-scroll',
+        className: 'tether-scroll tether-explorer-tree',
         style: {
           position: 'absolute', inset: 0, overflowX: 'hidden', overflowY: 'auto', padding: '6px 8px'
         }
@@ -42883,6 +43037,7 @@ function createDshHost({ apiBase = DSH_API_BASE, pluginVersion = null, localPlug
 }
 function createConnectionPanel(React) {
   const h = React.createElement
+  const Glyph = createGlyph(React)
   const ink = 'var(--dsw-alias-label-primary, #101828)'
   const sub = 'var(--dsw-alias-label-secondary, #475467)'
   const mute = 'var(--dsw-alias-label-tertiary, #667085)'
@@ -43160,19 +43315,31 @@ function createConnectionPanel(React) {
     const color = status === 'online' ? 'var(--dsw-alias-state-success-primary, #16a34a)'
       : status === 'offline' ? 'var(--dsw-alias-state-error-primary, #b42318)'
         : status === 'checking' ? sub : mute
-    const icon = status === 'checking'
-      ? h('span', { className: 'tether-spin', style: { display: 'inline-flex', width: 12, height: 12, color: sub } },
-        h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-          h('path', { d: 'M13.2 7.4A5.2 5.2 0 1 0 11.7 12' }),
-          h('path', { d: 'M13.4 3.4v3.9H9.5' })))
-      : h('span', { style: { width: 7, height: 7, borderRadius: 4, background: color, flex: '0 0 auto' } })
-    return h('button', { onClick, title: '连接', className: 'tether-press tether-hover', style: { height: 26, padding: '0 10px', borderRadius: 999, border: 0, background: bg, color: sub, display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', flex: '0 0 auto', boxShadow: '0 1px 2px rgba(16,24,40,0.06)' } },
-      icon, '连接')
+    const label = '连接 · ' + ({ online: '在线', offline: '离线', checking: '检测中' }[status] || '未知')
+    return h('button', { onClick, title: label, 'aria-label': label, className: 'tether-press tether-hover',
+      style: { position: 'relative', width: 28, height: 26, padding: 0, border: 0, borderRadius: 6, background: 'transparent', color: sub, display: 'grid', placeItems: 'center', cursor: 'pointer' }
+    }, h(Glyph, { name: status === 'checking' ? 'refresh' : 'link', size: 16, className: status === 'checking' ? 'tether-spin' : undefined }),
+    h('span', { 'aria-hidden': true, style: { position: 'absolute', right: 2, bottom: 2, width: 6, height: 6, borderRadius: '50%', background: color } }))
   }
   return { Panel: ConnectionPanel, Trigger: ConnectionTrigger, LoginScreen }
 }
 const CROP_VIEW = 240
 const AVATAR_OUTPUT = 256
+const STANDARD_SHELLS = ['system', 'pwsh', 'powershell', 'cmd', 'bash', 'zsh']
+
+function readCodegPreferenceOverrides(storage) {
+  const result = {}
+  try {
+    storage = storage || window.localStorage
+    const shell = storage.getItem('tether.defaultShell')?.trim()
+    if (shell) result.defaultShell = shell === 'system' || shell === 'auto' ? null : shell
+    const color = storage.getItem('tether.colorizeCommandOutput')
+    if (color === '0' || color === '1') result.colorizeCommandOutput = color === '1'
+    const notifications = storage.getItem('tether.notifications')
+    if (notifications === '0' || notifications === '1') result.desktopNotifications = notifications === '1'
+  } catch (_) { /* unavailable storage does not override a target */ }
+  return result
+}
 // Herdr 0.9.5's runtime diagnostics list the presets and their light variants.
 const HERDR_THEMES = [
   'catppuccin', 'catppuccin-latte', 'terminal', 'tokyo-night', 'tokyo-night-day',
@@ -43226,6 +43393,7 @@ function createSettingsPanel(React) {
     server = '', adminPortalUrl = '', onOpenAdminConsole, connection = {}, device = {}, versions = {}, update = null, dsh = null, dshBusy = '',
     onDshStart, onDshInstall, extraSections = [],
     onRefreshConnection, onConfigureConnection, onOpenNetworkLinks, onOpenRelay, onOpenDelegationSettings, onOpenEditorSettings,
+    onOpenAgentPreferences, terminalPreferencesTarget, terminalPreferencesPost,
     onRestartNode, onLogout, onPasswordChanged, passwordChangeAvailable = true,
     accountSignedIn = true, uninstallAvailable = false, onOpenInstalledApps, permissionsDevicePicker,
     renderDevicePermissions = null, standalone = false, closeRequested = false, windowControls = null, windowMaximized = false }) {
@@ -43290,9 +43458,8 @@ function createSettingsPanel(React) {
     const [fontScalePref, setFontScalePref] = React.useState(() => {
       try { const v = Number(localStorage.getItem('tether.fontScale')); return Number.isFinite(v) && v >= 80 ? v : 100 } catch (_) { return 100 }
     })
-    const [desktopNotifications, setDesktopNotifications] = React.useState(() => {
-      try { return localStorage.getItem('tether.notifications') !== '0' } catch (_) { return true }
-    })
+    const [desktopNotifications, setDesktopNotifications] = React.useState(
+      () => readCodegPreferenceOverrides().desktopNotifications)
     const [closeBehavior, setCloseBehavior] = React.useState(() => {
       try {
         const raw = localStorage.getItem('tether.closeBehavior') || 'minimize'
@@ -43300,14 +43467,40 @@ function createSettingsPanel(React) {
       } catch (_) { return 'minimize' }
     })
     const [defaultShell, setDefaultShell] = React.useState(() => {
-      try {
-        const raw = localStorage.getItem('tether.defaultShell') || 'system'
-        return raw === 'auto' ? 'system' : raw
-      } catch (_) { return 'system' }
+      const value = readCodegPreferenceOverrides().defaultShell
+      return value === null ? 'system' : value
     })
-    const [colorizeCommandOutput, setColorizeCommandOutput] = React.useState(() => {
-      try { return localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) { return true }
-    })
+    const [customShell, setCustomShell] = React.useState(
+      () => defaultShell && !STANDARD_SHELLS.includes(defaultShell) ? defaultShell : null)
+    const saveDefaultShell = (next) => {
+      setDefaultShell(next)
+      try { localStorage.setItem('tether.defaultShell', next) } catch (_) { /* storage unavailable */ }
+      emitSettingsSync({ defaultShell: next === 'system' ? null : next })
+    }
+    const [colorizeCommandOutput, setColorizeCommandOutput] = React.useState(
+      () => readCodegPreferenceOverrides().colorizeCommandOutput)
+    const [targetTerminalPrefs, setTargetTerminalPrefs] = React.useState(null)
+    React.useEffect(() => {
+      if (!open || section !== 'general' || !terminalPreferencesTarget || !terminalPreferencesPost
+          || (defaultShell !== undefined && colorizeCommandOutput !== undefined)) return
+      let active = true
+      const target = terminalPreferencesTarget
+      terminalPreferencesPost('/api/devices/' + encodeURIComponent(target) + '/fs/agents_terminal_preferences', {})
+        .then((receipt) => {
+          if (!active) return
+          if (receipt?.device_id === target && typeof receipt.colorize_command_output === 'boolean') {
+            setTargetTerminalPrefs(receipt)
+          } else {
+            setTargetTerminalPrefs({ device_id: target, unavailable: true })
+          }
+        }).catch(() => {
+          if (active) setTargetTerminalPrefs({ device_id: target, unavailable: true })
+        })
+      return () => { active = false }
+    }, [open, section, terminalPreferencesTarget, terminalPreferencesPost, defaultShell, colorizeCommandOutput])
+    const targetRead = targetTerminalPrefs?.device_id === terminalPreferencesTarget ? targetTerminalPrefs : null
+    const targetTerminal = targetRead?.unavailable ? null : targetRead
+    const inheritedUnavailable = targetRead?.unavailable ? '沿用目标 · 当前值不可读' : '沿用目标 · 待读取'
     const [adminOpening, setAdminOpening] = React.useState(false)
     const [adminError, setAdminError] = React.useState('')
     const navRef = React.useRef(null)
@@ -43328,6 +43521,15 @@ function createSettingsPanel(React) {
         }
       } catch (_) { /* ignore sync errors */ }
     }, [])
+    const saveCodegBooleanPreference = (next, setter, storageKey, payloadKey) => {
+      const enabled = next === 'inherit' ? undefined : next === 'on'
+      setter(enabled)
+      try {
+        if (enabled === undefined) localStorage.removeItem(storageKey)
+        else localStorage.setItem(storageKey, enabled ? '1' : '0')
+      } catch (_) { /* storage unavailable */ }
+      emitSettingsSync(enabled === undefined ? {} : { [payloadKey]: enabled })
+    }
     const layoutRef = React.useRef(null)
     const [narrowLayout, setNarrowLayout] = React.useState(false)
     React.useEffect(() => {
@@ -44024,11 +44226,16 @@ function createSettingsPanel(React) {
       h('div', { style: settingGroupStyle },
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '桌面通知提醒'),
-          toggle(desktopNotifications, (next) => {
-            setDesktopNotifications(next)
-            try { localStorage.setItem('tether.notifications', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
-            emitSettingsSync({ desktopNotifications: next })
-          }, '桌面通知提醒')),
+          h(StyledSelect, {
+            value: desktopNotifications === undefined ? 'inherit' : desktopNotifications ? 'on' : 'off',
+            ariaLabel: '桌面通知提醒',
+            options: [
+              { value: 'inherit', label: '沿用工作台设置' },
+              { value: 'on', label: '开启' },
+              { value: 'off', label: '关闭' }
+            ],
+            onChange: (next) => saveCodegBooleanPreference(next, setDesktopNotifications, 'tether.notifications', 'desktopNotifications')
+          })),
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '关闭窗口行为'),
           h(SegmentedControl, {
@@ -44048,29 +44255,67 @@ function createSettingsPanel(React) {
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '默认终端 Shell'),
           h(StyledSelect, {
-            value: defaultShell,
+            value: customShell === null ? defaultShell || 'inherit' : 'custom',
             ariaLabel: '默认终端 Shell',
             options: [
+              { value: 'inherit', label: targetTerminal
+                ? '沿用目标：' + (targetTerminal.default_shell || '系统默认')
+                : inheritedUnavailable },
               { value: 'system', label: '系统默认' },
               { value: 'pwsh', label: 'PowerShell 7' },
               { value: 'powershell', label: 'Windows PowerShell' },
               { value: 'cmd', label: 'CMD' },
               { value: 'bash', label: 'Bash' },
-              { value: 'zsh', label: 'Zsh' }
+              { value: 'zsh', label: 'Zsh' },
+              { value: 'custom', label: '自定义路径' }
             ],
             onChange: (next) => {
-              setDefaultShell(next)
-              try { localStorage.setItem('tether.defaultShell', next) } catch (_) { /* storage unavailable */ }
-              emitSettingsSync({ defaultShell: next === 'system' ? null : next })
+              if (next === 'custom') setCustomShell('')
+              else if (next === 'inherit') {
+                setCustomShell(null)
+                setDefaultShell(undefined)
+                try { localStorage.removeItem('tether.defaultShell') } catch (_) { /* storage unavailable */ }
+                emitSettingsSync({})
+              }
+              else {
+                setCustomShell(null)
+                saveDefaultShell(next)
+              }
             }
           })),
+        customShell !== null && h('div', { style: settingRowStyle },
+          h('input', {
+            'aria-label': '终端 Shell 可执行文件路径', placeholder: '可执行文件绝对路径',
+            value: customShell,
+            onChange: (event) => setCustomShell(event.target.value),
+            style: field
+          }),
+          h('button', {
+            type: 'button',
+            disabled: !/^(?:[A-Za-z]:[\\/]|[\\]{2}|\/)[^\r\n\0]+$/.test(customShell.trim()),
+            onClick: () => saveDefaultShell(customShell.trim()),
+            style: secondary
+          }, '保存')),
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '命令输出着色'),
-          toggle(colorizeCommandOutput, (next) => {
-            setColorizeCommandOutput(next)
-            try { localStorage.setItem('tether.colorizeCommandOutput', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
-            emitSettingsSync({ colorizeCommandOutput: next })
-          }, '命令输出着色')),
+          h(StyledSelect, {
+            value: colorizeCommandOutput === undefined ? 'inherit' : colorizeCommandOutput ? 'on' : 'off',
+            ariaLabel: '命令输出着色',
+            options: [
+              { value: 'inherit', label: targetTerminal
+                ? '沿用目标：' + (targetTerminal.colorize_command_output ? '已开启' : '已关闭')
+                : inheritedUnavailable },
+              { value: 'on', label: '开启' },
+              { value: 'off', label: '关闭' }
+            ],
+            onChange: (next) => saveCodegBooleanPreference(next, setColorizeCommandOutput,
+              'tether.colorizeCommandOutput', 'colorizeCommandOutput')
+          })),
+        onOpenAgentPreferences && h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '多 Agent 提及与提醒'),
+          h('button', {
+            type: 'button', onClick: onOpenAgentPreferences, style: secondary
+          }, '设置')),
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '终端与编辑器 · 本机显示偏好'),
           h('button', {
@@ -45387,10 +45632,6 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
       if (treeScopeRef.current === treeScope) setTreeChildren((current) => ({ ...current, [key]: list }))
     } catch (_) { /* the right pane shows the directory error */ }
   }
-  const fileIcon = (item) => h('span', {
-    'aria-hidden': true,
-    style: { width: 15, height: 15, display: 'grid', placeItems: 'center', color: item.dir ? '#d99a2b' : C.mute, flex: '0 0 auto' }
-  }, h(Glyph, { name: item.dir ? 'folderClose' : 'file', size: 14 }))
   const refresh = () => {
     if (deviceId && path) invalidateDirectory(deviceId, path)
     setLocalRefresh((value) => value + 1)
@@ -45482,7 +45723,6 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
         onContextItem(item, event, { device: treeScope.deviceId, parentPath, isCurrent: () => treeScopeRef.current === treeScope })
       },
       onBlankContextMenu: (event) => { if (onBlankContextItem) onBlankContextItem(null, event) },
-      fileIcon,
       formatTime: (value) => value ? new Date(value * 1000).toLocaleString('zh-CN', { hour12: false }) : '',
       formatSize: (value) => formatBytes(Number(value)),
       limit: Number.MAX_SAFE_INTEGER,
@@ -46543,7 +46783,7 @@ function requireManagedHerdr(catalog) {
   throw error
 }
 
-function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, onHeight, onClose }) {
+function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialSessionId = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, onHeight, onClose }) {
   const h = React.createElement
   const { TetherMenu } = React.useMemo(() => createUiOverlays(React, {
     createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
@@ -46755,7 +46995,41 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
         inFlight = false
       }
     }
+    let herdrResizeInFlight = false
+    let nextHerdrSize
+    let lastHerdrSize
+    const flushHerdrResize = async () => {
+      if (herdrResizeInFlight || disposed) return
+      herdrResizeInFlight = true
+      try {
+        while (!disposed && nextHerdrSize) {
+          const size = nextHerdrSize
+          nextHerdrSize = undefined
+          if (size.session_id !== sessionRef.current) continue
+          if (lastHerdrSize?.session_id === size.session_id &&
+              lastHerdrSize.cols === size.cols && lastHerdrSize.rows === size.rows) continue
+          try {
+            await postRef.current(url('terminal_resize'), size)
+            lastHerdrSize = size
+          } catch (_) { /* A detached workspace has no size to update. */ }
+        }
+      } finally {
+        herdrResizeInFlight = false
+      }
+    }
     const applyResize = () => {
+      const isHerdr = initialHerdrAgentType || (initialHerdrProject && shellRef.current === 'herdr')
+      if (isHerdr) {
+        if (resizeTimer) clearTimeout(resizeTimer)
+        resizeTimer = setTimeout(() => {
+          const current = sessionRef.current
+          if (!current || disposed) return
+          fitNow()
+          nextHerdrSize = { session_id: current, cols: term.cols, rows: term.rows }
+          void flushHerdrResize()
+        }, 60)
+        return
+      }
       fitNow()
       if (resizeTimer) clearTimeout(resizeTimer)
       resizeTimer = setTimeout(() => {
@@ -46822,6 +47096,12 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
 
     const boot = async () => {
       try {
+        if (initialSessionId) {
+          sessionRef.current = initialSessionId
+          setStatus('ready')
+          applyResize()
+          return
+        }
         const catalog = await postRef.current(url('terminal_shells'), {})
         if (disposed) return
         const list = (catalog && Array.isArray(catalog.shells) ? catalog.shells : [])
@@ -46891,11 +47171,11 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
       host.removeEventListener('pointerdown', clickFocus)
       const current = sessionRef.current
       sessionRef.current = ''
-      if (current) void postRef.current(url('terminal_stop'), { session_id: current }).catch(() => {})
+      if (current && !initialSessionId) void postRef.current(url('terminal_stop'), { session_id: current }).catch(() => {})
       termRef.current = null
       try { term.dispose() } catch (_) {}
     }
-  }, [device, cwd])
+  }, [device, cwd, initialSessionId])
 
   const sendLegacy = async (event) => {
     event.preventDefault()
@@ -46962,7 +47242,7 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
   }
 
   return h('div', {
-    className: 'tether-dock-enter', 'data-terminal-dock': '',
+    className: fill ? undefined : 'tether-dock-enter', 'data-terminal-dock': '',
     style: {
       flex: fill ? '1 1 auto' : '0 0 auto', height: fill ? '100%' : height, minHeight: 0, display: 'flex', flexDirection: 'column',
       position: 'relative', overflow: 'hidden', borderTopLeftRadius: 10, borderTopRightRadius: 10,
@@ -46972,15 +47252,6 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
     h('style', null, `
       .tether-dock-grip > span { opacity: .36; }
       .tether-dock-grip:hover > span, .tether-dock-grip[data-active="true"] > span { opacity: .9; }
-      @media (prefers-reduced-motion: no-preference) {
-        .tether-dock-enter[data-terminal-dock] { animation: tether-terminal-enter 180ms cubic-bezier(0.22, 1, 0.36, 1); }
-        .tether-dock-enter .tether-dock-enter[data-terminal-dock] { animation: none; }
-        .tether-dock-enter:has(> [data-terminal-dock]) { animation-fill-mode: none; }
-        .tether-dock-grip > span { transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1); }
-      }
-      @keyframes tether-terminal-enter {
-        from { opacity: 0; transform: translateY(8px); }
-      }
     `),
     onHeight ? h('div', {
       className: 'tether-dock-grip', role: 'separator', 'aria-orientation': 'horizontal',
@@ -46992,7 +47263,7 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
     },
       h('span', { style: { display: 'grid', placeItems: 'center', color: palette.mute, flex: '0 0 auto' } },
         h(Glyph, { name: 'terminal', size: 13 })),
-      initialAgent || initialHerdrAgentType ? h('span', {
+      initialAgent || initialHerdrAgentType || initialSessionId ? h('span', {
         style: { height: 20, maxWidth: 160, display: 'flex', alignItems: 'center', color: palette.ink, fontSize: 11.5, flex: '0 0 auto' }
       }, label || initialAgent || 'Herdr') : h('button', {
         type: 'button', 'aria-label': '终端类型', 'aria-haspopup': 'menu', 'aria-expanded': !!shellMenu,
@@ -47027,15 +47298,16 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
         onClick: () => actionsRef.current.splitHerdr(),
         className: 'tether-hover', style: iconButton
       }, h(Glyph, { name: 'plus', size: 13 })) : null,
-      h('button', {
+      !initialSessionId ? h('button', {
         type: 'button', title: '在此目录重启终端', 'aria-label': '在此目录重启终端',
         onClick: () => actionsRef.current.restart(),
         className: 'tether-hover',
         style: iconButton
-      }, h(Glyph, { name: 'refresh', size: 13 })),
+      }, h(Glyph, { name: 'refresh', size: 13 })) : null,
       h('button', {
-        type: 'button', title: '关闭终端', 'aria-label': '关闭终端',
-        onClick: () => { actionsRef.current.stop(); if (onClose) onClose() },
+        type: 'button', title: initialSessionId ? '关闭视图' : '关闭终端',
+        'aria-label': initialSessionId ? '关闭视图' : '关闭终端',
+        onClick: () => { if (!initialSessionId) actionsRef.current.stop(); if (onClose) onClose() },
         className: 'tether-hover',
         style: { ...iconButton, color: palette.ink, fontSize: 16, lineHeight: 1 }
       }, '×')
@@ -47237,7 +47509,152 @@ function quotaColor(percent) {
   return 'var(--dsw-alias-state-success-primary, #16a34a)'
 }
 
-function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTerminal, onLoginTerminal, compact = true }) {
+function AgentAccountsPanel(props) {
+  const { React, agent, device } = props
+  if (agent?.id === 'qoder') return React.createElement(QoderAccountCard, { ...props, key: device })
+  if (agent?.id === 'codex') return React.createElement(AgentProfilesPanel, props)
+  return React.createElement(TargetAccountCard, { ...props, key: device + ':' + agent?.id })
+}
+
+function TargetAccountCard({ React, Glyph, post, C, device, agent }) {
+  const h = React.createElement
+  const [state, setState] = React.useState(null)
+  const [loading, setLoading] = React.useState(true)
+  const active = React.useRef(false)
+  const postRef = React.useRef(post)
+  postRef.current = post
+  const refresh = React.useCallback(async () => {
+    setLoading(true)
+    try {
+      const result = await postRef.current('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_status', { id: agent.id })
+      if (active.current) setState(result?.device_id === device && result?.agent_id === agent.id ? result : null)
+    } catch (_) {
+      if (active.current) setState(null)
+    } finally {
+      if (active.current) setLoading(false)
+    }
+  }, [device, agent.id])
+  React.useEffect(() => {
+    active.current = true
+    void refresh()
+    return () => { active.current = false }
+  }, [refresh])
+  const label = { logged_in: '已登录', logged_out: '未登录', configured: '已配置，登录未验证',
+    unknown: '登录未验证', not_installed: '目标未安装' }
+  const login = { dsh: '在目标 DSH 登录', provider_settings: '在目标 CodeG 账号设置连接',
+    vendor: '使用目标 Agent 的官方登录' }
+  return h('div', { style: { display: 'grid', gap: 8 } },
+    h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+      h('span', { role: 'status', style: { color: C.sub, fontSize: 12 } }, loading ? '检测中…' : label[state?.state] || '登录未验证'),
+      h('button', { type: 'button', 'aria-label': '刷新账号状态', disabled: loading, onClick: () => void refresh(),
+        className: 'tether-hover',
+        style: { width: 24, height: 24, padding: 0, border: 0, borderRadius: 6,
+          color: C.sub, background: 'transparent', cursor: loading ? 'default' : 'pointer' }
+      }, h(Glyph, { name: 'refresh', size: 14 }))),
+    !loading && state?.installed && state.state !== 'logged_in' && login[state.login_mode]
+      ? h('span', { style: { color: C.mute, fontSize: 11 } }, login[state.login_mode]) : null)
+}
+
+function QoderAccountCard({ React, Glyph, post, C, device }) {
+  const h = React.createElement
+  const canLogin = typeof window !== 'undefined' && typeof window.tetherApp?.startQoderAccountLogin === 'function'
+  const [status, setStatus] = React.useState(null)
+  const [loading, setLoading] = React.useState(true)
+  const [failed, setFailed] = React.useState(false)
+  const [pending, setPending] = React.useState('')
+  const [starting, setStarting] = React.useState(false)
+  const attempt = React.useRef(null)
+  const alive = React.useRef(false)
+  const postRef = React.useRef(post)
+  postRef.current = post
+  const call = React.useCallback((body) => postRef.current(
+    '/api/devices/' + encodeURIComponent(device) + '/fs/agents_qoder_auth', body
+  ), [device])
+  const cancel = React.useCallback(() => {
+    const requestId = attempt.current
+    attempt.current = null
+    if (requestId) void window.tetherApp?.cancelQoderAccountLogin?.(device, requestId)?.catch(() => {})
+  }, [device])
+  const refresh = React.useCallback(async () => {
+    setLoading(true)
+    try {
+      const result = await call({ action: 'probe' })
+      if (alive.current) setStatus(result?.device_id === device ? result : null)
+    } catch (_) {
+      if (alive.current) setStatus(null)
+    } finally {
+      if (alive.current) setLoading(false)
+    }
+  }, [call, device])
+  React.useEffect(() => {
+    alive.current = true
+    void refresh()
+    return () => { alive.current = false; cancel() }
+  }, [cancel, refresh])
+  React.useEffect(() => {
+    if (!pending || starting) return undefined
+    let reading = false
+    const timer = setInterval(async () => {
+      if (reading || attempt.current !== pending) return
+      reading = true
+      try {
+        const result = await call({ action: 'status', login_id: pending })
+        if (!alive.current || attempt.current !== pending || result?.device_id !== device || result.status === 'pending') return
+        cancel()
+        setPending('')
+        setFailed(result.status !== 'success' && result.status !== 'cancelled')
+        void refresh()
+      } catch (_) {
+        // The target can reconnect while authorization is still in progress.
+      } finally { reading = false }
+    }, 1500)
+    return () => clearInterval(timer)
+  }, [pending, starting, call, cancel, device, refresh])
+  const start = async () => {
+    if (!canLogin || attempt.current) return
+    const requestId = crypto.randomUUID()
+    attempt.current = requestId
+    setPending(requestId)
+    setStarting(true)
+    setFailed(false)
+    try {
+      const result = await window.tetherApp.startQoderAccountLogin(device, requestId)
+      if (!alive.current || attempt.current !== requestId) return
+      if (result?.device_id !== device || result.loginId !== requestId) throw new Error('Qoder receipt mismatch')
+      if (result.status === 'pending') return
+      cancel()
+      setPending('')
+      setFailed(result.status !== 'success' && result.status !== 'cancelled')
+      void refresh()
+    } catch (_) {
+      if (!alive.current || attempt.current !== requestId) return
+      cancel()
+      setPending('')
+      setFailed(true)
+    } finally {
+      if (alive.current && (!attempt.current || attempt.current === requestId)) setStarting(false)
+    }
+  }
+  const action = (label, onClick, disabled = false, title) => h('button', {
+    type: 'button', disabled, onClick, title, 'aria-label': title, className: 'tether-hover',
+    style: { height: 28, padding: '0 8px', border: '1px solid ' + C.line, borderRadius: 6,
+      background: 'transparent', color: C.sub, cursor: disabled ? 'default' : 'pointer' }
+  }, label)
+  const label = pending ? '等待授权' : loading ? '检测中…' : !status ? '暂不支持 Qoder 网页登录'
+    : status.error ? '无法检测登录状态' : !status.installed ? '目标未安装' : status.logged_in ? '已登录' : '未登录'
+  return h('div', { style: { display: 'grid', gap: 8 } },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'space-between' } },
+      h('span', { style: { color: C.sub, fontSize: 12, fontWeight: 600 } }, status?.region === 'cn' ? 'Qoder CN' : 'Qoder'),
+      h('span', { role: 'status', style: { color: C.mute, fontSize: 11 } }, label)),
+    h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 4 } },
+      action(h(Glyph, { name: 'refresh', size: 14 }), () => { setFailed(false); void refresh() }, loading || !!pending, '刷新'),
+      pending ? action('取消', () => { cancel(); setPending(''); setStarting(false) })
+        : canLogin && status?.installed && !status.logged_in && !status.error ? action('网页登录', start) : null),
+    !canLogin && !loading && !status?.logged_in ? h('span', { style: { fontSize: 11, color: C.mute } }, '请在新版 Tether APP 中登录') : null,
+    failed ? h('span', { role: 'status', style: { fontSize: 11, color: C.mute } }, '授权未完成') : null)
+}
+
+function AgentProfilesPanel({ React, Glyph, post, C, device, agent }) {
   const h = React.createElement
   const [data, setData] = React.useState(() => agent && agent.accounts ? readAccount(device, agent.id) : null)
   const [busy, setBusy] = React.useState('')
@@ -47248,6 +47665,13 @@ function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTermin
   const [deleteId, setDeleteId] = React.useState('')
   const { ModalDialog } = React.useMemo(() => createUiOverlays(React), [React])
   const loginSnapshotRef = React.useRef(null)
+  const codexAttempt = React.useRef(null)
+  const closeCodexAttempt = React.useCallback(async () => {
+    const attempt = codexAttempt.current
+    if (!attempt) return
+    codexAttempt.current = null
+    await window.tetherApp?.cancelCodexAccountLogin?.(attempt.device, attempt.requestId)?.catch(() => {})
+  }, [])
   if (login) loginSnapshotRef.current = login
   const enabled = !!(agent && agent.accounts)
   const iconSrc = agent ? AGENT_ICONS[agent.icon] : ''
@@ -47280,29 +47704,47 @@ function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTermin
     setLogin(null)
     void load(false)
     const timer = setTimeout(() => { void load(true) }, 350)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      void closeCodexAttempt()
+    }
   }, [device, agent && agent.id, enabled])
 
   React.useEffect(() => {
     if (!login || login.status !== 'pending' || !login.loginId) return undefined
+    let polling = false
+    let active = true
     const timer = setInterval(async () => {
+      if (polling) return
+      polling = true
       try {
         const status = await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_login_status',
           { login_id: login.loginId })
+        if (!active) return
         if (!status || !status.status) return
+        if (status.status !== 'pending' && agent.id === 'codex') void closeCodexAttempt()
         if (status.status === 'success') {
           setLogin(null)
           setNotice('账号已添加')
           await load()
+        } else if (status.status === 'cancelled') {
+          setLogin(null)
         } else if (status.status !== 'pending') {
           setLogin({ ...login, ...status })
         }
       } catch (cause) {
+        if (!active) return
+        if (agent.id === 'codex') void closeCodexAttempt()
         setLogin({ ...login, status: 'error', error: String((cause && cause.message) || cause) })
+      } finally {
+        polling = false
       }
     }, 1200)
-    return () => clearInterval(timer)
-  }, [login && login.loginId, login && login.status, device, post, load])
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [login && login.loginId, login && login.status, device, agent?.id, post, load, closeCodexAttempt])
 
   const call = async (op, body, tag) => {
     setBusy(tag)
@@ -47319,21 +47761,35 @@ function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTermin
     }
   }
 
-  const startLogin = async (profileId) => {
+  const startLogin = async (profileId, mode = 'loopback') => {
+    if (codexAttempt.current) return
     setBusy('login')
     setError('')
+    let attempt
     try {
-      const result = await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_login_start',
-        { id: agent.id, profile: profileId || '' })
+      let result
+      if (agent.id === 'codex') {
+        const start = window.tetherApp?.startCodexAccountLogin
+        if (!start) throw new Error('请在 Tether APP 内添加 Codex 账号')
+        attempt = { device, requestId: crypto.randomUUID() }
+        codexAttempt.current = attempt
+        result = await start(device, profileId || '', mode, attempt.requestId)
+        if (codexAttempt.current !== attempt) return
+      } else {
+        result = await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_login_start',
+          { id: agent.id, profile: profileId || '' })
+      }
       if (!result) return
-      if (result.mode === 'device' || result.loginId) {
+      if (result.mode === 'device' || result.mode === 'loopback' || result.loginId) {
         setLogin({ ...result, status: 'pending' })
       } else if (result.mode === 'command') {
         setLogin({ ...result, status: 'command' })
-        if (onLoginTerminal) onLoginTerminal(agent, result.command, result.argv)
-        else if (onOpenTerminal) onOpenTerminal(agent)
       }
     } catch (cause) {
+      if (attempt) {
+        if (codexAttempt.current !== attempt) return
+        void closeCodexAttempt()
+      }
       setError(String((cause && (cause.message || cause.code)) || cause || '登录启动失败'))
     } finally {
       setBusy('')
@@ -47341,7 +47797,9 @@ function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTermin
   }
 
   const cancelLogin = async () => {
-    if (login && login.loginId) {
+    if (agent.id === 'codex') {
+      void closeCodexAttempt()
+    } else if (login && login.loginId) {
       try {
         await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_login_cancel',
           { login_id: login.loginId })
@@ -47425,7 +47883,7 @@ function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTermin
           style: { ...field, height: 26, padding: '0 9px', cursor: 'pointer', background: 'transparent', color: C.blue }
         }, busy === 'switch' ? '…' : '切换') : null,
         h('button', {
-          type: 'button', disabled: !!busy, title: '重新登录', 'aria-label': '重新登录',
+          type: 'button', disabled: !!busy || login?.status === 'pending', title: '重新登录', 'aria-label': '重新登录',
           onClick: () => startLogin(profile.id), className: 'tether-hover',
           style: { height: 26, padding: '0 8px', border: '1px solid ' + C.line, borderRadius: 7,
             background: 'transparent', color: C.sub, fontSize: 11, cursor: 'pointer' }
@@ -47465,10 +47923,20 @@ function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTermin
       style: { height: 38, border: '1px dashed rgba(21,112,239,.45)', borderRadius: 10, background: 'transparent',
         color: C.blue, fontSize: 12.5, cursor: 'pointer' }
     }, busy === 'save' ? '正在保存…' : '+ 保存当前账号') : h('button', {
-      type: 'button', disabled: !!busy, onClick: () => startLogin(''), className: 'tether-hover',
+      type: 'button', disabled: !!busy || login?.status === 'pending', onClick: () => startLogin(''), className: 'tether-hover',
       style: { height: 38, border: '1px dashed rgba(21,112,239,.45)', borderRadius: 10, background: 'transparent',
         color: C.blue, fontSize: 12.5, cursor: 'pointer' }
     }, busy === 'login' ? '正在启动登录…' : '+ 添加其他账号'),
+    loginMode === 'command' ? h('button', {
+      type: 'button', disabled: !!busy, onClick: () => call('agents_account_save', {}, 'save'), className: 'tether-hover',
+      style: { height: 32, border: '1px solid ' + C.line, borderRadius: 6, background: 'transparent',
+        color: C.sub, cursor: 'pointer' }
+    }, busy === 'save' ? '正在保存…' : '保存当前账号') : null,
+    agent.id === 'codex' && loginMode === 'device' ? h('button', {
+      type: 'button', disabled: !!busy || login?.status === 'pending',
+      onClick: () => startLogin('', 'device'), className: 'tether-hover',
+      style: { height: 32, border: 0, borderRadius: 6, background: 'transparent', color: C.sub, cursor: 'pointer' }
+    }, '设备码') : null,
     count && agent.id === 'codex' ? h('button', {
       type: 'button', disabled: !!busy, onClick: logout, className: 'tether-hover',
       style: { height: 32, border: 0, borderRadius: 6, background: 'transparent', color: C.red,
@@ -47490,11 +47958,13 @@ function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTermin
       panelStyle: { padding: 16, display: 'grid', gap: 12 }
     }, activeLogin ? h(React.Fragment, null,
       h('div', { style: { fontSize: 15, fontWeight: 600 } }, device ? '登录 ChatGPT 账号' : '在终端完成登录'),
-      device ? h('div', { style: { fontSize: 12, color: C.sub, lineHeight: 1.6 } },
+      device && !activeLogin.url && !activeLogin.code && activeLogin.status === 'pending'
+        ? h('div', { style: { fontSize: 12, color: C.sub } }, '等待授权…') : null,
+      device && activeLogin.url ? h('div', { style: { fontSize: 12, color: C.sub, lineHeight: 1.6 } },
         '在浏览器打开下面的地址，输入设备码完成登录：') : null,
-      device ? h('input', { readOnly: true, value: activeLogin.url || '', onFocus: (event) => event.target.select(),
+      device && activeLogin.url ? h('input', { readOnly: true, value: activeLogin.url, onFocus: (event) => event.target.select(),
         style: { ...field, height: 32, width: '100%', fontFamily: 'Consolas, monospace', fontSize: 11 } }) : null,
-      device ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+      device && activeLogin.code ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
         h('span', { style: { flex: '1 1 auto', padding: '10px 12px', borderRadius: 10, background: C.soft,
           fontFamily: 'Consolas, monospace', fontSize: 20, letterSpacing: 3, textAlign: 'center' } }, activeLogin.code || ''),
         h('button', { type: 'button', onClick: () => copyText(activeLogin.code || ''), className: 'tether-hover',
@@ -47502,9 +47972,9 @@ function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTermin
       device ? h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
         h('button', { type: 'button', onClick: cancelLogin, className: 'tether-dialog-btn-cancel',
           style: { height: 32, borderRadius: 6, cursor: 'pointer' } }, '取消'),
-        h('button', { type: 'button', onClick: () => openUrl(activeLogin.url || ''), className: 'tether-hover',
+        activeLogin.url ? h('button', { type: 'button', onClick: () => openUrl(activeLogin.url), className: 'tether-hover',
           style: { height: 32, padding: '0 14px', border: 0, borderRadius: 6, background: C.blue, color: '#fff',
-            fontSize: 12.5, cursor: 'pointer' } }, '在浏览器打开')) : null,
+            fontSize: 12.5, cursor: 'pointer' } }, '在浏览器打开') : null) : null,
       !device ? h('div', { style: { fontSize: 12, color: C.sub, lineHeight: 1.6 } },
         '在终端执行下面的命令，完成后回到这里点“保存当前账号”。') : null,
       !device ? h('div', { style: { ...field, height: 'auto', padding: '8px 10px', fontFamily: 'Consolas, monospace',
@@ -47539,7 +48009,7 @@ function AgentAccountsPanel({ React, Glyph, post, C, device, agent, onOpenTermin
             className: 'tether-hover tether-press',
             style: { flex: '1 1 auto', height: 30, border: 0, borderRadius: 8, background: C.blue, color: '#fff',
               fontSize: 11.5, cursor: 'pointer' } }, busy === 'save' ? '…' : '保存当前')
-        : h('button', { type: 'button', disabled: !!busy, onClick: () => startLogin(''), className: 'tether-hover tether-press',
+        : h('button', { type: 'button', disabled: !!busy || login?.status === 'pending', onClick: () => startLogin(''), className: 'tether-hover tether-press',
             style: { flex: '1 1 auto', height: 30, border: 0, borderRadius: 8, background: C.blue, color: '#fff',
               fontSize: 11.5, cursor: 'pointer' } }, busy === 'login' ? '…' : '添加账号'),
       loginMode === 'command' ? h('button', { type: 'button', disabled: !!busy, onClick: () => call('agents_account_save', {}, 'save'),
@@ -47573,7 +48043,7 @@ const toDraft = (agent) => ({
   enabled: agent.enabled !== false
 })
 
-function AgentCatalogView({ React, Glyph, post, C, device, onClose, onLoginTerminal }) {
+function AgentCatalogView({ React, Glyph, post, C, device, onClose }) {
   const h = React.createElement
   const [catalog, setCatalog] = React.useState(() => readCatalog(device))
   const [busy, setBusy] = React.useState(false)
@@ -47830,8 +48300,8 @@ function AgentCatalogView({ React, Glyph, post, C, device, onClose, onLoginTermi
           }, style: { ...field, width: 30, padding: 0, cursor: 'pointer', background: 'transparent', color: C.mute } }, '×'))),
         h('button', { type: 'button', onClick: () => setDraft({ ...draft, envRows: [...envRows, { k: '', v: '' }] }),
           style: { ...field, width: 'fit-content', padding: '0 10px', cursor: 'pointer', background: 'transparent' } }, '+ 变量'))),
-      selected.accounts ? group('账号', h('div', { style: { padding: '10px 12px', display: 'grid', gap: 8 } },
-        h(AgentAccountsPanel, { React, Glyph, post, C, device, agent: selected, onLoginTerminal }))) : null,
+      group('账号', h('div', { style: { padding: '10px 12px', display: 'grid', gap: 8 } },
+        h(AgentAccountsPanel, { React, Glyph, post, C, device, agent: selected }))),
       group('诊断', h('div', { style: { padding: '10px 12px', display: 'grid', gap: 8 } },
         h('button', { type: 'button', disabled: testing || !selected.available, onClick: () => void test(),
           style: { ...field, width: 'fit-content', padding: '0 10px', cursor: testing || !selected.available ? 'default' : 'pointer',
@@ -47877,7 +48347,7 @@ function AgentCatalogView({ React, Glyph, post, C, device, onClose, onLoginTermi
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto' } },
       h('button', { type: 'button', title: '返回', 'aria-label': '返回', onClick: onClose,
         style: { ...field, width: 28, padding: 0, display: 'grid', placeItems: 'center', cursor: 'pointer' } }, h(Glyph, { name: 'chevronLeft', size: 14 })),
-      h('div', { style: { fontSize: 16, fontWeight: 600 } }, 'Agent 目录'),
+      h('div', { style: { fontSize: 16, fontWeight: 600 } }, 'CLI 目录'),
       h('span', { style: { marginLeft: 'auto' } }),
       h('button', { type: 'button', title: '刷新', 'aria-label': '刷新', onClick: () => void load(true, selectedId), disabled: busy,
         style: { ...field, width: 30, padding: 0, display: 'grid', placeItems: 'center', cursor: 'pointer', opacity: busy ? 0.5 : 1 } },
@@ -47893,7 +48363,7 @@ function AgentCatalogView({ React, Glyph, post, C, device, onClose, onLoginTermi
     modal)
 }
 function AgentHome({ React, Glyph, C, post, device, catalog, harnesses = [], panes = [], loading = false, error = '',
-  installing = '', onInstall, onOpen, onOpenCatalog, onOpenPane, onClosePane, onLoginTerminal }) {
+  installing = '', onInstall, onOpen, onOpenCatalog, onOpenPane, onClosePane }) {
   const h = React.createElement
   const agents = (catalog && catalog.agents) || []
   const installed = agents.filter((agent) => agent.available)
@@ -47916,7 +48386,7 @@ function AgentHome({ React, Glyph, C, post, device, catalog, harnesses = [], pan
     return hay.includes(String(agent.id || '').toLowerCase()) || hay.includes(String(agent.name || '').toLowerCase())
   })
   const actions = (agent) => {
-    if (!agent) return []
+    if (!agent || agent.enabled === false) return []
     if (!agent.available) {
       return agent.install && agent.install.kind === 'npm'
         ? [{ id: 'install', label: '安装', icon: 'plus', primary: true }] : []
@@ -47950,7 +48420,8 @@ function AgentHome({ React, Glyph, C, post, device, catalog, harnesses = [], pan
       h('span', { style: { minWidth: 0, display: 'grid', gap: 1, flex: '1 1 auto' } },
         h('span', { style: { fontSize: 12.5, fontWeight: active ? 600 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, agent.name),
         agent.version ? h('span', { style: { fontSize: 10, color: C.mute, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, agent.version) : null),
-      agent.available ? null : h('span', { style: { fontSize: 10, color: '#d97706', flex: '0 0 auto' } }, '未装'))
+      agent.enabled !== false && agent.available ? null
+        : h('span', { style: { fontSize: 10, color: '#d97706', flex: '0 0 auto' } }, agent.enabled === false ? '已禁用' : '未装'))
   }
   const actionTile = (agent, action) => h('button', {
     key: action.id, type: 'button',
@@ -47988,7 +48459,7 @@ function AgentHome({ React, Glyph, C, post, device, catalog, harnesses = [], pan
       h('div', { style: { minWidth: 0 } },
         h('div', { style: { fontSize: 19, fontWeight: 600 } }, selected.name),
         h('div', { style: { fontSize: 11, color: C.mute } }, selected.version || '—')),
-      h('button', { type: 'button', title: 'Agent 目录', 'aria-label': 'Agent 设置', onClick: onOpenCatalog,
+      h('button', { type: 'button', title: 'CLI 目录', 'aria-label': 'CLI 目录', disabled: !device, onClick: onOpenCatalog,
         style: { ...ghost, height: 30, width: 30, padding: 0, marginLeft: 'auto', display: 'grid', placeItems: 'center', flex: '0 0 auto' } },
         h(Glyph, { name: 'gear', size: 14 }))),
     h('div', { style: { display: 'grid', gap: 8, gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))' } },
@@ -47997,13 +48468,11 @@ function AgentHome({ React, Glyph, C, post, device, catalog, harnesses = [], pan
       info('版本', selected.version || '—'),
       info('工作目录', selected.cwd || '默认工作区', true),
       info('来源', selected.source === 'detected' ? '已检测' : selected.source === 'builtin' ? '内置' : (selected.source || '—')),
-      info('账号', selected.accounts ? '多账号' : '—'),
       h('div', { style: { gridColumn: '1 / -1' } }, info('命令', selected.command || '—', true)))) : h('div', { style: { ...card, display: 'grid', placeItems: 'center', color: C.mute, fontSize: 12 } },
     loading ? '…' : '')
-  const accounts = selected && selected.accounts
+  const accounts = selected
     ? h('div', { style: { ...card, padding: 14, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 } },
-      h(AgentAccountsPanel, { key: selected.id, React, Glyph, post, C, device, agent: selected,
-        onLoginTerminal: (target, command, argv) => onLoginTerminal && onLoginTerminal(target, command, argv) }))
+      h(AgentAccountsPanel, { key: selected.id, React, Glyph, post, C, device, agent: selected }))
     : null
   const quickAction = (agent, action) => h('button', {
     key: action.id, type: 'button', title: action.label, 'aria-label': action.label,
@@ -48057,23 +48526,35 @@ const CODEG_EDITOR_FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20]
 const HERDR_TERMINAL_REQUEST = 'tether:herdr-terminal'
 const HERDR_TERMINAL_REPLY = 'tether:herdr-terminal-reply'
 const HERDR_TERMINAL_FIELDS = {
-  start: ['cwd', 'cols', 'rows', 'herdr_agent_type', 'herdr_session_id', 'pending_pane_id', 'herdr_theme'],
+  start: ['cwd', 'cols', 'rows', 'herdr_agent_type', 'herdr_session_id', 'pending_pane_id', 'herdr_theme', 'herdr_work_mode'],
   poll: ['session_id', 'since'],
   write: ['session_id', 'data'],
   resize: ['session_id', 'cols', 'rows'],
   theme: ['session_id', 'herdr_theme'],
-  stop: ['session_id', 'pane_id', 'cancel_pending']
+  stop: ['session_id', 'pane_id', 'cancel_pending'],
+  project_index: ['action', 'terminal_id', 'folder_id', 'title', 'kind']
 }
 // The guest may only name one of these native DeepSeek commands and the
 // arguments below; the host supplies the node token, device and active base.
 const NATIVE_DSH_REQUEST = 'tether:native-dsh'
 const NATIVE_DSH_REPLY = 'tether:native-dsh-reply'
+const NODE_CLI_REQUEST = 'tether:node-cli-catalog'
+const NODE_CLI_REPLY = 'tether:node-cli-catalog-reply'
+const NODE_CLI_FIELDS = { list: [], open: ['agentId', 'cwd', 'folderId'], reopen: ['terminalId', 'folderId'],
+  bind_antigravity: ['path'] }
+function isAntigravityCliPath(path) {
+  return typeof path === 'string' && path.length <= 4096 && !path.includes('\0')
+    && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path) && /[\\/]agy(?:\.exe)?$/i.test(path)
+}
+const NODE_CLI_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const NATIVE_DSH_FIELDS = {
+  native_work_mode_connect: ["agentType", "workingDir", "sessionId", "preferredModeId", "preferredConfigValues", "instructions", "superWorkers"],
   native_dsh_capabilities: [],
   native_dsh_create: ['folderId'],
   native_dsh_prepare: ['folderId'],
   native_dsh_history: ['conversationId', 'afterSeq', 'recheckArchive'],
   native_dsh_prompt: ['conversationId', 'text', 'requestId'],
+  native_dsh_fork: ['conversationId', 'folderId', 'turnId'],
   native_dsh_archive: ['conversationId'],
   native_dsh_settings: ['folderId', 'conversationId', 'selection', 'planActive']
 }
@@ -48150,22 +48631,8 @@ function readCodegAppearance() {
   try { const z = Number(window.localStorage.getItem('tether.zoom')); if (Number.isFinite(z) && z >= 80) zoomLevel = z } catch (_) {}
   try { const fs = Number(window.localStorage.getItem('tether.fontScale')); if (Number.isFinite(fs) && fs >= 80) fontScale = fs } catch (_) {}
   try { herdrTheme = window.localStorage.getItem('tether.herdrTheme') } catch (_) {}
-  return { type: 'tether:sync-settings', theme, themeColor, zoomLevel, fontScale, herdrTheme }
-}
-
-const RUNTIME_AGENT_TYPE_BY_ID = {
-  codex: 'codex',
-  opencode: 'open_code',
-  claude: 'claude_code',
-  gemini: 'gemini',
-  qoder: 'qoder',
-  cursor: 'cursor',
-  kimi: 'kimi_code',
-  qwen: 'qwen_code',
-  openclaw: 'open_claw',
-  codebuddy: 'code_buddy',
-  mcode: 'minimax_code',
-  'command-code': 'command_code'
+  return { type: 'tether:sync-settings', theme, themeColor, zoomLevel, fontScale, herdrTheme,
+    ...readCodegPreferenceOverrides() }
 }
 
 function createAgentsPage(props) {
@@ -48208,7 +48675,7 @@ function syncDeviceSessionIndex(post, device) {
     { command: 'native_dsh_sync', args: {} })
 }
 
-function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, isCurrentTarget = true, devices = [], localDevice = '', activeDevice = '', initialDevice = '', onDeviceChange, onOpenWorkbench, onError, codegSettingsRequest, onCodegSettingsSettled }) {
+function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, isCurrentTarget = true, devices = [], localDevice = '', activeDevice = '', initialDevice = '', onDeviceChange, onOpenWorkbench, onOpenSystemSettings, onError, codegSettingsRequest, onCodegSettingsSettled }) {
   const h = React.createElement
   const online = devices.filter((item) => item && item.online)
   const initial = initialDevice || activeDevice
@@ -48245,6 +48712,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
   const [extensionsOverview, setExtensionsOverview] = React.useState(null)
   const [panes, setPanes] = React.useState([])
   const [activePane, setActivePane] = React.useState('')
+  const [browserSurface, setBrowserSurface] = React.useState(null)
   const [workspaceOpen, setWorkspaceOpen] = React.useState(false)
   const [homeOpen, setHomeOpen] = React.useState(false)
   const [homeError, setHomeError] = React.useState('')
@@ -48269,9 +48737,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
   const codegEndpoint = codegPane?.service?.endpoint || codegPane?.url
   const settingsRequestId = isActive && codegSettingsRequest?.targetId === device ? codegSettingsRequest.id : ''
   const settingsMessageType = codegSettingsRequest?.kind === 'editor'
-    ? 'tether:open-editor-settings' : 'tether:open-delegation-settings'
+    ? 'tether:open-editor-settings' : codegSettingsRequest?.kind === 'preferences'
+      ? 'tether:open-preferences-settings' : 'tether:open-delegation-settings'
   const accountPaneVisible = !!(isActive && isCurrentTarget && workspaceOpen && codegPane && activePane === codegPane.key)
-  codegScopeRef.current = { pane: codegPane, isCurrentTarget, accountPaneVisible, settingsRequestId, settingsMessageType, post }
+  codegScopeRef.current = { pane: codegPane, isCurrentTarget, accountPaneVisible, settingsRequestId, settingsMessageType, post,
+    openSystemSettings: isActive && isCurrentTarget ? onOpenSystemSettings : null }
 
   const matchesCodegGuest = (binding) => {
     if (!binding?.element || codegScopeRef.current.pane !== binding.pane) return false
@@ -48329,13 +48799,20 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
   const handledAgentLaunchRequests = React.useRef(new Set())
   const handledAgentAccountRequests = React.useRef(new Set())
   const accountChallenge = React.useRef(null)
+  const qoderChallenge = React.useRef(null)
   const cancelAccountChallenge = (challenge) => {
     if (!challenge) return
     if (accountChallenge.current === challenge) accountChallenge.current = null
     void window.tetherApp?.cancelCodexAccountLogin?.(challenge.device, challenge.requestId)?.catch(() => {})
   }
+  const cancelQoderChallenge = (challenge) => {
+    if (!challenge) return
+    if (qoderChallenge.current === challenge) qoderChallenge.current = null
+    return window.tetherApp?.cancelQoderAccountLogin?.(challenge.device, challenge.requestId)?.catch(() => {})
+  }
   React.useEffect(() => () => {
     cancelAccountChallenge(accountChallenge.current)
+    void cancelQoderChallenge(qoderChallenge.current)
   }, [device, accountPaneVisible, codegPane])
   const AGENT_ACCOUNT_BRIDGE_OPS = {
     list: 'agents_accounts',
@@ -48346,7 +48823,12 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     login_status: 'agents_account_login_status',
     login_cancel: 'agents_account_login_cancel',
     logout: 'agents_account_logout',
-    probe: 'agents_account_probe'
+    probe: 'agents_account_probe',
+    target_status: 'agents_account_status',
+    qoder_auth_start: 'agents_qoder_auth',
+    qoder_auth_probe: 'agents_qoder_auth',
+    qoder_auth_status: 'agents_qoder_auth',
+    qoder_auth_cancel: 'agents_qoder_auth'
   }
   const runAgentAccountsBridge = async ({ id, op, agent: agentName = '', args = {}, mode, source, guest }) => {
     const fsOp = AGENT_ACCOUNT_BRIDGE_OPS[String(op || '')]
@@ -48378,6 +48860,63 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       const fsBase = '/api/devices/' + encodeURIComponent(device) + '/fs/'
       if (body.login_id == null && typeof body.loginId === 'string') body.login_id = body.loginId
       delete body.loginId
+      if (op === 'target_status') {
+        if (typeof body.id !== 'string' || body.id !== agentName) throw new Error('目标 Agent 无效')
+        const data = await post(fsBase + fsOp, { id: body.id })
+        if (data?.device_id !== device || data?.agent_id !== body.id) throw new Error('目标 Agent 已切换')
+        const { state, installed, login_mode, codeg_agent_type } = data
+        sendReply({ type: 'tether:agent-accounts-result', id, ok: true,
+          data: { state, installed, login_mode, codeg_agent_type } })
+        return
+      }
+      if (op.startsWith('qoder_auth_')) {
+        const action = op.slice('qoder_auth_'.length)
+        const challenge = qoderChallenge.current
+        let data
+        if (action === 'start') {
+          const start = window.tetherApp?.startQoderAccountLogin
+          if (!start) throw new Error('请在 Tether APP 内登录 Qoder')
+          await cancelQoderChallenge(challenge)
+          if (!sameGuest()) return
+          const binding = { element, device, requestId: id }
+          qoderChallenge.current = binding
+          try {
+            data = await start(device, id)
+          } catch (error) {
+            await cancelQoderChallenge(binding)
+            throw error
+          }
+          if (!sameGuest() || qoderChallenge.current !== binding) {
+            await cancelQoderChallenge(binding)
+            return
+          }
+          binding.loginId = data?.loginId
+          if (data?.status !== 'pending') await cancelQoderChallenge(binding)
+        } else if (action === 'probe') {
+          data = await post(fsBase + fsOp, { action })
+        } else {
+          const matches = challenge && challenge.element === element && (
+            (body.login_id && body.login_id === challenge.loginId) ||
+            (action === 'cancel' && body.startRequestId === challenge.requestId)
+          )
+          if (!matches) throw new Error('该 Qoder 登录请求已结束')
+          if (action === 'cancel') {
+            await cancelQoderChallenge(challenge)
+            data = { device_id: device, loginId: challenge.loginId || challenge.requestId, status: 'cancelled' }
+          } else {
+            data = await post(fsBase + fsOp, { action, login_id: challenge.loginId })
+            if (qoderChallenge.current !== challenge) return
+            if (data?.status !== 'pending') await cancelQoderChallenge(challenge)
+          }
+        }
+        if ((data?.device_id || data?.deviceId) !== device) throw new Error('Qoder 登录设备已切换')
+        const { loginId, status, region, installed, logged_in, version, error } = data
+        sendReply({ type: 'tether:agent-accounts-result', id, ok: true,
+          data: { loginId, status, region, installed, logged_in,
+            version: typeof version === 'string' && /^v?\d+\.\d+\.\d+([\w.+-]+)?$/.test(version) ? version : undefined,
+            error: error ? 'probe_failed' : undefined } })
+        return
+      }
       const challenge = accountChallenge.current
       const existingChallenge = op === 'login_status' || op === 'login_cancel'
       const matchesChallenge = !!challenge && challenge.element === element && (
@@ -48419,7 +48958,10 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       }
       sendReply({ type: 'tether:agent-accounts-result', id, ok: true, data })
     } catch (error) {
-      sendReply({ type: 'tether:agent-accounts-result', id, ok: false, error: String((error && error.message) || error || '操作失败') })
+      const message = String(op).startsWith('qoder_auth_')
+        ? '目标 Qoder 登录操作未完成'
+        : String((error && error.message) || error || '操作失败')
+      sendReply({ type: 'tether:agent-accounts-result', id, ok: false, error: message })
     }
   }
   const MAGPIE_CONTROL_OPS = {
@@ -49003,15 +49545,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     })
   }
 
-  const openTerminal = (agent) => {
-    addPane({ key: 'term:' + agent.id, kind: 'terminal', agentId: agent.id,
+  const openTerminal = (agent, cwd, terminalId) => {
+    const project = (cwd || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    addPane({ key: terminalId ? 'node-pty:' + device + ':' + terminalId : 'term:' + device + ':' + agent.id + ':' + project,
+      kind: 'terminal', agentId: terminalId ? '' : agent.id, targetId: device, cwd, terminalId,
       title: agent.name, icon: agent.icon, color: agent.color, dark: true })
-  }
-
-  const openLogin = (agent, command, argv) => {
-    if (!agent || (!command && !(Array.isArray(argv) && argv.length))) return
-    addPane({ key: 'login:' + agent.id, kind: 'terminal', title: '登录 ' + agent.name,
-      icon: agent.icon, dark: true, initialCommand: command, initialArgv: argv })
   }
 
   const openHerdr = () => {
@@ -49052,6 +49590,10 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       let origin = ''
       try { origin = new URL(pane && pane.url).origin } catch (_) { /* no active Codeg frame */ }
       if (!event || !frame || event.source !== frame.contentWindow || !origin || event.origin !== origin) return
+      if (data?.type === 'tether:open-system-settings' && matchesCodegGuest({ pane, element: frame })) {
+        codegScopeRef.current.openSystemSettings?.()
+        return
+      }
       if (data?.type === 'tether:settings-ready') {
         const binding = data.editorBindingVersion === 1 ? bindCodegGuest(frame, pane, origin) : null
         frame.contentWindow.postMessage({
@@ -49159,13 +49701,18 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     let capabilitiesRequest
 
     const onNavigation = (event) => {
-      if (iframe || (event.isMainFrame && !event.isInPlace)) navigationRevision += 1
+      if (iframe || (event.isMainFrame && !event.isInPlace)) {
+        navigationRevision += 1
+        setBrowserSurface((current) => current?.paneKey === codegPane.key ? null : current)
+      }
     }
     const guestHasOrigin = () => {
       try { return new URL(element.getURL()).origin === origin } catch (_) { return false }
     }
     const capabilities = (pinnedBase) => {
       if (capabilitiesRequest?.base === pinnedBase) return capabilitiesRequest.promise
+      if (verified?.base === pinnedBase && verified.data?.herdr_installed === true &&
+          Date.now() < verified.expires) return Promise.resolve(verified.data)
       const request = { base: pinnedBase }
       request.promise = codegScopeRef.current.post(fsPath + 'shells', {}, pinnedBase).then((data) => {
         // Older Nodes may ignore herdr_only. Require the companion protocol's
@@ -49173,7 +49720,9 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         if (capabilitiesRequest === request) {
           const nativeAgentStart = data?.herdr_native_agent_start
           verified = nativeAgentStart === 1 || nativeAgentStart === 0
-            ? { base: pinnedBase, nativeAgentStart } : undefined
+            ? { base: pinnedBase, nativeAgentStart, hasWorkModes: Array.isArray(data?.herdr_work_mode_agents),
+                projectIndex: data?.project_terminal_index === 1,
+                data, expires: Date.now() + 5000 } : undefined
         }
         return data
       }).finally(() => {
@@ -49201,15 +49750,22 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       let reply
       try {
         if (action === 'poll' && args?.capabilities === true) {
-          reply = { ok: true, data: await capabilities(pinnedBase) }
+          const data = await capabilities(pinnedBase)
+          reply = { ok: true, data: args.project_terminal_index === true
+            ? { project_terminal_index_bridge: data?.project_terminal_index === 1 ? 1 : 0 }
+            : data }
         } else {
           if (verified?.base !== pinnedBase) await capabilities(pinnedBase)
           if (!current()) return
           if (verified?.base !== pinnedBase
-              || (action === 'start' && args && Object.hasOwn(args, 'herdr_agent_type') && verified.nativeAgentStart !== 1)) {
+              || (action === 'project_index' && !verified.projectIndex)
+              || (action === 'start' && args && (
+                (Object.hasOwn(args, 'herdr_agent_type') && verified.nativeAgentStart !== 1)
+                || (Object.hasOwn(args, 'herdr_work_mode') && !verified.hasWorkModes)))) {
             throw Object.assign(new Error('Update the target Node to use Herdr.'), { code: 'upgrade_required' })
           }
-          const body = action === 'start' ? { herdr_codeg: 1 } : { herdr_only: 1 }
+          const body = action === 'project_index' ? {}
+            : action === 'start' ? { herdr_codeg: 1 } : { herdr_only: 1 }
           for (const field of HERDR_TERMINAL_FIELDS[action]) {
             if (args && Object.hasOwn(args, field)) body[field] = args[field]
           }
@@ -49230,16 +49786,20 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         else await element.send(HERDR_TERMINAL_REPLY, { id, ...reply })
       } catch (_) { /* the guest may have detached */ }
     }
-    // Same guards as Herdr, but the six native DeepSeek commands go to the
-    // node's bounded adapter. Only named fields cross the boundary, so a guest
-    // cannot widen the target (device/base/token stay host-owned).
-    const dispatchNativeDsh = async (payload, source) => {
+    // Node-side sessions and the CLI projection share the guest binding.
+    // Only per-command arguments cross; the target and credentials stay here.
+    let cliProjection = new Map()
+    let cliProjectionRevision = -1
+    let cliProjectionBase
+    const dispatchNativeBridge = async (payload, source, nodeCli = false) => {
       const { id, command, args } = payload || {}
+      const fields = nodeCli ? NODE_CLI_FIELDS : NATIVE_DSH_FIELDS
+      const replyChannel = nodeCli ? NODE_CLI_REPLY : NATIVE_DSH_REPLY
       if (typeof id !== 'string' || !id || id.length > 128
-          || typeof command !== 'string' || !Object.hasOwn(NATIVE_DSH_FIELDS, command)) return
+          || typeof command !== 'string' || !Object.hasOwn(fields, command)) return
       const safeArgs = {}
       if (args && typeof args === 'object' && !Array.isArray(args)) {
-        for (const field of NATIVE_DSH_FIELDS[command]) {
+        for (const field of fields[command]) {
           if (Object.hasOwn(args, field)) safeArgs[field] = args[field]
         }
       }
@@ -49257,35 +49817,176 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       if (!current()) return
       let reply
       try {
-        reply = { ok: true, data: await codegScopeRef.current.post(
-          '/api/devices/' + encodeURIComponent(device) + '/fs/agents_native_dsh',
-          { command, args: safeArgs }, pinnedBase) }
+        const base = '/api/devices/' + encodeURIComponent(device) + '/fs/'
+        const postToTarget = codegScopeRef.current.post
+        let data
+        if (nodeCli && command === 'list') {
+          const catalog = await postToTarget(base + 'agents_catalog', { fresh: false }, pinnedBase)
+          if (!current()) return
+          cliProjection = new Map()
+          if (Array.isArray(catalog?.agents)) {
+            for (const row of catalog.agents) {
+              if (!row || typeof row.id !== 'string' || !NODE_CLI_ID.test(row.id)
+                  || typeof row.name !== 'string' || !row.name.trim()) continue
+              const installation = row.id === 'antigravity' && row.antigravity
+              const details = installation ? Object.fromEntries(
+                ['cli_path', 'ide_path', 'legacy_acp_path', 'install_dir'].map((key) => [
+                  key, typeof installation[key] === 'string' ? installation[key].slice(0, 4096) : ''
+                ])
+              ) : row.id === 'antigravity' && row.kind === 'cli' && row.source === 'overridden'
+                && isAntigravityCliPath(row.command) && Array.isArray(row.args) && row.args.length === 0
+                ? { cli_path: row.command, ide_path: '', legacy_acp_path: '', install_dir: '', read_only: true }
+                : null
+              cliProjection.set(row.id, {
+                id: row.id, name: row.name.slice(0, 128),
+                available: row.available === true && row.enabled !== false && (!details || !!details.cli_path),
+                ...(details ? { antigravity: details } : {})
+              })
+            }
+          }
+          cliProjectionRevision = revision
+          cliProjectionBase = pinnedBase
+          data = [...cliProjection.values()]
+        } else if (nodeCli && command === 'bind_antigravity') {
+          const { path } = safeArgs
+          if (!isAntigravityCliPath(path)) {
+            throw new Error('请选择目标设备上的 agy 或 agy.exe。')
+          }
+          await postToTarget(base + 'agents_antigravity_cli_path', { path }, pinnedBase)
+          if (!current()) return
+          data = { saved: true }
+        } else if (nodeCli && command === 'open') {
+          const agent = cliProjectionRevision === revision && cliProjectionBase === pinnedBase
+            ? cliProjection.get(safeArgs.agentId) : undefined
+          const { cwd, folderId } = safeArgs
+          if (!agent?.available || typeof cwd !== 'string' || !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(cwd)
+              || cwd.length > 4096 || cwd.includes('\0') || !Number.isSafeInteger(folderId) || folderId <= 0) {
+            throw new Error('目标 CLI 不可用，或未选定项目。')
+          }
+          const capabilities = await postToTarget(base + 'terminal_shells', {}, pinnedBase)
+          if (!current()) return
+          if (capabilities?.project_terminal_node_pty !== 1) {
+            throw new Error('请更新目标 Node，或从原生 CLI 目录打开。')
+          }
+          const session = await postToTarget(base + 'terminal_start', { agent: agent.id, cwd, cols: 100, rows: 30 }, pinnedBase)
+          const terminalId = session?.session_id
+          if (typeof terminalId !== 'string' || !/^[0-9a-f]{24}$/.test(terminalId)) {
+            throw new Error('目标 Node 未返回有效的 CLI 会话。')
+          }
+          try {
+            if (!current() || session.pty !== true) throw new Error('目标 CLI 未提供项目交互终端。')
+            await postToTarget(base + 'terminal_project_index', {
+              action: 'put', terminal_id: terminalId, folder_id: folderId, title: agent.name, kind: 'node-pty'
+            }, pinnedBase)
+          } catch (error) {
+            await postToTarget(base + 'terminal_stop', { session_id: terminalId }, pinnedBase).catch(() => {})
+            throw error
+          }
+          if (!current()) return
+          openTerminal(agent, cwd, terminalId)
+          data = { terminalId }
+        } else if (nodeCli) {
+          const { terminalId, folderId } = safeArgs
+          if (typeof terminalId !== 'string' || !/^[0-9a-f]{24}$/.test(terminalId)
+              || !Number.isSafeInteger(folderId) || folderId <= 0) throw new Error('无效的项目 CLI 会话。')
+          const index = await postToTarget(base + 'terminal_project_index', { action: 'list' }, pinnedBase)
+          if (!current()) return
+          const entry = Array.isArray(index?.terminals) && index.terminals.find((row) =>
+            row.terminal_id === terminalId && row.folder_id === folderId && row.kind === 'node-pty')
+          if (!entry) throw new Error('此项目没有该 CLI 会话。')
+          openTerminal({ name: entry.title }, '', terminalId)
+          data = { terminalId }
+        } else {
+          data = await codegScopeRef.current.post(base + 'agents_native_dsh', { command, args: safeArgs }, pinnedBase)
+        }
+        reply = { ok: true, data }
       } catch (error) {
         if (error?.code === 'authority_changed') return
         const status = error?.status || 0
         reply = { ok: false, error: {
           code: error?.code || (status && status < 500 ? 'request_failed' : 'network_error'),
-          message: String(error?.message || error || 'Native DeepSeek request failed'),
+          message: String(error?.message || error || (nodeCli ? 'Target CLI request failed' : 'Native DeepSeek request failed')),
           status
         } }
       }
       if (!current()) return
       try {
-        if (iframe) source.postMessage({ type: NATIVE_DSH_REPLY, id, ...reply }, origin)
-        else await element.send(NATIVE_DSH_REPLY, { id, ...reply })
+        if (iframe) source.postMessage({ type: replyChannel, id, ...reply }, origin)
+        else await element.send(replyChannel, { id, ...reply })
       } catch (_) { /* the guest may have detached */ }
+    }
+    const dispatchGeminiKey = async ({ id, key } = {}) => {
+      if (typeof id !== 'string' || !/^[\w-]{1,96}$/.test(id)
+          || typeof key !== 'string' || !/^[A-Za-z0-9_-]{20,512}$/.test(key)) return
+      const pinnedBase = activeBase()
+      const revision = navigationRevision
+      const current = () => {
+        const scope = codegScopeRef.current
+        return active && revision === navigationRevision && scope.isCurrentTarget
+          && scope.pane?.targetId === device && scope.pane.key === codegPane.key
+          && (scope.pane.service?.openRevision ?? 0) === codegOpenRevisionValue
+          && activeBase() === pinnedBase && matchesCodegGuest({ pane: codegPane, element })
+          && guestHasOrigin()
+      }
+      if (!current()) return
+      let status = 'gemini_profile_unavailable'
+      try {
+        const result = await codegScopeRef.current.post(
+          '/api/devices/' + encodeURIComponent(device) + '/fs/agents_gemini_key_save', { key }, pinnedBase)
+        if (result?.device_id === device && result?.state === 'configured') status = 'configured'
+      } catch (error) {
+        if (error?.code === 'authority_changed') return
+        if (['gemini_select_key_mode', 'gemini_key_exists', 'gemini_key_unverified'].includes(error?.code)) {
+          status = error.code
+        }
+      }
+      if (!current()) return
+      try { await element.send('tether:gemini-account-save-reply', { id, status }) }
+      catch (_) { /* the guest may have detached */ }
+    }
+    const showBrowserSurface = ({ id, url, rect } = {}) => {
+      const scope = codegScopeRef.current
+      if (typeof id !== 'string' || !/^[\w:-]{1,160}$/.test(id) || !scope.isCurrentTarget ||
+          scope.pane?.targetId !== device || !matchesCodegGuest({ pane: codegPane, element }) ||
+          !guestHasOrigin()) return
+      if (url === undefined) {
+        setBrowserSurface((current) => current?.id === id && current.paneKey === codegPane.key ? null : current)
+        return
+      }
+      if (typeof url !== 'string' || url.length > 8192 || !rect) return
+      let parsed
+      try { parsed = new URL(url) } catch (_) { return }
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return
+      const { x, y, width, height, viewportWidth: vw, viewportHeight: vh } = rect
+      if (![x, y, width, height, vw, vh].every(Number.isFinite) || vw <= 0 || vh <= 0) return
+      const left = Math.max(0, x), top = Math.max(0, y)
+      const right = Math.min(vw, x + width), bottom = Math.min(vh, y + height)
+      if (left >= right || top >= bottom) return
+      setBrowserSurface({
+        paneKey: codegPane.key, id, url: parsed.href,
+        left: left / vw * 100 + '%', top: top / vh * 100 + '%',
+        width: (right - left) / vw * 100 + '%', height: (bottom - top) / vh * 100 + '%'
+      })
     }
     const onMessage = (event) => {
       if (iframe) {
         if (event.data?.type === HERDR_TERMINAL_REQUEST && event.origin === origin) {
           void dispatch(event.data, event.source)
         } else if (event.data?.type === NATIVE_DSH_REQUEST && event.origin === origin) {
-          void dispatchNativeDsh(event.data, event.source)
+          void dispatchNativeBridge(event.data, event.source)
+        } else if (event.data?.type === NODE_CLI_REQUEST && event.origin === origin) {
+          void dispatchNativeBridge(event.data, event.source, true)
         }
       } else if (event.channel === HERDR_TERMINAL_REQUEST) {
         void dispatch(event.args?.[0], null)
       } else if (event.channel === NATIVE_DSH_REQUEST) {
-        void dispatchNativeDsh(event.args?.[0], null)
+        void dispatchNativeBridge(event.args?.[0], null)
+      } else if (event.channel === NODE_CLI_REQUEST) {
+        void dispatchNativeBridge(event.args?.[0], null, true)
+      } else if (event.channel === 'tether:gemini-account-save' && event.args?.[0]) {
+        void dispatchGeminiKey(event.args[0])
+      } else if (event.channel === 'tether:browser-surface') {
+        showBrowserSurface(event.args?.[0])
       }
     }
     const sender = iframe ? window : element
@@ -49295,6 +49996,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     sender.addEventListener(messageEvent, onMessage)
     return () => {
       active = false
+      setBrowserSurface((current) => current?.paneKey === codegPane.key ? null : current)
       element.removeEventListener(navigationEvent, onNavigation)
       sender.removeEventListener(messageEvent, onMessage)
     }
@@ -49332,27 +50034,54 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     return request
   }
   React.useEffect(() => {
-    if (!device || catalogOpen) return undefined
+    if (!isActive || !device || catalogOpen || host?.kind !== 'app' || !host.workbench) return undefined
+    let alive = true
+    let pending = false
+    let timer
+    let delay = 1000
+    const read = async () => {
+      if (!alive || pending || homeOpenedRef.current === device) return
+      clearTimeout(timer)
+      pending = true
+      try {
+        const catalog = await host.workbench.catalog(device)
+        if (!alive) return
+        setServiceCatalog(catalog)
+        setHomeError('')
+        setWorkbenchLoginRequired(false)
+        if (catalog?.services?.some((item) => item.id === 'codeg' && item.state === 'starting')) {
+          timer = setTimeout(read, 2000)
+        } else {
+          homeOpenedRef.current = device
+          autoOpenAttemptedRef.current = ''
+        }
+      } catch (error) {
+        if (!alive) return
+        const login = error?.status === 401 || error?.status === 403
+          || ['auth_required', 'oidc_identity_unbound'].includes(error?.code)
+        const transient = !login && (error?.retryable || /fetch failed|ERR_CONNECTION|ECONNREFUSED|ETIMEDOUT/i.test(error?.message || ''))
+        if (login) setWorkbenchLoginRequired(true)
+        setHomeError(transient ? '正在重新连接目标节点…' : login ? '请登录后打开工作区。' : '无法读取目标节点的服务目录。')
+        if (transient) {
+          timer = setTimeout(read, delay)
+          delay = Math.min(delay * 2, 15000)
+        }
+      } finally {
+        pending = false
+        if (alive) setServiceCatalogBusy(false)
+      }
+    }
+    if (homeOpenedRef.current !== device) setServiceCatalogBusy(true)
+    void read()
+    const off = host.workbench.onLocalNodeReady?.((target) => { if (target === device) void read() })
+    return () => { alive = false; clearTimeout(timer); off?.() }
+  }, [isActive, device, catalogOpen, homeRetry])
+
+  React.useEffect(() => {
+    if (!device || catalogOpen || (host?.kind === 'app' && host.workbench)) return undefined
     if (homeOpenedRef.current === device) return undefined
     homeOpenedRef.current = device
     let alive = true
-    if (host && host.kind === 'app' && host.workbench) {
-      setServiceCatalogBusy(true)
-      void host.workbench.catalog(device).then((result) => {
-        if (!alive) return
-        setServiceCatalog(result)
-        setHomeError('')
-      }).catch((error) => {
-        if (alive) {
-          if (error && (error.status === 401 || error.status === 403 || error.code === 'auth_required'
-            || error.code === 'oidc_identity_unbound')) setWorkbenchLoginRequired(true)
-          setHomeError(String((error && error.message) || error || '服务目录暂不可用。'))
-        }
-      }).finally(() => {
-        if (alive) setServiceCatalogBusy(false)
-      })
-      return () => { alive = false }
-    }
     const openHome = async () => {
       try {
         const result = await getAgentsRuntime(device, true)
@@ -49523,6 +50252,22 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       setServiceOpening(false)
     }
   }
+
+  const recoverCodegView = React.useRef(null)
+  recoverCodegView.current = () => {
+    if (workspaceOpen && codegPane?.kind === 'native-service' && activePane === codegPane.key
+        && serviceFrameState === 'error' && !workbenchLoginRequired && !serviceOpening) {
+      void openNativeCodeg({ preserveExisting: true })
+    }
+  }
+  React.useEffect(() => {
+    if (!isActive || !device || !host?.workbench) return undefined
+    const recover = () => recoverCodegView.current()
+    recover()
+    window.addEventListener('focus', recover)
+    const off = host.workbench.onLocalNodeReady?.((target) => { if (target === device) recover() })
+    return () => { window.removeEventListener('focus', recover); off?.() }
+  }, [isActive, device])
 
   const openNativeDesktop = async () => {
     if (!device || serviceOpening || !host || !host.workbench || !desktopService
@@ -49714,6 +50459,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         if (typeof guest.executeJavaScript === 'function') {
           void guest.executeJavaScript('if (' + currentAction + ') ' + clearAction).catch(() => {})
         }
+      }
+      if (action === 'open_system_settings' && actionUrl.hash === '#tether_action=open_system_settings') {
+        clearActionHash()
+        codegScopeRef.current.openSystemSettings?.()
+        return
       }
       if (action === 'editor_preferences') {
         if (actionUrl.hash.length > 1600) return
@@ -49960,10 +50710,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     if (surface === 'web') { void openWeb(agent); return }
     if (surface === 'acp' && harness) { setHomeOpen(false); void start(harness); setWorkspaceOpen(false); return }
     setHomeOpen(false)
-    const cwd = defaultAgentCwd()
-    const runtimeType = RUNTIME_AGENT_TYPE_BY_ID[String((agent && agent.id) || '')] || ''
-    if (cwd && runtimeType) openRuntimeCli(cwd, runtimeType)
-    else openTerminal(agent)
+    openTerminal(agent, defaultAgentCwd())
   }
 
   const field = {
@@ -50067,27 +50814,17 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
             let locale = 'zh_cn'
             let chatAnimations = true
             let chatContentWidth = 768
-            let desktopNotifications = true
             let closeBehavior = 'minimize'
-            let defaultShell = null
-            let colorizeCommandOutput = true
             try { locale = window.localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) {}
             try { chatAnimations = window.localStorage.getItem('tether.chatAnimations') !== '0' } catch (_) {}
             try { const w = Number(window.localStorage.getItem('tether.chatWidth')); if (Number.isFinite(w) && w >= 480) chatContentWidth = w } catch (_) {}
-            try { desktopNotifications = window.localStorage.getItem('tether.notifications') !== '0' } catch (_) {}
             try {
               const cb = window.localStorage.getItem('tether.closeBehavior') || 'minimize'
               closeBehavior = cb === 'tray' ? 'minimize' : cb === 'quit' ? 'exit' : cb
             } catch (_) {}
-            try {
-              const ds = window.localStorage.getItem('tether.defaultShell') || 'system'
-              defaultShell = (!ds || ds === 'system' || ds === 'auto') ? null : ds
-            } catch (_) {}
-            try { colorizeCommandOutput = window.localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) {}
             frame.contentWindow.postMessage({
               ...readCodegAppearance(), locale,
-              chatAnimations, chatContentWidth, desktopNotifications, closeBehavior,
-              defaultShell, colorizeCommandOutput
+              chatAnimations, chatContentWidth, closeBehavior
             }, origin)
           }
         } catch (_) {}
@@ -50103,6 +50840,14 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
           ref: pane.service.serviceId === 'codeg' ? codegWebviewRef : desktopWebviewRef,
           title: pane.title, src: pane.service.endpoint, partition: pane.service.partition,
           style: { flex: '1 1 auto', width: '100%', minHeight: 0, border: 0, background: '#fff' } }),
+        pane.key === browserSurface?.paneKey && pane.service.serviceId === 'codeg' && workspaceOpen && activePane === pane.key
+          ? h('webview', {
+            key: 'browser:' + browserSurface.id, title: '浏览器',
+            partition: 'persist:tether-browser', src: browserSurface.url,
+            style: { position: 'absolute', left: browserSurface.left, top: browserSurface.top,
+              width: browserSurface.width, height: browserSurface.height, border: 0, background: '#fff' }
+          })
+          : null,
         pane.service.serviceId === serviceView?.serviceId && serviceFrameState === 'loading' ? h('div', { role: 'status', style: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
           background: 'rgba(255,255,255,.94)', color: C.sub, fontSize: 13, pointerEvents: 'none' } }, '正在连接目标 ' + pane.title + '…') : null,
         pane.service.serviceId === serviceView?.serviceId && serviceFrameState === 'error' ? h('div', { role: 'alert', style: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
@@ -50112,6 +50857,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     : h(createTerminalDock, {
       key: pane.key, React, Glyph, post, C, device: pane.targetId || device, cwd: pane.cwd || '',
       initialAgent: pane.agentId || '', initialShell: pane.shell || '', initialHerdrProject: pane.herdrProject || false,
+      initialSessionId: pane.terminalId || '',
       initialHerdrAgentType: pane.herdrAgentType || '',
       initialRuntimeAgentType: pane.runtimeAgentType || '',
       initialCommand: pane.initialCommand || '', initialArgv: pane.initialArgv || null, label: pane.title,
@@ -50154,6 +50900,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         const paneActive = pane.key === activePane
         return h('div', {
           key: pane.key,
+          className: paneActive ? 'tether-tab-reveal' : undefined,
           'aria-hidden': !paneActive ? 'true' : undefined,
           style: {
             position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0,
@@ -50167,11 +50914,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     : null
   const homeButton = { height: 28, padding: '0 10px', border: '1px solid ' + C.line, borderRadius: 8,
     background: C.bg, color: C.ink, fontSize: 11.5, cursor: 'pointer' }
-  const agentHomeView = !panes.length && homeOpen ? h('div', { key: 'agent-home', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg } },
+  const agentHomeView = !panes.length && homeOpen && !catalogOpen ? h('div', { key: 'agent-home', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg } },
     h('div', { style: { height: 42, flex: '0 0 42px', display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', borderBottom: '1px solid ' + C.line } },
       h('button', { type: 'button', onClick: () => setHomeOpen(false), style: homeButton }, '← 返回工作台'),
       h('strong', { style: { fontSize: 13 } }, 'Agent 主页'),
-      h('button', { type: 'button', onClick: () => setCatalogOpen(true), style: { ...homeButton, marginLeft: 'auto' } }, 'Agent 设置'),
+      h('button', { type: 'button', disabled: !device, onClick: () => setCatalogOpen(true), style: { ...homeButton, marginLeft: 'auto' } }, 'CLI 目录'),
       h('button', {
         type: 'button', title: '刷新 Agent 状态', 'aria-label': '刷新 Agent 状态',
         'aria-busy': catalogRefreshing, disabled: catalogRefreshing, className: 'tether-hover',
@@ -50187,7 +50934,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     h(AgentHome, { React, Glyph, C, post, device, catalog, harnesses, panes, loading: catalogBusy,
       error: catalogError, installing, onInstall: installAgent, onOpen: openAgent,
       onOpenCatalog: () => setCatalogOpen(true), onOpenPane: (key) => { setActivePane(key); setWorkspaceOpen(true) },
-      onClosePane: closePane, onLoginTerminal: openLogin })) : null
+      onClosePane: closePane })) : null
   const sessionView = session ? h('div', { key: 'acp-session', style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bg } },
     h('div', { style: { height: 42, flex: '0 0 42px', display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px', borderBottom: '1px solid ' + C.line } },
       h('button', { type: 'button', onClick: () => { void stop(); setHomeOpen(true) }, style: homeButton }, '← 返回 Agent 主页'),
@@ -50294,6 +51041,16 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
   },
     sessionView,
     agentHomeView,
+    catalogOpen && homeOpen && device && !panes.length ? h('div', {
+      style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', padding: 12 }
+    }, h(AgentCatalogView, {
+      key: device, React, Glyph, post, C, device,
+      onClose: () => {
+        setCatalogOpen(false)
+        const updated = readCatalog(device)
+        if (updated) setCatalog(updated)
+      }
+    })) : null,
     workspace,
     !panes.length && !homeOpen && !session && nativeWorkbench ? (() => {
       const codegReadyToAutoOpen = isActive && !!codegService && !legacyCodegBlocked
@@ -50356,6 +51113,8 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
 // Shared Tether panel UI. Hosts: DSH plugin (packages/dsh-plugin-tether-client/lib/client.js),
 // Electron APP and browser WebUI. Keep the 4-space body indentation: the DSH plugin bundle is
 // generated by concatenation from this file and tests locate functions by their exact indent.
+
+
 
 
 
@@ -52457,6 +53216,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       .tether-side-split:hover::after, .tether-side-split[data-active=true]::after { left: 3px; width: 3px; border-radius: 2px; background: var(--tether-focus); opacity: .55; }
       ${TAB_MOTION_CSS}
       ${MENU_SURFACE_CSS}
+      ${EXPLORER_TREE_CSS}
       .tether-tabbar { --tether-tab-surface: var(--tether-tab-bg); --tether-tab-close-hover: var(--tether-chrome-hover); flex: 0 0 auto; height: 2.5rem; user-select: none; background: var(--tether-tabstrip); }
       .tether-tabbar .tether-tab-strip-items { flex: 0 1 calc(var(--tether-tab-width) + 2 * var(--tether-tab-corner)); }
       .tether-tabbar .browser-tab-content { background: var(--tether-tab-surface); color: var(--tether-chrome-ink); }
@@ -52496,8 +53256,6 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       .tether-view-enter { animation: tether-view-enter 180ms var(--tether-ease) both; }
       @keyframes tether-pane-enter { from { opacity: 0; transform: translate3d(0, 4px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
       .tether-pane-enter { animation: tether-pane-enter 170ms var(--tether-ease) both; }
-      @keyframes tether-dock-enter { from { opacity: 0; transform: translate3d(0, 14px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
-      .tether-dock-enter { animation: tether-dock-enter 200ms var(--tether-ease) both; }
       @keyframes tether-pop-in { from { opacity: 0; transform: scale(0.97) translate3d(0, -4px, 0); } to { opacity: 1; transform: scale(1) translate3d(0, 0, 0); } }
       .tether-pop-in { animation: tether-pop-in 150ms var(--tether-ease) both; }
       @keyframes tether-swap-left { from { opacity: 0.45; transform: translate3d(18px, 0, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
@@ -52617,6 +53375,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       h('circle', { cx: 21.4, cy: 22.7, r: 2.8, fill: '#0f172a', stroke: '#f59e0b', strokeWidth: 1.7 }))
 
     const Glyph = createGlyph(React)
+    const EntryIcon = createEntryIcon(React)
     const { NoticeBannerBar, NoticeToastCard, ServerNoticeModal, ReleaseNotesUpdateModal } = createClientNoticesComponents(React, {
       C, Glyph, ModalDialog, DIALOG_TOKENS
     })
@@ -53609,36 +54368,25 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const expanded = !isCycle && !!open[node.id]
         const cached = children[node.cacheKey]
         const kids = cached && cached.status === 'loaded' ? cached.entries : undefined
-        const parentPath = String(node.path || '').replace(/[\\/]+$/, '').replace(/[\\/][^\\/]+$/, '')
         const entryName = node.name || pathBasename(node.path)
-        const nativeRow = Native.FileEntryRow({
-          parent: parentPath,
-          entry: { name: entryName, type: isDir ? 'directory' : 'file' },
-          tree: {
-            state: { expanded: expanded ? [node.path, parentPath + '/' + entryName, parentPath + '\\' + entryName] : [] },
-            onToggle: () => onToggle(node), onOpen: () => onOpenFile(node), t: (key) => key
-          }, expanded
-        })
-        const row = React.cloneElement(nativeRow, {
-          'data-tree-node-id': node.id,
+        rows.push(h('button', {
+          key: node.id, type: 'button', 'data-tree-node-id': node.id,
           'aria-expanded': isDir ? expanded : undefined,
-          className: nativeRow.props.className + ' tether-press tether-hover',
-          style: {
-            ...nativeRow.props.style, marginLeft: depth * 12, borderRadius: 'var(--dsw-radius-md)',
-            background: selected === node.id ? 'var(--tether-tree-selected, ' + C.active + ')' : nativeRow.props.style && nativeRow.props.style.background,
-            color: C.ink, fontSize: 13
-          }
-        })
-        rows.push(h('div', {
-          key: node.id,
+          'aria-current': selected === node.id ? 'true' : undefined,
+          title: node.path, className: 'tether-explorer-tree-row tether-explorer-tree-button tether-hover',
+          style: { '--tether-tree-depth': depth,
+            background: selected === node.id ? 'var(--tether-tree-selected, ' + C.active + ')' : undefined },
+          onClick: () => isDir ? onToggle(node) : onOpenFile(node),
           onMouseEnter: (event) => { if (onHoverEntry) onHoverEntry(event, { ...node, dir: isDir }) },
           onMouseLeave: () => { if (onLeaveEntry) onLeaveEntry() },
-          onContextMenu: (event) => { if (onContextMenuNode) onContextMenuNode(event, { ...node, isWorkspaceRoot: depth === 0 && node.groupId === 'workspaces' }) },
-          style: { display: 'flex', alignItems: 'center', minWidth: 0 }
+          onContextMenu: (event) => { if (onContextMenuNode) onContextMenuNode(event, { ...node, isWorkspaceRoot: depth === 0 && node.groupId === 'workspaces' }) }
         },
-          row,
-          !isDir && node.size != null ? h('span', { className: 'tether-num', style: { flex: '0 0 auto', paddingRight: 10, fontSize: 10, color: C.mute } }, formatBytes(node.size)) : null
-        ))
+          isDir ? h(Glyph, { name: 'chevronRight', size: 14, className: 'tether-explorer-tree-chevron',
+            style: { transform: expanded ? 'rotate(90deg)' : undefined } })
+            : h('span', { 'aria-hidden': true, className: 'tether-explorer-tree-chevron' }),
+          h(EntryIcon, { name: entryName, directory: isDir, open: expanded, className: 'tether-explorer-tree-icon' }),
+          h('span', { 'data-slot': 'file-tree-name' }, entryName),
+          !isDir && node.size != null ? h('span', { className: 'tether-num tether-tree-bytes' }, formatBytes(node.size)) : null))
         if (isDir && expanded) {
           if (!cached || cached.status === 'loading') rows.push(h('div', { key: node.id + ':loading', style: { padding: '3px ' + UI.pad + 'px 3px ' + (UI.pad + (depth + 2) * 12) + 'px', fontSize: 11.5, color: C.mute } }, '加载中…'))
           else if (cached.status === 'denied') rows.push(h('button', { key: node.id + ':denied', title: cached.reason || '当前节点没有读取该目录的权限', onClick: (ev) => { ev.stopPropagation(); onToggle(node, true) }, style: { border: 0, background: 'transparent', padding: '3px ' + UI.pad + 'px 3px ' + (UI.pad + (depth + 2) * 12) + 'px', color: C.mute, fontSize: 11.5, cursor: 'pointer' } }, '无权限，点击重试'))
@@ -53679,7 +54427,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         })
         ;(group.nodes || []).forEach((node) => walk(node, 0, new Set()))
       })
-      return h('div', null, rows)
+      return h('div', { className: 'tether-explorer-tree' }, rows)
     }
 
     function SidePanel(props) {
@@ -54347,6 +55095,21 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         if (retryTimerRef.current) { clearTimeout(retryTimerRef.current); retryTimerRef.current = null }
         if (documentTimerRef.current) { clearTimeout(documentTimerRef.current); documentTimerRef.current = null }
       }, [])
+
+      React.useEffect(() => {
+        if (!visible || !isLocalAppHost) return undefined
+        return host.workbench?.onLocalNodeReady?.((target) => {
+          const current = surfaceStateRef.current
+          if (target !== deviceId || current?.deviceId !== deviceId ||
+              !['error', 'offline', 'native-document-error'].includes(current.status)) return
+          clearTimeout(retryTimerRef.current)
+          retryTimerRef.current = null
+          descriptorRetryCountRef.current = 0
+          documentRetryCountRef.current = 0
+          retryCountRef.current = 0
+          setAttempt((value) => value + 1)
+        })
+      }, [deviceId, visible, isLocalAppHost])
 
       // DSH boots its client roster from plugin bundles fetched through the
       // surface gateway. A control-link blip turns those fetches into 502s and
@@ -55848,10 +56611,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           let herdrTheme = null
           let chatAnimations = true
           let chatContentWidth = 768
-          let desktopNotifications = true
           let closeBehavior = 'minimize'
-          let defaultShell = null
-          let colorizeCommandOutput = true
           try { theme = window.localStorage.getItem('tether.theme') || 'system' } catch (_) { /* ignore */ }
           try { locale = window.localStorage.getItem('tether.locale') || 'zh_cn' } catch (_) { /* ignore */ }
           try { themeColor = window.localStorage.getItem('tether.accent') || 'neutral' } catch (_) { /* ignore */ }
@@ -55860,20 +56620,14 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           try { herdrTheme = window.localStorage.getItem('tether.herdrTheme') } catch (_) { /* ignore */ }
           try { chatAnimations = window.localStorage.getItem('tether.chatAnimations') !== '0' } catch (_) { /* ignore */ }
           try { const w = Number(window.localStorage.getItem('tether.chatWidth')); if (Number.isFinite(w) && w >= 480) chatContentWidth = w } catch (_) { /* ignore */ }
-          try { desktopNotifications = window.localStorage.getItem('tether.notifications') !== '0' } catch (_) { /* ignore */ }
           try {
             const cb = window.localStorage.getItem('tether.closeBehavior') || 'minimize'
             closeBehavior = cb === 'tray' ? 'minimize' : cb === 'quit' ? 'exit' : cb
           } catch (_) { /* ignore */ }
-          try {
-            const ds = window.localStorage.getItem('tether.defaultShell') || 'system'
-            defaultShell = (!ds || ds === 'system' || ds === 'auto') ? null : ds
-          } catch (_) { /* ignore */ }
-          try { colorizeCommandOutput = window.localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) { /* ignore */ }
           return {
             theme, locale, themeColor, zoomLevel, fontScale, herdrTheme,
-            chatAnimations, chatContentWidth, desktopNotifications, closeBehavior,
-            defaultShell, colorizeCommandOutput
+            chatAnimations, chatContentWidth, closeBehavior,
+            ...readCodegPreferenceOverrides()
           }
         }
         const pushSettingsToFrames = (detail) => {
@@ -55937,8 +56691,9 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
               if (!msg) return
               if (msg.type === 'theme') applyThemeAndPreferences()
               if (msg.type === 'settings-sync') applyThemeAndPreferences(msg.detail || null)
-              if (!standaloneWindowKind && (msg.type === 'open-codeg-delegation' || msg.type === 'open-codeg-editor-settings')) {
-                openTargetCodegSettings(msg.type === 'open-codeg-editor-settings' ? 'editor' : 'delegation', msg.targetId)
+              if (!standaloneWindowKind && ['open-codeg-delegation', 'open-codeg-editor-settings', 'open-codeg-preferences'].includes(msg.type)) {
+                openTargetCodegSettings(msg.type === 'open-codeg-editor-settings' ? 'editor'
+                  : msg.type === 'open-codeg-preferences' ? 'preferences' : 'delegation', msg.targetId)
               }
             }
           } catch (_) { channel = null }
@@ -57828,19 +58583,17 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           void loadProjects({ silent: true })
         }
         window.addEventListener('focus', onWinFocus)
-        if (view !== 'files') {
-          return () => window.removeEventListener('focus', onWinFocus)
-        }
+        const offReady = host?.workbench?.onLocalNodeReady?.((target) => {
+          if (target === deviceId) void loadProjects({ silent: true })
+        })
         const isRemoteTarget = !!(appLocalDevice && deviceId !== appLocalDevice)
-        const timer = window.setInterval(() => {
-          if (typeof document !== 'undefined' && document.hidden) return
-          void loadProjects({ silent: true })
-        }, isRemoteTarget ? 15000 : 4000)
+        const timer = view === 'files' ? window.setInterval(onWinFocus, isRemoteTarget ? 15000 : 4000) : null
         return () => {
-          window.clearInterval(timer)
+          offReady?.()
+          if (timer) window.clearInterval(timer)
           window.removeEventListener('focus', onWinFocus)
         }
-      }, [view, deviceId, appLocalDevice, workbenchAuthReady, loadProjects])
+      }, [view, deviceId, deviceOnline, appLocalDevice, workbenchAuthReady, loadProjects])
 
       React.useEffect(() => {
         if (view === 'files') {
@@ -59758,9 +60511,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
               style: { display: 'grid', gridTemplateColumns: columns, gap: 8, height: 30, padding: '0 8px', alignItems: 'center', borderRadius: 6, fontSize: 13, color: C.ink, background: (selectedPaths.length ? selectedPaths.includes(entry.path) : !!(selected && selected.path === entry.path)) ? C.active : 'transparent', cursor: 'default', userSelect: 'none' }
             },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 } },
-                h('span', { style: { width: 16, height: 16, display: 'grid', placeItems: 'center', flex: '0 0 auto' } },
-                  h(Native.FileTypeIcon, entry.dir ? { kind: 'folder', size: 15 } : { path: entry.path, size: 15 })),
-                h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.name)),
+                h(EntryIcon, { name: entry.name, directory: entry.dir }),
+                h('span', { className: 'tether-explorer-entry-name' }, entry.name)),
               h('span', { style: { color: C.mute, fontSize: 11, whiteSpace: 'nowrap' } }, formatMtime(entry.mtime)),
               h('span', { style: { color: C.mute, fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, entryTypeLabel(entry)),
               h('span', { className: 'tether-num', style: { color: C.mute, fontSize: 11, textAlign: 'right' } }, entry.dir ? '' : formatBytes(entry.size))
@@ -59813,7 +60565,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             file
               ? h('div', { key: 'preview:' + file.path, className: 'tether-pane-enter', style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }, fileTabBar, previewBody())
               : h('div', { key: 'dir:' + (path || 'root'), className: 'tether-pane-enter', style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }, directoryBody()),
-            terminalOpen && terminalAllowed ? h('div', { className: 'tether-dock-enter', style: { flex: '0 0 auto', display: 'flex', flexDirection: 'column' } },
+            terminalOpen && terminalAllowed ? h('div', { style: { flex: '0 0 auto', display: 'flex', flexDirection: 'column' } },
               h(createTerminalDock, {
                 key: 'terminal-' + deviceId + '-' + terminalKey,
                 React, Glyph, post, C, device: deviceId, cwd: terminalCwd || path,
@@ -60262,7 +61014,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         try {
           if (!syncChannelRef.current) throw new Error('主窗口消息通道不可用')
           syncChannelRef.current.postMessage({
-            type: kind === 'editor' ? 'open-codeg-editor-settings' : 'open-codeg-delegation',
+            type: kind === 'editor' ? 'open-codeg-editor-settings'
+              : kind === 'preferences' ? 'open-codeg-preferences' : 'open-codeg-delegation',
             targetId
           })
           setSettingsCloseRequested(true)
@@ -60275,6 +61028,9 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         onClose: closeSettingsPanel,
         onOpenDelegationSettings: () => openCodegSettings('delegation'),
         onOpenEditorSettings: () => openCodegSettings('editor'),
+        onOpenAgentPreferences: () => openCodegSettings('preferences'),
+        terminalPreferencesTarget: standaloneWindowKind === 'settings' ? mainWindowTarget || standaloneDeviceId : deviceId,
+        terminalPreferencesPost: post,
         standalone: standaloneWindowKind === 'settings',
         closeRequested: settingsCloseRequested,
         windowControls: host && host.windowControls,
@@ -60729,6 +61485,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 isActive: view === 'agents',
                 codegSettingsRequest,
                 onCodegSettingsSettled,
+                onOpenSystemSettings: () => openIndependentPanel('settings', { section: 'general' }),
                 devices: (deviceSnapshot && deviceSnapshot.devices) || [],
                 localDevice: appLocalDevice,
                 activeDevice: deviceId,

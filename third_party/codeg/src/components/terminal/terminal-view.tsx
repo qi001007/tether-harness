@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
+import { Plus } from "lucide-react"
 import { toast } from "sonner"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverAnchor, PopoverContent, PopoverTitle } from "@/components/ui/popover"
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { TetherAgentAccountsPanel } from "@/components/workspace/tether-agent-accounts-panel"
 import { onTransportReady, subscribe } from "@/lib/platform"
 import {
@@ -26,6 +27,7 @@ import {
   trackHerdrThemeSession,
   type HerdrPendingPane,
   type HerdrPoll,
+  type HerdrTerminalStatus,
 } from "@/lib/terminal/herdr"
 import { getTerminalTheme } from "@/lib/terminal/theme"
 import {
@@ -47,13 +49,14 @@ import {
 } from "@/components/terminal/terminal-link-menu"
 import { getBrowserPrefs } from "@/lib/browser/browser-prefs"
 import { tetherPickMode } from "@/lib/tether-folder-pick"
+import { supplementalNodeCliAgents, useNodeCliCatalog } from "@/lib/tether-node-cli"
 import { useZoomLevel, useTerminalFont } from "@/hooks/use-appearance"
 import {
   isPrimaryModifier,
   useOpenUrlTarget,
 } from "@/hooks/use-open-url-target"
 import { detectPlatform } from "@/hooks/use-platform"
-import type { AgentType, PreflightResult, TerminalEvent, TerminalSnapshot } from "@/lib/types"
+import type { AcpAgentInfo, AgentType, PreflightResult, TerminalEvent, TerminalSnapshot } from "@/lib/types"
 import type { ITerminalAddon, Terminal as XTermTerminal } from "@xterm/xterm"
 
 function computeTerminalFontSize(base: number, zoomLevel: number): number {
@@ -127,6 +130,7 @@ interface TerminalViewProps {
   reuseCompleted?: boolean
   onSpawned?: (terminalId: string) => void
   onProcessRestored?: (terminalId: string) => void
+  onHerdrStatus?: (terminalId: string, status: HerdrTerminalStatus) => void
   /**
    * 让字号无视应用缩放（`useZoomLevel`）。画布用自己的一套缩放，卡片内容一律
    * 以「board units」绘制，再乘一次应用缩放就会和它所在的盒子对不上。
@@ -135,35 +139,43 @@ interface TerminalViewProps {
   onProcessExited?: (terminalId: string) => void
 }
 
-function HerdrPaneSelection({ pane, sessionId, cwd }: {
-  pane: HerdrPendingPane
+function herdrRosterIssue(agent: AcpAgentInfo, zh: boolean) {
+  if (!agent.enabled) return zh ? "未启用" : "Disabled"
+  if (!agent.available) return zh ? "目标平台不支持" : "Unsupported on this platform"
+  if (!supportsHerdrAgent(agent.agent_type)) {
+    return zh ? "不支持 Herdr 交互启动" : "Herdr launch unsupported"
+  }
+}
+
+function HerdrPaneSelection({ pane, sessionId, cwd, busy, setBusy, onClose }: {
+  pane?: HerdrPendingPane
   sessionId: string
   cwd: string
+  busy: boolean
+  setBusy: (busy: boolean) => void
+  onClose: () => void
 }) {
   const zh = useLocale().toLowerCase().startsWith("zh")
   const [agent, setAgent] = useState<AgentType>()
+  const [nodeCliId, setNodeCliId] = useState<string>()
+  const nodeCliAgents = useNodeCliCatalog()
+  const [catalog, setCatalog] = useState<AcpAgentInfo[]>([])
+  const nodeCli = supplementalNodeCliAgents(catalog, nodeCliAgents).find((entry) => entry.id === nodeCliId)
   const [preflight, setPreflight] = useState<PreflightResult | null>()
   const [switchState, setSwitchState] = useState<"pending" | "ready" | "failed">("ready")
-  const [busy, setBusy] = useState(false)
   const requestInFlight = useRef(false)
-  const supported = !!agent && supportsHerdrAgent(agent)
-  const needsVendorCli = agent === "codex" || agent === "claude_code"
+  const selected = catalog.find((entry) => entry.agent_type === agent)
+  const rosterIssue = selected ? herdrRosterIssue(selected, zh) : undefined
+  const supported = !!selected && !rosterIssue
+  const needsVendorCli = supported && (agent === "codex" || agent === "claude_code")
   const adapter = preflight?.adapter
-  const problem = agent && !supported
-    ? (zh ? "此 Agent 不支持 Herdr 交互终端" : "This agent does not support Herdr terminals")
-    : adapter?.native_path === null
+  const problem = rosterIssue ?? (adapter?.native_path === null
       ? (zh ? `未找到 ${adapter.native_label}` : `${adapter.native_label} not found`)
-      : undefined
+      : undefined)
   const canStart = supported && !problem && (!needsVendorCli || preflight !== undefined)
     && switchState === "ready"
-  const titleRef = useRef<HTMLDivElement>(null)
-
   useEffect(() => {
-    titleRef.current?.focus()
-  }, [])
-
-  useEffect(() => {
-    if (!needsVendorCli) return
+    if (!agent || !needsVendorCli) return
     let current = true
     void acpPreflight(agent).then(
       (result) => { if (current) setPreflight(result) },
@@ -173,22 +185,25 @@ function HerdrPaneSelection({ pane, sessionId, cwd }: {
   }, [agent, needsVendorCli])
 
   async function submit(start: boolean) {
-    if (requestInFlight.current || (start && !canStart)) return
+    if (busy || requestInFlight.current || (start && !canStart)) return
     requestInFlight.current = true
     setBusy(true)
     try {
       if (start) {
         await herdrCall("start", {
-          herdr_session_id: sessionId, pending_pane_id: pane.pane_id,
+          herdr_session_id: sessionId,
+          ...(pane ? { pending_pane_id: pane.pane_id } : {}),
           cwd, herdr_agent_type: agent,
         })
-      } else {
+      } else if (pane) {
         await herdrCall("stop", {
           session_id: sessionId, pane_id: pane.pane_id, cancel_pending: true,
         })
       }
+      onClose()
     } catch (error) {
       toast.error(herdrError(error))
+    } finally {
       requestInFlight.current = false
       setBusy(false)
     }
@@ -196,21 +211,33 @@ function HerdrPaneSelection({ pane, sessionId, cwd }: {
 
   return (
     <>
-      <PopoverTitle ref={titleRef} tabIndex={-1}>
-        {zh ? "选择 Agent" : "Choose Agent"} · {pane.pane_id}
+      <PopoverTitle>
+        {zh ? "新开 Agent" : "Add agent"}{pane ? ` · ${pane.pane_id}` : ""}
       </PopoverTitle>
       <div inert={busy}>
         <AgentSelector
           requireSelection
+          showUnavailable
+          getAgentIssue={(entry) => herdrRosterIssue(entry, zh)}
+          nodeCliAgents={nodeCliAgents}
+          selectedNodeCliId={nodeCliId}
+          onSelectNodeCli={(entry) => {
+            setNodeCliId(entry.id)
+            setAgent(undefined)
+            setPreflight(undefined)
+            setSwitchState("ready")
+          }}
           defaultAgentType={agent}
           disabled={switchState === "pending"}
           onAgentsLoaded={(agents) => {
+            setCatalog(agents)
             if (agent && !agents.some((entry) => entry.agent_type === agent)) {
               setAgent(undefined)
               setPreflight(undefined)
             }
           }}
           onSelect={(type) => {
+            setNodeCliId(undefined)
             if (type === agent) return
             setAgent(type)
             setPreflight(undefined)
@@ -219,6 +246,12 @@ function HerdrPaneSelection({ pane, sessionId, cwd }: {
         />
       </div>
       {problem && <p role="status" className="text-sm text-muted-foreground">{problem}</p>}
+      {nodeCli && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {nodeCli.available ? (zh ? "仅 CLI · 从项目启动页打开" : "CLI only · open from the project launch page")
+            : (zh ? "仅 CLI · 目标不可用" : "CLI only · unavailable on target")}
+        </p>
+      )}
       {agent && supported && !problem && (
         <div className="max-h-60 overflow-y-auto" inert={busy}>
           <TetherAgentAccountsPanel
@@ -256,16 +289,26 @@ export function TerminalView({
   reuseCompleted: reuseCompletedProp = false,
   onSpawned,
   onProcessRestored,
+  onHerdrStatus,
   ignoreAppZoom = false,
   onProcessExited,
 }: TerminalViewProps) {
+  const zh = useLocale().toLowerCase().startsWith("zh")
   const [pending, setPending] = useState<{ sessionId: string; panes: HerdrPendingPane[] }>()
-  const pendingPane = herdr && pending?.sessionId === terminalId ? pending.panes[0] : undefined
-  const lastPendingPane = useRef<{ sessionId: string; pane: HerdrPendingPane }>(null)
-  if (pendingPane) lastPendingPane.current = { sessionId: terminalId, pane: pendingPane }
-  const displayedPane = lastPendingPane.current?.sessionId === terminalId
-    ? lastPendingPane.current.pane : undefined
-  const pickerOpen = !!pendingPane && isActive && isVisible
+  const [pickerSession, setPickerSession] = useState<string>()
+  const [pickerBusy, setPickerBusy] = useState(false)
+  const herdrReady = herdr && pending?.sessionId === terminalId
+  const pendingPane = herdrReady ? pending.panes[0] : undefined
+  const pickerOpen = herdrReady && pickerSession === terminalId && isActive && isVisible
+  const pickerLabel = zh ? "新开 Agent" : "Add agent"
+  const pickerToggleLabel = pickerOpen ? (zh ? "收起选择器" : "Close agent picker") : pickerLabel
+
+  useEffect(() => {
+    if (!pickerOpen) return
+    const close = () => setPickerSession(undefined)
+    window.addEventListener("blur", close)
+    return () => window.removeEventListener("blur", close)
+  }, [pickerOpen])
   const containerRef = useRef<HTMLDivElement>(null)
   const fitAddonRef = useRef<{ fit: () => void } | null>(null)
   const termRef = useRef<XTermTerminal | null>(null)
@@ -280,6 +323,7 @@ export function TerminalView({
   const onProcessExitedRef = useRef(onProcessExited)
   const onSpawnedRef = useRef(onSpawned)
   const onProcessRestoredRef = useRef(onProcessRestored)
+  const onHerdrStatusRef = useRef(onHerdrStatus)
   // Policy for the NEXT attach, read when one starts, not part of what the
   // mount is attached to. The panel turns `spawnOnMissing` off the moment its
   // spawn succeeds; re-running the effect on that would dispose the emulator
@@ -403,7 +447,8 @@ export function TerminalView({
     onProcessExitedRef.current = onProcessExited
     onSpawnedRef.current = onSpawned
     onProcessRestoredRef.current = onProcessRestored
-  }, [onProcessExited, onSpawned, onProcessRestored])
+    onHerdrStatusRef.current = onHerdrStatus
+  }, [onProcessExited, onSpawned, onProcessRestored, onHerdrStatus])
 
   useEffect(() => {
     spawnOnMissingRef.current = spawnOnMissingProp
@@ -417,11 +462,12 @@ export function TerminalView({
   useEffect(() => {
     let cancelled = false
     let cleanup: (() => void) | undefined
+    const controller = herdr ? new AbortController() : undefined
 
     async function init() {
-      const { Terminal } = await import("@xterm/xterm")
-      const { FitAddon } = await import("@xterm/addon-fit")
-      const { WebLinksAddon } = await import("@xterm/addon-web-links")
+      const [{ Terminal }, { FitAddon }, { WebLinksAddon }] = await Promise.all([
+        import("@xterm/xterm"), import("@xterm/addon-fit"), import("@xterm/addon-web-links"),
+      ])
 
       if (cancelled || !containerRef.current) return
 
@@ -560,8 +606,26 @@ export function TerminalView({
       // Debounced resize — avoid flooding IPC during drag
       let resizeTimer: ReturnType<typeof setTimeout> | null = null
       let exitShown = false
-      const sendHerdrSize = (cols: number, rows: number) =>
-        herdrCall("resize", { session_id: terminalId, cols, rows }).catch(reportHerdrError)
+      let pendingHerdrSize: { cols: number; rows: number } | undefined
+      let herdrResizeInFlight = false
+      const flushHerdrSize = async () => {
+        if (herdrResizeInFlight || cancelled || exitShown || !isVisibleRef.current) return
+        herdrResizeInFlight = true
+        try {
+          while (pendingHerdrSize && !cancelled && !exitShown && isVisibleRef.current) {
+            const size = pendingHerdrSize
+            pendingHerdrSize = undefined
+            await herdrCall("resize", { session_id: terminalId, ...size }, controller?.signal)
+              .catch(reportHerdrError)
+          }
+        } finally {
+          herdrResizeInFlight = false
+        }
+      }
+      const sendHerdrSize = (cols: number, rows: number) => {
+        pendingHerdrSize = { cols, rows }
+        void flushHerdrSize()
+      }
       const onResizeDisposable = term.onResize(
         ({ cols, rows }: { cols: number; rows: number }) => {
           const last = lastResizeRef.current
@@ -643,6 +707,13 @@ export function TerminalView({
         let offset = 0
         let firstReplay = true
         let connectionFailed = false
+        let status: HerdrTerminalStatus | undefined
+        const setStatus = (next: HerdrTerminalStatus) => {
+          if (next === status) return
+          status = next
+          onHerdrStatusRef.current?.(terminalId, next)
+        }
+        setStatus("connecting")
         let pollTimer: ReturnType<typeof setTimeout> | undefined
         replays.pending = 1
         const binaryInput = term.onBinary((data) => herdrInput.enqueueBinary(data))
@@ -651,15 +722,19 @@ export function TerminalView({
           try {
             const frame = await herdrCall<HerdrPoll>("poll", {
               session_id: terminalId, since: offset,
-            })
+            }, controller?.signal)
             if (cancelled) return
+            setStatus(frame.closed ? "closed" : "ready")
             if (firstReplay && !frame.closed) trackHerdrThemeSession(terminalId)
-            const panes = frame.closed ? [] : frame.pending_panes ?? []
-            setPending((previous) => previous?.sessionId === terminalId &&
-              previous.panes.length === panes.length &&
-              previous.panes.every((pane, i) => pane.pane_id === panes[i].pane_id)
-              ? previous : { sessionId: terminalId, panes })
-            const bytes = Uint8Array.from(atob(frame.data), (char) => char.charCodeAt(0))
+            const panes = frame.pending_panes ?? []
+            setPending((previous) => {
+              if (frame.closed) return undefined
+              return previous?.sessionId === terminalId &&
+                previous.panes.length === panes.length &&
+                previous.panes.every((pane, i) => pane.pane_id === panes[i].pane_id)
+                ? previous : { sessionId: terminalId, panes }
+            })
+            const bytes = frame.data ? Uint8Array.from(atob(frame.data), (char) => char.charCodeAt(0)) : null
             connectionFailed = false
             offset = frame.next
             if (frame.reset) term.reset()
@@ -688,30 +763,32 @@ export function TerminalView({
               }
               pollTimer = setTimeout(
                 poll,
-                offset < frame.total ? 0 : isVisibleRef.current ? 80 : 500
+                offset < frame.total ? 0 : isVisibleRef.current ? 80 : 750
               )
             }
             setLoading(false)
-            if (bytes.length > 0) term.write(bytes, afterWrite)
+            if (bytes?.length) term.write(bytes, afterWrite)
             else afterWrite()
           } catch (error) {
             if (cancelled) return
             setLoading(false)
             if (isHerdrConnectionError(error)) {
+              setStatus("disconnected")
               if (!connectionFailed) reportHerdrError(error)
               connectionFailed = true
               pollTimer = setTimeout(poll, 1000)
               return
             }
             setPending(undefined)
-            exitShown = true
-            writeQueue.dispose()
+            setStatus("closed")
             replays.pending = 0
             if (resizeTimer) clearTimeout(resizeTimer)
             term.write(`\r\n[${herdrError(error)}]\r\n`)
+            showExit()
           }
         }
         cleanup = () => {
+          controller?.abort()
           clearTimeout(pollTimer)
           stopObserving()
           binaryInput.dispose()
@@ -1152,7 +1229,6 @@ export function TerminalView({
           indicator 本来就被键盘盖住，再减一次只会多出一条空隙。 */}
       <div
         className="flex h-full w-full min-h-0 flex-col gap-1"
-        inert={pickerOpen}
         style={
           showKeybar
             ? {
@@ -1188,26 +1264,32 @@ export function TerminalView({
         }}
       />
       {herdr && (
-        <Popover open={pickerOpen}>
-          <PopoverAnchor className="pointer-events-none absolute right-4 bottom-4" />
+        <Popover open={pickerOpen} onOpenChange={(open) => setPickerSession(open ? terminalId : undefined)}>
+          <PopoverTrigger asChild>
+            <Button
+              type="button" size="icon-sm" variant="secondary"
+              className="absolute right-4 bottom-4"
+              aria-label={pickerToggleLabel}
+              title={pickerToggleLabel}
+              disabled={!herdrReady}
+            >
+              <Plus aria-hidden className={`size-4 transition-transform duration-[var(--tether-motion-fast)] ease-[var(--tether-ease)] motion-reduce:transition-none ${pickerOpen ? "rotate-45" : ""}`} />
+            </Button>
+          </PopoverTrigger>
           <PopoverContent
             align="end" side="top"
-            aria-label="Herdr"
+            aria-label={pickerLabel}
             className="w-96 max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto data-closed:pointer-events-none"
             inert={!pickerOpen}
             onOpenAutoFocus={(event) => event.preventDefault()}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault()
-              if (isActive && isVisible) termRef.current?.focus()
-            }}
-            onInteractOutside={(event) => event.preventDefault()}
+            onCloseAutoFocus={(event) => event.preventDefault()}
           >
-            {displayedPane && (
-              <HerdrPaneSelection
-                key={terminalId + "/" + displayedPane.pane_id}
-                pane={displayedPane} sessionId={terminalId} cwd={workingDir}
-              />
-            )}
+            <HerdrPaneSelection
+              key={terminalId + "/" + (pendingPane?.pane_id ?? "")}
+              pane={pendingPane} sessionId={terminalId} cwd={workingDir}
+              busy={pickerBusy} setBusy={setPickerBusy}
+              onClose={() => setPickerSession(undefined)}
+            />
           </PopoverContent>
         </Popover>
       )}

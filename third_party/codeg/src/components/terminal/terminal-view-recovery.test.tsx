@@ -1,8 +1,9 @@
-import { act, render, waitFor } from "@testing-library/react"
-import { useState } from "react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { useEffect, useState } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { TerminalView } from "./terminal-view"
 import type { TerminalEvent, TerminalSnapshot } from "@/lib/types"
+import type { NodeCliAgent } from "@/lib/tether-node-cli"
 
 const h = vi.hoisted(() => ({
   writes: [] as string[],
@@ -15,6 +16,8 @@ const h = vi.hoisted(() => ({
   kill: vi.fn(async () => {}),
   write: vi.fn(async () => {}),
   resize: vi.fn(async () => {}),
+  herdr: vi.fn(),
+  nodeCliAgents: [] as NodeCliAgent[],
   // The pane size a fit lands on; null leaves the emulator's size alone.
   pane: null as { cols: number; rows: number } | null,
   // While set, xterm "has not drawn" what was written: parse callbacks wait.
@@ -28,6 +31,7 @@ const h = vi.hoisted(() => ({
 }))
 
 vi.mock("next-intl", () => ({
+  useLocale: () => "en",
   useTranslations: () => (key: string, args?: { code: number }) =>
     key === "processExitedWithCode"
       ? `Process exited (code ${args?.code})`
@@ -68,6 +72,41 @@ vi.mock("@/hooks/use-open-url-target", () => ({
 }))
 vi.mock("@/hooks/use-platform", () => ({ detectPlatform: () => "linux" }))
 vi.mock("@/lib/terminal/theme", () => ({ getTerminalTheme: () => ({}) }))
+vi.mock("@/lib/terminal/herdr", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/terminal/herdr")>(),
+  herdrCall: h.herdr,
+}))
+vi.mock("@/lib/tether-node-cli", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/tether-node-cli")>(),
+  useNodeCliCatalog: () => h.nodeCliAgents,
+}))
+vi.mock("@/components/chat/agent-selector", () => ({
+  AgentSelector: ({ onSelect, onAgentsLoaded, nodeCliAgents, onSelectNodeCli }: {
+    onSelect: (agent: string) => void
+    onAgentsLoaded: (agents: unknown[]) => void
+    nodeCliAgents: NodeCliAgent[]
+    onSelectNodeCli: (agent: NodeCliAgent) => void
+  }) => {
+    useEffect(() => {
+      onAgentsLoaded([
+        { agent_type: "gemini", enabled: true, available: true },
+        { agent_type: "custom:reviewer", enabled: true, available: true },
+      ])
+    }, [])
+    return (
+      <>
+        <button onClick={() => onSelect("gemini")}>Gemini</button>
+        <button onClick={() => onSelect("custom:reviewer")}>Team Review</button>
+        {nodeCliAgents.map((entry) => (
+          <button key={entry.id} onClick={() => onSelectNodeCli(entry)}>{entry.name}</button>
+        ))}
+      </>
+    )
+  },
+}))
+vi.mock("@/components/workspace/tether-agent-accounts-panel", () => ({
+  TetherAgentAccountsPanel: () => null,
+}))
 vi.mock("@/lib/browser/browser-prefs", () => ({ getBrowserPrefs: () => ({}) }))
 vi.mock("@/components/terminal/terminal-link-menu", () => ({
   TerminalLinkMenu: () => null,
@@ -86,6 +125,7 @@ vi.mock("@xterm/xterm", () => ({
     }
     open() {}
     attachCustomKeyEventHandler() {}
+    onBinary() { return { dispose() {} } }
     onData(cb: (data: string) => void) {
       h.onData = cb
       return {
@@ -181,6 +221,8 @@ describe("TerminalView recovery", () => {
     h.kill.mockClear()
     h.write.mockClear()
     h.resize.mockClear()
+    h.herdr.mockReset()
+    h.nodeCliAgents = []
     h.onData = null
     h.onResize = null
     h.pane = null
@@ -189,6 +231,59 @@ describe("TerminalView recovery", () => {
     h.fontSize = 12
     h.handlers.clear()
     h.ready = null
+  })
+
+  it.each([undefined, "pending-2"])("toggles the Herdr picker and starts the selected agent (pending pane: %s)", async (paneId) => {
+    h.herdr.mockImplementation(async (action: string) => action === "poll" ? {
+      data: "", next: 0, total: 0, closed: false,
+      pending_panes: paneId ? [{ pane_id: paneId, tab_id: "tab-1" }] : [],
+    } : {})
+    render(<TerminalView {...props} herdr />)
+    const toggle = screen.getByRole("button", { name: "Add agent" })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    expect(screen.queryByRole("dialog", { name: "Add agent" })).not.toBeInTheDocument()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(toggle)
+    const picker = screen.getByRole("dialog", { name: "Add agent" })
+    fireEvent.click(within(picker).getByRole("button", { name: "Gemini" }))
+    fireEvent.click(within(picker).getByRole("button", { name: "Start" }))
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "false"))
+    expect(h.herdr).toHaveBeenCalledWith("start", {
+      cwd: "/tmp",
+      herdr_agent_type: "gemini",
+      herdr_session_id: "terminal-1",
+      ...(paneId ? { pending_pane_id: paneId } : {}),
+    })
+  })
+
+  it("shows why a registered ACP-only agent cannot start in a Herdr pane", async () => {
+    h.herdr.mockResolvedValue({ data: "", next: 0, total: 0, closed: false })
+    render(<TerminalView {...props} herdr />)
+    const toggle = screen.getByRole("button", { name: "Add agent" })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    fireEvent.click(toggle)
+    const picker = screen.getByRole("dialog", { name: "Add agent" })
+    fireEvent.click(within(picker).getByRole("button", { name: "Team Review" }))
+    expect(within(picker).getByRole("status")).toHaveTextContent("Herdr launch unsupported")
+    expect(within(picker).getByRole("button", { name: "Start" })).toBeDisabled()
+    expect(h.herdr).not.toHaveBeenCalledWith("start", expect.anything())
+  })
+
+  it("shows an installed Node CLI in Herdr without launching a separate unindexed terminal", async () => {
+    h.nodeCliAgents = [{ id: "copilot", name: "GitHub Copilot CLI", available: true }]
+    h.herdr.mockResolvedValue({ data: "", next: 0, total: 0, closed: false })
+    render(<TerminalView {...props} herdr />)
+    const toggle = screen.getByRole("button", { name: "Add agent" })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    fireEvent.click(toggle)
+    const picker = screen.getByRole("dialog", { name: "Add agent" })
+    fireEvent.click(within(picker).getByRole("button", { name: "GitHub Copilot CLI" }))
+    expect(within(picker).getByRole("status")).toHaveTextContent("CLI only · open from the project launch page")
+    expect(within(picker).getByRole("button", { name: "Start" })).toBeDisabled()
+    expect(h.herdr).not.toHaveBeenCalledWith("start", expect.anything())
   })
 
   it("restores a live PTY, filters old-generation events, and fills WS gaps from a snapshot", async () => {

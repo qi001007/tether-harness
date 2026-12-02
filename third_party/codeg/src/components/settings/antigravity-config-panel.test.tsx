@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { beforeEach, describe, expect, it, vi, type Mock } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest"
 
 vi.mock("@/lib/api", () => ({
   acpSyncAntigravitySettings: vi.fn(),
@@ -13,6 +13,11 @@ vi.mock("@/lib/api", () => ({
 }))
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+}))
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
+  getServerBaseUrl: vi.fn(() => "https://target-codeg.test"),
+  getTransport: vi.fn(),
 }))
 
 import { toast } from "sonner"
@@ -36,6 +41,7 @@ import {
   type AntigravityFormValues,
 } from "./antigravity-config-panel"
 import type { AcpAgentInfo } from "@/lib/types"
+import { getTransport } from "@/lib/transport"
 import enMessages from "@/i18n/messages/en.json"
 
 function values(
@@ -209,6 +215,7 @@ describe("AntigravityConfigPanel", () => {
 
   type PanelOverrides = {
     env?: Record<string, string>
+    installed_version?: string | null
     onSaveEnv?: Mock
     onSaved?: Mock
   }
@@ -218,6 +225,7 @@ describe("AntigravityConfigPanel", () => {
       agent_type: "antigravity",
       enabled: true,
       env: overrides?.env ?? {},
+      installed_version: overrides?.installed_version ?? null,
       config_json: null,
       config_file_path: "/home/u/.gemini/antigravity-acp/settings.json",
     } as unknown as AcpAgentInfo
@@ -817,6 +825,94 @@ describe("AntigravityConfigPanel", () => {
       await waitFor(() =>
         expect(screen.getByRole("button", { name: h.start })).toBeEnabled()
       )
+    })
+  })
+
+  describe("Tether target sign-in", () => {
+    const redirectUri = "http://127.0.0.1:54926/"
+    const authorization = new URL("https://accounts.google.com/o/oauth2/v2/auth")
+    authorization.search = new URLSearchParams({
+      redirect_uri: redirectUri, state: "test-state", response_type: "code", client_id: "test.apps.googleusercontent.com",
+    }).toString()
+    const start = {
+      alreadySignedIn: false, authUrl: authorization.href, redirectUri, handle: "first-target-attempt",
+      methodId: "oauth-personal", expiresInSecs: 300,
+    }
+    let call: Mock
+    const open = vi.fn().mockResolvedValue(true)
+    beforeEach(() => {
+      vi.stubGlobal("__tetherEmbeddedHost", true)
+      vi.stubGlobal("__tetherAntigravityBrowser", { open })
+      call = vi.fn(async (command: string) => {
+        if (command === "acp_current_platform") return "linux-x86_64"
+        if (command === "acp_antigravity_login_start") return start
+        return undefined
+      })
+      vi.mocked(getTransport).mockReturnValue({ call } as unknown as ReturnType<typeof getTransport>)
+    })
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      window.sessionStorage.removeItem("tether_embedded_host")
+    })
+
+    it("blocks Windows before the native target agent opens a browser", async () => {
+      call.mockResolvedValueOnce("windows-x86_64")
+      renderPanel({ installed_version: "1.5.0", env: { AGY_AUTH_METHOD: "oauth-personal" } })
+      fireEvent.click(screen.getByRole("button", { name: m.headless.start }))
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(m.headless.tetherTargetUnsupported))
+      expect(call.mock.calls).toEqual([["acp_current_platform", {}]])
+      expect(open).not.toHaveBeenCalled()
+    })
+
+    it("opens only on user action and never submits a callback after the transport changes", async () => {
+      const view = renderPanel({ installed_version: "1.5.0", env: { AGY_AUTH_METHOD: "oauth-personal" } })
+      fireEvent.click(screen.getByRole("button", { name: m.headless.start }))
+      const browser = await screen.findByRole("button", { name: m.headless.tetherOpenLink })
+      expect(open).not.toHaveBeenCalled()
+      expect(screen.queryByText(authorization.href)).not.toBeInTheDocument()
+      fireEvent.click(browser)
+      expect(open).toHaveBeenCalledWith({ authorization: authorization.href, redirectUri })
+
+      const input = screen.getByPlaceholderText(`${redirectUri}?state=...&code=...`)
+      fireEvent.change(input, { target: { value: `${redirectUri}?state=wrong&code=invalid` } })
+      fireEvent.click(screen.getByRole("button", { name: m.headless.complete }))
+      expect(toast.error).toHaveBeenCalledWith(m.headless.tetherInvalidCallback)
+      expect(input).toHaveValue("")
+
+      const otherTarget = vi.fn()
+      vi.mocked(getTransport).mockReturnValue({ call: otherTarget } as unknown as ReturnType<typeof getTransport>)
+      fireEvent.change(input, { target: { value: `${redirectUri}?state=test-state&code=fixture-code` } })
+      fireEvent.click(screen.getByRole("button", { name: m.headless.complete }))
+      expect(otherTarget).not.toHaveBeenCalled()
+      expect(call.mock.calls.some(([command]) => command === "acp_antigravity_login_finish")).toBe(false)
+      view.unmount()
+      expect(call).toHaveBeenCalledWith("acp_antigravity_login_cancel", { handle: start.handle })
+    })
+
+    it("submits only the OAuth callback fields to the original target", async () => {
+      call.mockImplementation(async (command: string) => {
+        if (command === "acp_current_platform") return "darwin-aarch64"
+        if (command === "acp_antigravity_login_start") return start
+        return { signedIn: true, retryable: false, message: "fixture-secret", credentialPath: "/private/fixture" }
+      })
+      renderPanel({ installed_version: "1.5.0", env: { AGY_AUTH_METHOD: "oauth-personal" } })
+      fireEvent.click(screen.getByRole("button", { name: m.headless.start }))
+      const input = await screen.findByPlaceholderText(`${redirectUri}?state=...&code=...`)
+      fireEvent.change(input, { target: { value: `${redirectUri}?state=test-state&code=fixture-code&authuser=0` } })
+      fireEvent.click(screen.getByRole("button", { name: m.headless.complete }))
+      expect(await screen.findByText(m.headless.signedIn)).toBeInTheDocument()
+      expect(call).toHaveBeenCalledWith("acp_antigravity_login_finish", {
+        handle: start.handle, redirect: `${redirectUri}?code=fixture-code&state=test-state`,
+      }, { timeoutMs: 240_000 })
+      expect(screen.queryByText("fixture-secret")).not.toBeInTheDocument()
+      expect(screen.queryByText("/private/fixture")).not.toBeInTheDocument()
+    })
+
+    it("does not offer Google sign-in when the target has no compatible ACP runtime", () => {
+      renderPanel({ installed_version: null, env: { AGY_AUTH_METHOD: "oauth-personal" } })
+      expect(screen.getByText(m.headless.tetherRuntimeMissing)).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: m.headless.start })).not.toBeInTheDocument()
+      expect(call.mock.calls.some(([command]) => command === "acp_antigravity_login_start")).toBe(false)
     })
   })
 

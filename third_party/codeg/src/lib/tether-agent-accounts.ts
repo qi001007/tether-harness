@@ -41,6 +41,7 @@ export interface TetherAccountProfile {
 }
 
 export interface TetherAccountsListResult {
+  loginAvailable?: boolean
   agent: string
   title?: string
   profiles: TetherAccountProfile[]
@@ -84,15 +85,27 @@ export type TetherAgentAccountsOp =
   | "login_cancel"
   | "logout"
   | "probe"
+  | "target_status"
+  | "qoder_auth_probe"
+  | "qoder_auth_start"
+  | "qoder_auth_status"
+  | "qoder_auth_cancel"
 
 export interface TetherAgentAccountsParams {
-  agent?: TetherAccountAgentId
+  agent?: string
   profile?: string
   name?: string
   loginId?: string
   fresh?: boolean
   startRequestId?: string
-  mode?: "loopback"
+  mode?: "loopback" | "device"
+}
+
+export interface TargetAgentAccountStatus {
+  state: "logged_in" | "logged_out" | "configured" | "unknown" | "not_installed"
+  installed: boolean
+  login_mode: "codex" | "qoder" | "dsh" | "provider_settings" | "vendor"
+  codeg_agent_type: string | null
 }
 
 const RESULT_TYPE = "tether:agent-accounts-result"
@@ -164,13 +177,14 @@ export function requestTetherAgentAccounts<T = unknown>(
     return Promise.reject(new Error("Tether host bridge is unavailable"))
   }
   listen()
-  const id = op === "login_start" && params.startRequestId ? params.startRequestId : randomUUID()
+  const starting = op === "login_start" || op === "qoder_auth_start"
+  const id = starting && params.startRequestId ? params.startRequestId : randomUUID()
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       if (pending.delete(id)) {
         reject(new Error("Tether account request timed out"))
       }
-    }, op === "login_start" ? 35_000 : REQUEST_TIMEOUT_MS)
+    }, starting ? 35_000 : REQUEST_TIMEOUT_MS)
     pending.set(id, {
       resolve: resolve as (value: unknown) => void,
       reject,
@@ -212,7 +226,9 @@ export function requestTetherAgentAccounts<T = unknown>(
     if (params.profile) hashParams.set("profile", params.profile)
     if (params.name) hashParams.set("name", params.name)
     if (params.loginId) hashParams.set("login_id", params.loginId)
-    if (op === "login_cancel" && params.startRequestId) hashParams.set("startRequestId", params.startRequestId)
+    if ((op === "login_cancel" || op === "qoder_auth_cancel") && params.startRequestId) {
+      hashParams.set("startRequestId", params.startRequestId)
+    }
     if (params.mode) hashParams.set("mode", params.mode)
     if (params.fresh === true) hashParams.set("fresh", "1")
     window.location.hash = hashParams.toString()

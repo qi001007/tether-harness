@@ -4444,23 +4444,6 @@ export interface SystemTerminalSettings {
   colorize_command_output: boolean
 }
 
-export interface TerminalShellOption {
-  id: string
-  label_key: string
-  value: string | null
-  exists: boolean
-  accepts_custom_path: boolean
-}
-
-export interface AvailableTerminalShells {
-  options: TerminalShellOption[]
-  resolved_shell: string
-}
-
-export interface SystemRenderingSettings {
-  disable_hardware_acceleration: boolean
-}
-
 /** "Launch at login". The OS registration is the source of truth, so an update
  * returns the state the system actually settled on — which can differ from what
  * was requested (e.g. Windows Task Manager vetoing the Run entry). */

@@ -166,6 +166,95 @@ test('attached managed Node remains eligible for the local API without a child h
   }
 })
 
+test('source recovery verifies local identity and never replaces an occupied port', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tether-source-recovery-'))
+  const token = 'r'.repeat(40)
+  let code = 401
+  const server = http.createServer((req, res) => {
+    assert.equal(req.url, '/api/devices/source-node/policy')
+    assert.equal(req.headers.authorization, 'Bearer ' + token)
+    res.writeHead(code).end(JSON.stringify({ device_id: 'source-node' }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  const spawned = []
+  const supervisor = new Supervisor({
+    repoRoot: root, dataDir,
+    env: { TETHER_DEVICE: 'source-node', TETHER_CONTROLLER_URL: 'http://unused.example',
+      TETHER_NODE_MODE: 'external', TETHER_CONSOLE_PORT: String(port), TETHER_LOCAL_API_TOKEN: token,
+      TETHER_NODE_UPDATE_OWNER: 'source', TETHER_DEV_NODE_PYTHON: process.execPath,
+      TETHER_DEV_NODE_LAUNCHER: path.join(root, 'test-launcher.pyw') },
+    spawnChild: (_executable, args) => {
+      spawned.push(args)
+      return new EventEmitter()
+    }
+  })
+  t.after(async () => {
+    await supervisor.stop()
+    if (server.listening) await new Promise((resolve) => server.close(resolve))
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  })
+  let finishHub
+  supervisor.healthy = () => new Promise((resolve) => { finishHub = resolve })
+  const states = []
+  const unsubscribe = supervisor.onLocalApiHealth((api) => states.push(api))
+  const starting = supervisor.start()
+  assert.equal(await supervisor.checkLocalNodeHealth(), null)
+  assert.deepEqual(spawned, [])
+  code = 200
+  assert.deepEqual(await supervisor.checkLocalNodeHealth(), { port, device: 'source-node', token })
+  assert.equal(states.length, 1)
+  finishHub(null)
+  await starting
+  await new Promise((resolve) => server.close(resolve))
+  await supervisor.checkLocalNodeHealth()
+  await supervisor.checkLocalNodeHealth()
+  assert.equal(supervisor.readyLocalApi, null)
+  assert.deepEqual(states.map(Boolean), [true, false])
+  assert.equal(spawned.length, 1)
+  assert.deepEqual(spawned[0].slice(1), ['--ensure-node', String(port), 'source-node'])
+  assert.equal(spawned[0].includes(token), false)
+  unsubscribe()
+  await supervisor.stop()
+  await supervisor.checkLocalNodeHealth()
+  assert.equal(spawned.length, 1)
+})
+
+test('managed recovery replaces an unexpectedly exited child and respects deliberate stop', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tether-managed-recovery-'))
+  const placeholder = http.createServer()
+  await new Promise((resolve) => placeholder.listen(0, '127.0.0.1', resolve))
+  const port = placeholder.address().port
+  await new Promise((resolve) => placeholder.close(resolve))
+  const children = []
+  const supervisor = new Supervisor({
+    repoRoot: root, dataDir,
+    env: { TETHER_DEVICE: 'managed-node', TETHER_CONTROLLER_URL: 'https://unused.example',
+      TETHER_NODE_TOKEN: 'fixture', TETHER_CONSOLE_PORT: String(port) },
+    spawnChild: (_executable, _args, options) => {
+      fs.closeSync(options.stdio[1])
+      const child = new EventEmitter()
+      children.push(child)
+      return child
+    }
+  })
+  t.after(async () => {
+    await supervisor.stop()
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  })
+  supervisor.healthy = async () => null
+  await supervisor.start()
+  await supervisor.checkLocalNodeHealth()
+  assert.equal(children.length, 1)
+  children[0].emit('exit', 1)
+  await supervisor.checkLocalNodeHealth()
+  assert.equal(children.length, 2)
+  await supervisor.stop()
+  children[1].emit('exit', 1)
+  await supervisor.checkLocalNodeHealth()
+  assert.equal(children.length, 2)
+})
+
 for (const identityAvailable of [true, false]) test(identityAvailable
   ? 'managed Node persists the spawned process identity and stops its console child before an update'
   : 'managed Node starts and safely stops its own live child when OS identity lookup is unavailable', async (t) => {

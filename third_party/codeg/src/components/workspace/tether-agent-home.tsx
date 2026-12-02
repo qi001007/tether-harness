@@ -17,7 +17,6 @@ import {
   Blocks,
   BookOpenText,
   Bot,
-  Bug,
   CheckCircle2,
   ChevronDown,
   CircleSlash,
@@ -26,10 +25,9 @@ import {
   Copy,
   Download,
   ExternalLink,
-  GitFork,
+  GitBranch,
   Info,
   KeyRound,
-  ListChecks,
   Loader2,
   MessageSquare,
   Package,
@@ -40,10 +38,14 @@ import {
   Save,
   Server,
   ShieldCheck,
+  SlidersHorizontal,
   Terminal,
   Trash2,
 } from "lucide-react"
 import { toast } from "sonner"
+import { WorkModePicker } from "./tether-work-modes"
+import { requestTasksFocus } from "@/lib/workbench-focus"
+import { readWorkModes, rememberWorkMode, type WorkMode } from "@/lib/tether-work-modes"
 import { AgentIcon } from "@/components/agent-icon"
 import {
   TetherFolderOpenIcon,
@@ -99,9 +101,12 @@ import {
   listModelProviders,
 } from "@/lib/api"
 import { TetherAgentAccountsPanel } from "@/components/workspace/tether-agent-accounts-panel"
-import { tetherPickMode } from "@/lib/tether-folder-pick"
+import { requestTetherPick, tetherPickMode } from "@/lib/tether-folder-pick"
+import {
+  bindNodeAntigravityCli, openNodeCliTerminal, refreshNodeCliCatalog, supplementalNodeCliAgents, useNodeCliCatalog,
+} from "@/lib/tether-node-cli"
 import { prepareStructuredDshConversation, nativeDshError } from "@/lib/native-dsh"
-import { herdrCapabilityMessage, useHerdrCapability } from "@/lib/terminal/herdr"
+import { herdrCapabilityMessage, supportsHerdrAgent, useHerdrCapability } from "@/lib/terminal/herdr"
 import {
   requestTetherExtensionsOverviewRefresh,
   requestTetherMagpieControl,
@@ -133,6 +138,16 @@ const AntigravityConfigPanel = lazy(() =>
 const CursorConfigPanel = lazy(() =>
   import("@/components/settings/cursor-config-panel").then((mod) => ({
     default: mod.CursorConfigPanel,
+  }))
+)
+const AgentConfiguration = lazy(() =>
+  import("@/components/settings/acp-agent-settings").then((mod) => ({
+    default: mod.AcpAgentSettings,
+  }))
+)
+const AddCustomAgentDialog = lazy(() =>
+  import("@/components/settings/add-custom-agent-dialog").then((mod) => ({
+    default: mod.AddCustomAgentDialog,
   }))
 )
 
@@ -169,7 +184,7 @@ const SIDEBAR_DEFAULT_WIDTH = 240
 const SIDEBAR_MIN_WIDTH = 200
 const SIDEBAR_MAX_WIDTH = 340
 
-type AgentPanelTab = "launch" | "auth" | "extensions"
+type AgentPanelTab = "launch" | "auth" | "configuration" | "extensions"
 type ExtensionSubTab = "mcp" | "skills"
 type CodexLoginStatus = "idle" | "requesting" | "polling" | "success" | "error"
 
@@ -262,6 +277,7 @@ export function TetherAgentPage() {
     requestedTargetGroup,
     requestedConfigTab,
     clearRequestedConfigTab,
+    setRoute,
   } = useWorkbenchRoute()
   const initialAgentType = useTabStore(
     (state) =>
@@ -273,17 +289,8 @@ export function TetherAgentPage() {
     null
 
   const handleOpenStructured = useCallback(
-    async (agentType: AgentType, launchPreset = "") => {
+    async (agentType: AgentType, mode: WorkMode) => {
       if (!selectedProject) return
-      try {
-        if (launchPreset) {
-          window.sessionStorage.setItem("tether:launch_preset", launchPreset)
-        } else {
-          window.sessionStorage.removeItem("tether:launch_preset")
-        }
-      } catch {
-        // sessionStorage unavailable
-      }
       if (agentType === "deepseek" && tetherPickMode()) {
         if (pendingDsh.current) return
         pendingDsh.current = true
@@ -291,6 +298,7 @@ export function TetherAgentPage() {
         try {
           const { conversationId } = await prepareStructuredDshConversation(selectedProject.id)
           if (!conversationId) throw new Error(locale.startsWith("zh") ? "未收到会话编号" : "Missing conversation ID")
+          rememberWorkMode(conversationId, mode)
           if (requestedTargetGroup) {
             const { tabId } = openNewConversationTab(selectedProject.id, selectedProject.path, {
               forceAgent: agentType, targetGroup: requestedTargetGroup,
@@ -311,10 +319,11 @@ export function TetherAgentPage() {
           toast.dismiss(notice)
         }
       }
-      openNewConversationTab(selectedProject.id, selectedProject.path, {
+      const { tabId } = openNewConversationTab(selectedProject.id, selectedProject.path, {
         forceAgent: agentType,
         ...(requestedTargetGroup ? { targetGroup: requestedTargetGroup } : {}),
       })
+      rememberWorkMode(tabId, mode)
       openConversations()
     },
     [
@@ -329,15 +338,16 @@ export function TetherAgentPage() {
   )
 
   const handleOpenTerminalTab = useCallback(
-    (agent: AcpAgentInfo | null, options?: { blank?: boolean; herdr?: boolean }) => {
+    (agent: AcpAgentInfo | null, options?: { blank?: boolean; herdrMode?: WorkMode }) => {
       if (!selectedProject) return
-      if (options?.herdr) {
+      if (options?.herdrMode) {
         if (!agent) return
         void openHerdrTab(
           selectedProject.id,
           selectedProject.path,
           agent.agent_type,
-          requestedTargetGroup ?? undefined
+          requestedTargetGroup ?? undefined,
+          options.herdrMode
         ).then((opened) => {
           if (opened) openConversations()
         })
@@ -391,6 +401,10 @@ export function TetherAgentPage() {
       requestedConfigTab={requestedConfigTab}
       onConsumeRequestedConfigTab={clearRequestedConfigTab}
       selectedProject={selectedProject}
+      onOpenProjectTasks={(folderId) => {
+        requestTasksFocus({ folderId })
+        setRoute("tasks")
+      }}
       onOpenStructured={handleOpenStructured}
       onOpenTerminalTab={handleOpenTerminalTab}
       onOpenSplitTerminals={handleOpenSplitTerminals}
@@ -401,41 +415,9 @@ export function TetherAgentPage() {
 export function TetherAgentPageTitle() {
   const t = useTranslations("TetherAgentHome")
   const hasTabs = useTabStore((state) => state.tabs.length > 0)
-  if (!hasTabs) {
-    return (
-      <div className="flex h-10 min-w-0 shrink-0 items-center pl-4">
-        <h1 className="truncate text-[0.8125rem] font-semibold leading-none text-foreground">
-          {t("title")}
-        </h1>
-      </div>
-    )
-  }
-  return <WorkbenchPageTitle title={t("title")} backLabel={t("backToSession")} />
+  return <WorkbenchPageTitle title={t("title")} backLabel={hasTabs ? t("backToSession") : undefined} />
 }
 
-const LAUNCH_MODES = [
-  { id: "default", labelKey: "modes.default", icon: MessageSquare, preset: "" },
-  {
-    id: "plan",
-    labelKey: "modes.plan",
-    icon: ListChecks,
-    preset: "先梳理现状、权衡方案与变更清单，确认计划后再修改代码：\n\n",
-  },
-  {
-    id: "debug",
-    labelKey: "modes.debug",
-    icon: Bug,
-    preset: "先通过日志、复现路径与证据定位真实根因，再提出最小化修复：\n\n",
-  },
-  {
-    id: "subagent",
-    labelKey: "modes.subagent",
-    icon: GitFork,
-    preset: "梳理独立子任务并合理拆分并行验证后再汇总结果：\n\n",
-  },
-] as const
-
-type LaunchModeId = (typeof LAUNCH_MODES)[number]["id"]
 type EnvRow = { key: string; value: string }
 type HomeTranslator = (
   key: string,
@@ -449,6 +431,7 @@ const PANEL_TABS: Array<{
 }> = [
   { id: "launch", labelKey: "tabs.launch", icon: Rocket },
   { id: "auth", labelKey: "tabs.auth", icon: KeyRound },
+  { id: "configuration", labelKey: "tabs.configuration", icon: SlidersHorizontal },
   { id: "extensions", labelKey: "tabs.extensions", icon: Blocks },
 ]
 
@@ -521,6 +504,8 @@ function mapRequestedTab(
     case "agent":
     case "providers":
       return { panelTab: "auth" }
+    case "configuration":
+      return { panelTab: "configuration" }
     case "mcp":
       return { panelTab: "extensions", extTab: "mcp" }
     case "skills":
@@ -600,6 +585,7 @@ export function TetherAgentHome({
   requestedConfigTab,
   onConsumeRequestedConfigTab,
   selectedProject,
+  onOpenProjectTasks,
   onOpenStructured,
   onOpenTerminalTab,
   onOpenSplitTerminals,
@@ -609,19 +595,23 @@ export function TetherAgentHome({
   requestedConfigTab?: AgentsHomeConfigTab | null
   onConsumeRequestedConfigTab?: () => void
   selectedProject: FolderDetail | null
-  onOpenStructured: (agentType: AgentType, launchPreset?: string) => void
+  onOpenProjectTasks?: (folderId: number) => void
+  onOpenStructured: (agentType: AgentType, mode: WorkMode) => void
   onOpenTerminalTab: (
     agent: AcpAgentInfo | null,
-    options?: { blank?: boolean; herdr?: boolean }
+    options?: { blank?: boolean; herdrMode?: WorkMode }
   ) => void
   onOpenSplitTerminals: (agent: AcpAgentInfo) => void
 }) {
   const rawT = useTranslations("TetherAgentHome")
   const t = useMemo(() => rawT as unknown as HomeTranslator, [rawT])
   const tLoadError = useTranslations("SystemSettings")
-  const { agents, refresh, refreshRoster } = useAcpAgents()
-  const list = useMemo(() => agents.filter((agent) => agent.enabled), [agents])
-  const [launchMode, setLaunchMode] = useState<LaunchModeId>("default")
+  const { agents: list, refresh, refreshRoster } = useAcpAgents()
+  const nodeCliCatalog = useNodeCliCatalog()
+  const nodeCliAgents = useMemo(() => supplementalNodeCliAgents(list, nodeCliCatalog), [list, nodeCliCatalog])
+  const [nodeCliId, setNodeCliId] = useState<string>()
+  const selectedNodeCli = nodeCliAgents.find((entry) => entry.id === nodeCliId)
+  const [openingNodeCli, setOpeningNodeCli] = useState(false)
   const [selectedType, setSelectedType] = useState<AgentType | null>(
     initialAgentType ?? null
   )
@@ -646,9 +636,12 @@ export function TetherAgentHome({
   const agentListRef = useRef<HTMLDivElement | null>(null)
   const panelContentRef = useRef<HTMLDivElement>(null)
   const embeddedHost = tetherPickMode() !== ""
-  const herdrCapability = useHerdrCapability(embeddedHost)
+  const { status: herdrCapability, workModeAgents: herdrWorkModeAgents } = useHerdrCapability(embeddedHost)
   const isZh = useLocale().toLowerCase().startsWith("zh")
-  const herdrStatus = herdrCapabilityMessage(herdrCapability, isZh)
+  const [launchMode, setLaunchMode] = useState<WorkMode>(() => readWorkModes(isZh)[0])
+  const herdrStatus = herdrCapabilityMessage(
+    herdrCapability === "ready" && !herdrWorkModeAgents ? "upgrade" : herdrCapability, isZh
+  )
 
   const [preflightBusy, setPreflightBusy] = useState(false)
   const [preflightByAgent, setPreflightByAgent] = useState<
@@ -656,6 +649,7 @@ export function TetherAgentHome({
   >({})
   const preflightInstanceRef = useRef<object | null>(null)
   const [refreshingList, setRefreshingList] = useState(false)
+  const [addingAgent, setAddingAgent] = useState(false)
   const [installBusy, setInstallBusy] = useState(false)
   const [runtimeMessage, setRuntimeMessage] = useState<string>("")
 
@@ -672,7 +666,10 @@ export function TetherAgentHome({
 
   useEffect(() => {
     setRequestedType(requestedAgentType ?? null)
-    if (requestedAgentType) setSelectedType(requestedAgentType)
+    if (requestedAgentType) {
+      setSelectedType(requestedAgentType)
+      setNodeCliId(undefined)
+    }
   }, [requestedAgentType])
 
   useEffect(() => {
@@ -732,24 +729,62 @@ export function TetherAgentHome({
     return () => window.removeEventListener("message", onMessage)
   }, [])
 
-  const selected = requestedType
+  const selected = selectedNodeCli ? null : requestedType
     ? (list.find((agent) => agent.agent_type === requestedType) ?? null)
     : (list.find((agent) => agent.agent_type === selectedType) ??
+      list.find((agent) => agent.enabled && agent.available) ??
       list[0] ??
       null)
+  const antigravityNode = nodeCliCatalog.find((entry) => entry.id === "antigravity")
+  const embeddedAntigravity = selected?.agent_type === "antigravity" && embeddedHost
+  const antigravityInstall = embeddedAntigravity ? antigravityNode?.antigravity : undefined
+  const antigravityCliReady = Boolean(embeddedAntigravity && antigravityNode?.available && antigravityInstall?.cli_path)
+  const antigravityCliLabel = isZh ? "CLI 已安装" : "CLI installed"
+  const herdrSupportsMode = Boolean(selected && herdrWorkModeAgents?.includes(selected.agent_type))
+  const superControllerHint = isZh
+    ? "分支派工和合并会话需要用结构化 Codex 或 DeepSeek 做主控。"
+    : "Use structured Codex or DeepSeek as the controller for worktree tasks and merge sessions."
+  const herdrAgentStatus = selected && herdrWorkModeAgents && !herdrSupportsMode
+    ? supportsHerdrAgent(selected.agent_type)
+      ? (isZh ? "此 Agent 暂不支持 Herdr 工作模式" : "This agent does not support Herdr work modes")
+      : (isZh ? "此 Agent 不支持 Herdr 交互终端" : "This agent does not support Herdr terminals")
+    : undefined
   useSlidingHighlight(
     agentListRef,
-    selected?.agent_type ?? null,
+    selectedNodeCli ? "node-cli:" + selectedNodeCli.id : selected?.agent_type ?? null,
     '[data-active="true"]'
   )
   const cli = selected ? AGENT_CLI[selected.agent_type] : undefined
-  const ready = Boolean(selected?.enabled && selected?.available)
+  const unavailablePlatform = isZh ? "目标平台不支持" : "Unsupported on this platform"
+  const selectedAgentIssue = selected
+    ? (!selected.enabled ? t("status.disabled") : !selected.available ? unavailablePlatform : undefined)
+    : undefined
+  const ready = Boolean(selected && !selectedAgentIssue)
   const selectedPreflight = selected
     ? (preflightByAgent[selected.agent_type] ?? null)
     : null
   const preflightOk = selectedPreflight?.passed === true
   const structuredReady = ready && preflightOk
   const version = selected?.installed_version || selected?.registry_version || ""
+
+  const openAntigravityTerminal = () => {
+    if (!antigravityCliReady || !selectedProject || openingNodeCli) return
+    setOpeningNodeCli(true)
+    void openNodeCliTerminal("antigravity", selectedProject.path, selectedProject.id)
+      .then(() => useTabStore.getState().syncProjectTerminals())
+      .catch((error: Error) => toast.error(error.message))
+      .finally(() => setOpeningNodeCli(false))
+  }
+
+  const chooseAntigravityCli = async () => {
+    const [path] = await requestTetherPick({ kind: "file" }) ?? []
+    if (!path) return
+    try {
+      await bindNodeAntigravityCli(path)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    }
+  }
 
   const runPreflight = useCallback(
     (
@@ -855,7 +890,7 @@ export function TetherAgentHome({
 
   const syncPreflights = useEffectEvent((list: AcpAgentInfo[]) => {
     for (const agent of list) {
-      if (agent.available && preflightByAgent[agent.agent_type] === undefined) {
+      if (agent.enabled && agent.available && preflightByAgent[agent.agent_type] === undefined) {
         void runPreflight(preflightInstanceRef.current, agent.agent_type)
       }
     }
@@ -869,7 +904,7 @@ export function TetherAgentHome({
     const instance = preflightInstanceRef.current
     setRefreshingList(true)
     try {
-      const [refreshed] = await Promise.all([refreshRoster(), loadProviders()])
+      const [refreshed] = await Promise.all([refreshRoster(), loadProviders(), refreshNodeCliCatalog()])
       // The page may have been left while the roster was in flight; do not
       // enqueue a fresh round of probes from a dead instance.
       if (preflightInstanceRef.current !== instance) return
@@ -1053,7 +1088,7 @@ export function TetherAgentHome({
   }, [preflightBusy, refresh, runPreflight, selected, t])
 
   const handleInstallOrUpdate = useCallback(async () => {
-    if (!selected || installBusy) return
+    if (!selected || installBusy || (embeddedHost && selected.agent_type === "antigravity")) return
     const instance = preflightInstanceRef.current
     setInstallBusy(true)
     setRuntimeMessage("")
@@ -1091,7 +1126,7 @@ export function TetherAgentHome({
     } finally {
       if (preflightInstanceRef.current === instance) setInstallBusy(false)
     }
-  }, [installBusy, refresh, runPreflight, selected, t])
+  }, [embeddedHost, installBusy, refresh, runPreflight, selected, t])
 
   const handleCodexDeviceLogin = useCallback(async () => {
     if (typeof codexRequestDeviceCode !== "function") return
@@ -1238,6 +1273,11 @@ export function TetherAgentHome({
 
   return (
     <div className="relative flex h-full min-h-0 w-full bg-background text-foreground">
+      {addingAgent && (
+        <Suspense fallback={null}>
+          <AddCustomAgentDialog open onOpenChange={setAddingAgent} onAdded={() => void refresh()} />
+        </Suspense>
+      )}
       <div className="flex min-w-0 flex-1 overflow-hidden">
         {/* Monotonic mid-tonal agent rail (lighter than outer sidebar, darker than canvas) */}
         <aside
@@ -1253,6 +1293,15 @@ export function TetherAgentHome({
             >
               {list.length}
             </Badge>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={isZh ? "添加自定义 Agent" : "Add custom agent"}
+              onClick={() => setAddingAgent(true)}
+            >
+              <Plus aria-hidden className="size-3.5" />
+            </Button>
             <Button
               type="button"
               variant="ghost"
@@ -1281,7 +1330,9 @@ export function TetherAgentHome({
                 magpieVerified,
                 t
               )
-              const installed = agent.enabled && agent.available
+              const cliInstalled = agent.agent_type === "antigravity" && Boolean(antigravityNode?.antigravity?.cli_path)
+              const agentIssue = !agent.enabled ? t("status.disabled")
+                : !agent.available && !cliInstalled ? unavailablePlatform : undefined
               const status = agentReadiness(
                 agent.agent_type,
                 agentPre,
@@ -1294,6 +1345,7 @@ export function TetherAgentHome({
                   data-active={active ? "true" : undefined}
                   onClick={() => {
                     setRequestedType(null)
+                    setNodeCliId(undefined)
                     setSelectedType(agent.agent_type)
                   }}
                   title={agent.name}
@@ -1302,7 +1354,7 @@ export function TetherAgentHome({
                     active
                       ? "bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06),0_4px_12px_rgba(15,23,42,0.04)]"
                       : "text-muted-foreground hover:bg-background/60 hover:text-foreground",
-                    !installed && "opacity-70"
+                    agentIssue && "opacity-70"
                   )}
                 >
                   <span
@@ -1319,10 +1371,10 @@ export function TetherAgentHome({
                     />
                   </span>
                   <span className="min-w-0 flex-1 truncate">{agent.name}</span>
-                  {installed ? (
+                  {!agentIssue ? (
                     <span
                       aria-hidden
-                      title={status ? t(`status.${status}`) : undefined}
+                      title={cliInstalled && agentPre?.passed !== true ? antigravityCliLabel : status ? t(`status.${status}`) : undefined}
                       className={cn(
                         "size-2 shrink-0 rounded-full",
                         status === "ready"
@@ -1332,13 +1384,33 @@ export function TetherAgentHome({
                     />
                   ) : (
                     <span className="shrink-0 rounded-[6px] bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                      {t("status.notInstalledShort")}
+                      {agentIssue}
                     </span>
                   )}
                 </button>
               )
             })}
-            {!list.length ? (
+            {nodeCliAgents.map((entry) => (
+              <button
+                key={"node-cli:" + entry.id}
+                type="button"
+                data-active={selectedNodeCli?.id === entry.id ? "true" : undefined}
+                onClick={() => { setRequestedType(null); setNodeCliId(entry.id) }}
+                title={entry.name}
+                className={cn(
+                  "relative z-10 flex h-[42px] w-full items-center gap-3 rounded-[10px] px-2.5 text-left text-[13px]",
+                  selectedNodeCli?.id === entry.id ? "bg-background font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
+                )}
+              >
+                <span className="grid size-[30px] shrink-0 place-items-center rounded-[8px] bg-background/80">
+                  <Terminal aria-hidden className="size-5" />
+                </span>
+                <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">{isZh ? "仅 CLI" : "CLI only"}</span>
+              </button>
+            ))}
+            {!list.length && !nodeCliAgents.length ? (
               <div className="flex flex-col items-center justify-center gap-2 px-3 py-10 text-xs text-muted-foreground">
                 <Bot aria-hidden className="size-6 opacity-50" />
                 <span>{t("noEnabledAgents")}</span>
@@ -1358,7 +1430,7 @@ export function TetherAgentHome({
           <span className="h-10 w-0.5 rounded-full bg-primary/35 opacity-0 transition-opacity group-hover:opacity-100" />
         </div>
 
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[12px] bg-background">
+        <section className="tether-agent-detail flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[12px] bg-background">
           {selected ? (
             <header className="shrink-0 overflow-hidden [scrollbar-gutter:stable]">
               <div className="mx-auto w-full max-w-6xl space-y-6 px-6 pt-6">
@@ -1392,7 +1464,8 @@ export function TetherAgentHome({
                           ) : (
                             <CircleSlash aria-hidden className="size-3" />
                           )}
-                          {t(`status.${headerStatus}`)}
+                          {antigravityCliReady && !structuredReady && selected.enabled
+                            ? antigravityCliLabel : selectedAgentIssue ?? t(`status.${headerStatus}`)}
                         </Badge>
                       ) : null}
                       {dshNeedsKey ? (
@@ -1479,7 +1552,10 @@ export function TetherAgentHome({
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        onClick={() => setPanelTab(tabItem.id)}
+                        onClick={() => {
+                          if (panelTab === "configuration" && tabItem.id !== panelTab) void refresh()
+                          setPanelTab(tabItem.id)
+                        }}
                         className={cn(
                           "inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-xs font-medium outline-none transition-all duration-150",
                           active
@@ -1488,7 +1564,7 @@ export function TetherAgentHome({
                         )}
                       >
                         <TabIcon aria-hidden className="size-3.5" />
-                        <span>{t(tabItem.labelKey)}</span>
+                        <span>{tabItem.id === "configuration" ? (isZh ? "配置" : "Configuration") : t(tabItem.labelKey)}</span>
                       </button>
                     )
                   })}
@@ -1498,7 +1574,35 @@ export function TetherAgentHome({
           ) : null}
           <div ref={panelContentRef} className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
             <div className="mx-auto w-full max-w-6xl px-6 py-6">
-              {!selected && (
+              {selectedNodeCli && (
+                <div className="space-y-4 rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
+                  <h2 className="truncate text-sm font-medium">{selectedNodeCli.name}</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={!selectedProject || !selectedNodeCli.available || openingNodeCli}
+                      onClick={() => {
+                        if (!selectedProject) return
+                        setOpeningNodeCli(true)
+                        void openNodeCliTerminal(selectedNodeCli.id, selectedProject.path, selectedProject.id)
+                          .then(() => useTabStore.getState().syncProjectTerminals())
+                          .catch((error: Error) => toast.error(error.message))
+                          .finally(() => setOpeningNodeCli(false))
+                      }}
+                    >
+                      <Terminal aria-hidden className="size-4" />
+                      {isZh ? "项目 CLI 终端" : "Project CLI terminal"}
+                    </Button>
+                    {!selectedNodeCli.available ? (
+                      <span className="text-xs text-muted-foreground">{isZh ? "目标节点不可用" : "Unavailable on target"}</span>
+                    ) : !selectedProject ? (
+                      <span className="text-xs text-muted-foreground">{t("hints.selectProject")}</span>
+                    ) : null}
+                  </div>
+                </div>
+              )}
+              {!selected && !selectedNodeCli && (
                 <div className="flex flex-col items-start gap-2 text-xs text-muted-foreground">
                   <Bot aria-hidden className="size-6 opacity-50" />
                   <span>{t("noAvailableAgents")}</span>
@@ -1508,22 +1612,15 @@ export function TetherAgentHome({
               {/* TAB 1: LAUNCH */}
               {selected && panelTab === "launch" && (
                 <div className="space-y-4">
-                  <div className="space-y-4 rounded-[10px] bg-muted/65 p-4">
+                  <div className="space-y-4 rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="button"
                         size="sm"
                         className="rounded-[6px]"
                         disabled={!selectedProject || !structuredReady}
-                        onClick={() => {
-                          const activeMode = LAUNCH_MODES.find(
-                            (m) => m.id === launchMode
-                          )
-                          onOpenStructured(
-                            selected.agent_type,
-                            activeMode?.preset ?? ""
-                          )
-                        }}
+                        title={selectedAgentIssue}
+                        onClick={() => onOpenStructured(selected.agent_type, launchMode)}
                       >
                         <MessageSquare aria-hidden className="size-4" />
                         {t("actions.structured")}
@@ -1535,15 +1632,15 @@ export function TetherAgentHome({
                           type="button"
                           variant="secondary"
                           size="sm"
-                          disabled={!selectedProject}
+                          disabled={!selectedProject || (embeddedAntigravity ? !antigravityCliReady || openingNodeCli : !ready)}
                           onClick={() =>
-                            onOpenTerminalTab(selected, { blank: false })
+                            embeddedAntigravity ? openAntigravityTerminal() : onOpenTerminalTab(selected, { blank: false })
                           }
-                          title={
+                          title={(embeddedAntigravity && antigravityInstall?.cli_path) || selectedAgentIssue || (
                             cli
                               ? `${cli} (${t("actions.terminalTab")})`
                               : t("actions.terminalTab")
-                          }
+                          )}
                           className="rounded-l-[6px] rounded-r-none bg-background hover:bg-background/85"
                         >
                           <TetherTerminalIcon aria-hidden className="size-4" strokeWidth={1.75} />
@@ -1564,8 +1661,9 @@ export function TetherAgentHome({
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="start">
                             <DropdownMenuItem
+                              disabled={embeddedAntigravity ? !antigravityCliReady || openingNodeCli : !ready}
                               onSelect={() =>
-                                onOpenTerminalTab(selected, { blank: false })
+                                embeddedAntigravity ? openAntigravityTerminal() : onOpenTerminalTab(selected, { blank: false })
                               }
                             >
                               <TetherTerminalIcon className="size-4" strokeWidth={1.75} />
@@ -1581,6 +1679,7 @@ export function TetherAgentHome({
                               {t("actions.blankTerminal")}
                             </DropdownMenuItem>
                             <DropdownMenuItem
+                              disabled={!ready || embeddedAntigravity}
                               onSelect={() => onOpenSplitTerminals(selected)}
                             >
                               <Columns2 className="size-4" />
@@ -1595,9 +1694,9 @@ export function TetherAgentHome({
                           type="button"
                           variant="secondary"
                           size="sm"
-                          disabled={herdrCapability !== "ready" || !selectedProject}
-                          title={herdrStatus}
-                          onClick={() => onOpenTerminalTab(selected, { herdr: true })}
+                          disabled={herdrCapability !== "ready" || !selectedProject || !ready || !herdrSupportsMode}
+                          title={selectedAgentIssue ?? herdrStatus ?? herdrAgentStatus ?? (launchMode.id === "super" ? superControllerHint : undefined)}
+                          onClick={() => onOpenTerminalTab(selected, { herdrMode: launchMode })}
                           className="rounded-[6px] bg-background hover:bg-background/85"
                         >
                           <Activity aria-hidden className="size-4" />
@@ -1618,35 +1717,20 @@ export function TetherAgentHome({
                       ) : null}
                     </div>
 
-                    <div
-                      role="radiogroup"
-                      aria-label={t("modes.aria")}
-                      className="inline-flex flex-wrap items-center gap-1 rounded-[10px] bg-background/60 p-1"
-                    >
-                      {LAUNCH_MODES.map((item) => {
-                        const ModeIcon = item.icon
-                        const active = launchMode === item.id
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            onClick={() => setLaunchMode(item.id)}
-                            className={cn(
-                              "inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs transition-colors",
-                              active
-                                ? "bg-background font-medium text-foreground shadow-2xs"
-                                : "text-muted-foreground hover:text-foreground"
-                            )}
-                          >
-                            <ModeIcon aria-hidden className="size-3.5" />
-                            <span>{t(item.labelKey)}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
+                    <WorkModePicker value={launchMode} onChange={setLaunchMode} zh={isZh}
+                      projectKey={selectedProject?.path ?? ""}
+                      agents={list.filter(agent => agent.enabled && agent.available).map(agent => ({id: agent.agent_type, name: agent.name}))} />
 
+                    {launchMode.id === "super" && !["codex", "deepseek"].includes(selected.agent_type) && (
+                      <p className="text-xs text-muted-foreground">{superControllerHint}</p>
+                    )}
+                    {launchMode.id === "super" && selectedProject && onOpenProjectTasks && (
+                      <Button size="sm" variant="ghost" className="w-fit"
+                        onClick={() => onOpenProjectTasks(selectedProject.id)}>
+                        <GitBranch aria-hidden className="size-3.5" />
+                        {isZh ? "项目任务看板" : "Project task board"}
+                      </Button>
+                    )}
                     {!selectedProject ? (
                       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                         <TetherFolderOpenIcon aria-hidden className="size-3.5 shrink-0" strokeWidth={1.75} />
@@ -1657,7 +1741,7 @@ export function TetherAgentHome({
                   </div>
 
                   {/* Runtime health & inline install/update */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-muted/40 px-4 py-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] tether-agent-detail-card bg-muted/55 px-4 py-3 text-xs">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-2 font-medium text-foreground">
                         <ShieldCheck aria-hidden className="size-3.5 text-muted-foreground" />
@@ -1668,7 +1752,26 @@ export function TetherAgentHome({
                           </span>
                         ) : null}
                       </div>
-                      {runtimeMessage || passiveFailureHint ? (
+                      {antigravityInstall ? (
+                        <>
+                          <p className="truncate text-[11px] text-muted-foreground"
+                            title={antigravityInstall.ide_path || undefined}>
+                            {structuredReady
+                              ? (isZh ? "结构化可用" : "Structured mode available")
+                              : antigravityInstall.cli_path
+                                ? (isZh ? "终端可用，结构化需兼容的 CodeG 运行时" : "Terminal available; structured mode needs a compatible CodeG runtime")
+                                : antigravityInstall.ide_path
+                                  ? (isZh ? "已检测到 IDE；项目终端需安装 agy" : "IDE detected; project terminal requires agy")
+                                  : (isZh ? "目标设备未检测到 agy" : "agy was not found on this target")}
+                          </p>
+                          <code
+                            className="block truncate text-[11px] text-muted-foreground"
+                            title={antigravityInstall.cli_path || antigravityInstall.install_dir}
+                          >
+                            {antigravityInstall.cli_path || antigravityInstall.install_dir}
+                          </code>
+                        </>
+                      ) : runtimeMessage || passiveFailureHint ? (
                         <p className="truncate text-[11px] text-muted-foreground">
                           {runtimeMessage || passiveFailureHint}
                         </p>
@@ -1697,7 +1800,21 @@ export function TetherAgentHome({
                         )}
                         {t("actions.detect")}
                       </Button>
-                      {(!ready || selectedPreflight?.passed === false) && (
+                      {antigravityInstall && !antigravityInstall.read_only && (
+                        <>
+                          <Button type="button" variant="outline" size="xs" onClick={() => void chooseAntigravityCli()}>
+                            {isZh ? "选择 agy" : "Select agy"}
+                          </Button>
+                          {!antigravityInstall.cli_path && (
+                            <Button asChild variant="ghost" size="xs">
+                              <a href="https://antigravity.google/docs/getting-started?tab=cli" target="_blank" rel="noreferrer">
+                                {isZh ? "安装指南" : "Install guide"}
+                              </a>
+                            </Button>
+                          )}
+                        </>
+                      )}
+                      {!embeddedAntigravity && (!ready || selectedPreflight?.passed === false) && (
                         <Button
                           type="button"
                           size="xs"
@@ -1746,7 +1863,7 @@ export function TetherAgentHome({
                   )}
 
                   {selected.agent_type === "codex" && !embeddedHost && (
-                    <div className="space-y-3 rounded-[10px] bg-muted/55 p-4">
+                    <div className="space-y-3 rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-xs font-medium text-foreground">
                           <KeyRound aria-hidden className="size-3.5 text-muted-foreground" />
@@ -1773,7 +1890,7 @@ export function TetherAgentHome({
                       )}
 
                       {codexLoginStatus === "polling" && codexDeviceCode && (
-                        <div className="space-y-2 rounded-[8px] bg-background p-3 text-xs">
+                        <div className="space-y-2 rounded-[8px] tether-agent-detail-inset bg-background p-3 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <a
                               href={codexDeviceCode.verificationUrl}
@@ -1844,8 +1961,8 @@ export function TetherAgentHome({
                     </div>
                   )}
 
-                  {selected.agent_type === "qoder" && (
-                    <div className="rounded-[10px] bg-muted/45 p-4">
+                  {selected.agent_type === "qoder" && !agentAccountsBridge && (
+                    <div className="rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
                       <Suspense
                         fallback={
                           <div className="py-4 text-xs text-muted-foreground">
@@ -1865,7 +1982,7 @@ export function TetherAgentHome({
                   )}
 
                   {selected.agent_type === "antigravity" && (
-                    <div className="rounded-[10px] bg-muted/45 p-4">
+                    <div className="rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
                       <Suspense
                         fallback={
                           <div className="py-4 text-xs text-muted-foreground">
@@ -1875,6 +1992,7 @@ export function TetherAgentHome({
                       >
                         <AntigravityConfigPanel
                           agent={selected}
+                          runtimeReady={structuredReady || Boolean(selected.installed_version)}
                           saving={saving}
                           onSaveEnv={handleSaveAgentEnv}
                           onSaved={() => void refresh()}
@@ -1884,7 +2002,7 @@ export function TetherAgentHome({
                   )}
 
                   {selected.agent_type === "cursor" && (
-                    <div className="rounded-[10px] bg-muted/45 p-4">
+                    <div className="rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
                       <Suspense
                         fallback={
                           <div className="py-4 text-xs text-muted-foreground">
@@ -1906,15 +2024,12 @@ export function TetherAgentHome({
                   <TetherAgentAccountsPanel
                     agentType={selected.agent_type}
                     hostBridgeReady={agentAccountsBridge}
-                    onOpenTerminal={() =>
-                      onOpenTerminalTab(selected, { blank: false })
-                    }
                   />
 
                   {(magpieInfo || embeddedHost) && (
                     <div
                       data-testid="magpie-gateway-card"
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-muted/50 px-4 py-3 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] tether-agent-detail-card bg-muted/55 px-4 py-3 text-xs"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         <Server
@@ -2081,7 +2196,7 @@ export function TetherAgentHome({
                   )}
 
                   {supportsModelProvider && (
-                    <div className="rounded-[10px] bg-muted/40 p-4">
+                    <div className="rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
                       <Suspense
                         fallback={
                           <div className="py-4 text-xs text-muted-foreground">
@@ -2098,7 +2213,7 @@ export function TetherAgentHome({
                   )}
 
                   {/* Custom Env Vars + JSON Override */}
-                  <div className="space-y-3 rounded-[10px] bg-muted/45 p-4">
+                  <div className="space-y-3 rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
                     <div className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
                       <span className="inline-flex items-center gap-1.5">
                         <KeyRound aria-hidden className="size-3.5" />
@@ -2229,9 +2344,15 @@ export function TetherAgentHome({
               )}
 
               {/* TAB 3: MCP & SKILLS */}
+              {selected && panelTab === "configuration" && (
+                <Suspense fallback={<div role="status">{t("hints.loadingPanel")}</div>}>
+                  <AgentConfiguration key={selected.agent_type} initialAgentType={selected.agent_type} embedded />
+                </Suspense>
+              )}
+
               {selected && panelTab === "extensions" && (
                 <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-muted/55 px-3 py-2 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] tether-agent-detail-card bg-muted/55 px-3 py-2 text-xs text-muted-foreground">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="shrink-0 rounded-[6px] bg-background/85 px-2 py-0.5 text-[11px] font-medium text-foreground">
                         {extSubTab === "mcp"
@@ -2283,7 +2404,7 @@ export function TetherAgentHome({
                   {extensionsOverview?.sources?.length ? (
                     <Collapsible
                       data-testid="extensions-readonly-overview"
-                      className="rounded-[10px] bg-muted/40 p-3"
+                      className="rounded-[10px] tether-agent-detail-card bg-muted/55 p-3"
                     >
                       <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
                         <CollapsibleTrigger className="group flex flex-1 items-center gap-1.5 rounded-[6px] text-left hover:text-foreground focus-visible:outline-ring">
@@ -2319,7 +2440,7 @@ export function TetherAgentHome({
                                 return (
                                   <div
                                     key={src.id}
-                                    className="flex min-w-0 flex-col gap-1.5 rounded-[10px] bg-background/85 p-3"
+                                    className="flex min-w-0 flex-col gap-1.5 rounded-[10px] tether-agent-detail-inset bg-background/85 p-3"
                                   >
                                     <div className="truncate text-xs font-medium text-foreground">
                                       {src.label}
@@ -2370,7 +2491,7 @@ export function TetherAgentHome({
                     </Collapsible>
                   ) : null}
 
-                  <div className="h-[640px] min-h-[460px] overflow-hidden rounded-[10px] bg-muted/35 p-2">
+                  <div className="h-[640px] min-h-[460px] overflow-hidden rounded-[10px] tether-agent-detail-card bg-muted/55 p-2">
                     <Suspense
                       fallback={
                         <div className="px-3 py-6 text-xs text-muted-foreground">

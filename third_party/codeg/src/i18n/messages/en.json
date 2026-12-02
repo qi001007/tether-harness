@@ -1116,6 +1116,14 @@
         "step2": "2. Your browser will end up on {redirectUri} and fail to connect — that is expected. Copy that whole address out of the address bar and paste it here.",
         "copyLink": "Copy link",
         "openLink": "Open in a new tab",
+        "tetherOpenLink": "Authorize in an external browser",
+        "tetherUpgrade": "Open this sign-in in a Tether desktop version that supports it.",
+        "tetherRuntimeMissing": "Sign-in needs a compatible Antigravity ACP runtime on the target.",
+        "tetherTargetUnsupported": "This target cannot start sign-in without opening its browser. Tether supports this sign-in from Linux and macOS targets.",
+        "tetherInvalidChallenge": "The target's sign-in link could not be verified. Start again.",
+        "tetherInvalidCallback": "Paste the full callback address for this sign-in.",
+        "tetherDescription": "Complete Google authorization in this device's external browser. The account stays on the selected target.",
+        "tetherStep2": "Paste the full callback address from the browser after Google redirects to {redirectUri}.",
         "complete": "Complete sign-in",
         "cancel": "Cancel",
         "signedIn": "Signed in. New sessions will use this account.",
@@ -1270,11 +1278,21 @@
       },
       "hint": {
         "custom": "Fill API URL, API Key and Model, mapped to GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY / GEMINI_MODEL.",
-        "loginGoogle": "Run gemini in terminal and complete Google login first; API key is not required.",
-        "geminiApiKey": "Fill GEMINI_API_KEY when using Gemini API.",
+        "loginGoogle": "Start Gemini with NO_BROWSER=true on the target. Open its link in your browser and enter the authorization code in the target terminal.",
+        "geminiApiKey": "Set GEMINI_API_KEY on the selected target before opening a Gemini session.",
         "vertexAdc": "Use gcloud ADC; GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION are recommended.",
         "vertexServiceAccount": "Set service account JSON path to GOOGLE_APPLICATION_CREDENTIALS.",
         "vertexApiKey": "Fill GOOGLE_API_KEY when using Vertex AI API key."
+      },
+      "targetKey": {
+        "verifySave": "Verify and save",
+        "verifying": "Verifying…",
+        "saved": "Key verified and saved on the target. Open a new Gemini session.",
+        "existing": "This target already has a Gemini key. The existing key was kept.",
+        "selectMode": "Select Gemini API key authentication in the target Gemini CLI first.",
+        "unverified": "Google AI could not verify this key. Nothing was saved.",
+        "unavailable": "Target Gemini settings are unavailable. Check the target Node version and Gemini profile.",
+        "invalid": "Enter a Google AI Studio API key."
       }
     },
     "openCode": {

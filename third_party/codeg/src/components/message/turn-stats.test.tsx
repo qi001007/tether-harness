@@ -129,6 +129,13 @@ describe("TurnStats create-task action", () => {
   })
 })
 
+it("copies the displayed reply from the message actions", async () => {
+  const user = userEvent.setup()
+  renderStats(<TurnStats copyText="Selected DSH reply" />)
+  await user.click(screen.getByLabelText(enMessages.Folder.chat.messageList.copyMessage))
+  expect(await navigator.clipboard.readText()).toBe("Selected DSH reply")
+})
+
 const forkLabel = enMessages.Folder.chat.messageList.forkFromHere
 
 describe("TurnStats fork-from-here gating", () => {

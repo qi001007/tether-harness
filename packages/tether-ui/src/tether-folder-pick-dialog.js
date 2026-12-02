@@ -1,5 +1,4 @@
 import { TargetFileExplorer } from './target-file-explorer.js'
-import { createGlyph } from './tether-glyph.js'
 import { DIALOG_TOKENS, MOTION_TOKENS } from './design-tokens.js'
 import { overlayMotionDuration, UI_OVERLAY_MOTION_CSS } from './ui-overlays.js'
 
@@ -55,12 +54,11 @@ function formatPickSize(bytes) {
 // answer the same way. Confirming answers the chosen paths plus the matching
 // entry objects so the caller can read them without re-listing.
 export function TetherFolderPickDialog({
-  React, C, Glyph, api, post, device, kind = 'folder', multiple = false,
+  React, C, api, post, device, kind = 'folder', multiple = false,
   title = '', loadRoots, listDirectory, onDone
 }) {
   const h = React.createElement
   const fileMode = kind === 'file'
-  const DrawGlyph = Glyph || createGlyph(React)
   const [rootList, setRootList] = React.useState({ workspaces: [], drives: [] })
   const [deviceName, setDeviceName] = React.useState(String(device || ''))
   const [path, setPath] = React.useState('')
@@ -217,9 +215,6 @@ export function TetherFolderPickDialog({
     ? entries.filter((entry) => entry && chosen.includes(entry.path))
     : [])
   const dialogTitle = title || (fileMode ? '选择文件' : '选择工作区文件夹')
-  const fileIcon = (item) => h('span', {
-    style: { display: 'grid', placeItems: 'center', color: item && item.dir ? C.sub : C.mute }
-  }, h(DrawGlyph, { name: item && item.dir ? 'workspace' : 'files', size: 14 }))
   const mutedButton = {
     height: 28, padding: '0 12px', border: '1px solid ' + C.line, borderRadius: 6,
     background: C.bg, color: C.sub, fontSize: 12, cursor: 'pointer'
@@ -300,7 +295,6 @@ export function TetherFolderPickDialog({
           if (fileMode) finish([item.path], [item])
         },
         onRefresh: (next) => { void enter(next) },
-        fileIcon,
         formatTime: formatPickTime,
         formatSize: formatPickSize,
         layoutKey: 'tether-folder-pick'

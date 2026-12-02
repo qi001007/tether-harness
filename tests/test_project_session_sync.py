@@ -135,6 +135,10 @@ def bridge(tmp_path, monkeypatch):
                                (body["title"], body["conversationId"]))
                 elif route == "/update_conversation_status":
                     assert body["status"] == "pending_review"
+                elif route == "/get_conversation":
+                    assert body["agentType"] == "deepseek"
+                    return {"turns": [{"id": "assistant-turn-1", "role": "assistant",
+                                       "agent_message_id": "dsh-message-1"}]}
                 else:
                     pytest.fail(f"Unexpected CodeG route {route}")
 
@@ -146,6 +150,67 @@ def bridge(tmp_path, monkeypatch):
             fail_import=fail_import, state_path=coordinator.session_state_path,
         )
     db.close()
+
+
+def test_codeg_fork_indexes_a_distinct_native_child_in_the_same_project(bridge, monkeypatch):
+    bridge.native.sessions["parent-native"] = "Parent"
+    with bridge.db:
+        bridge.db.execute("INSERT INTO conversation (id, folder_id, external_id) VALUES (10, 1, 'parent-native')")
+
+    def fork(session_id, project, agent_message_id):
+        assert (session_id, project, agent_message_id) == ("parent-native", str(bridge.native.project), "dsh-message-1")
+        bridge.native.sessions["fork-child"] = "Fork"
+        return {"sessionId": "fork-child", "projectPath": project}
+
+    monkeypatch.setattr(bridge.native, "fork_at_message", fork, raising=False)
+    args = {"conversationId": 10, "folderId": 1, "turnId": "assistant-turn-1"}
+    result = bridge.dispatch("native_dsh_fork", args)
+    assert result["conversationId"] != 10 and result["session"]["sessionId"] == "fork-child"
+    assert bridge.db.execute("SELECT folder_id, external_id FROM conversation ORDER BY id").fetchall() == [
+        (1, "parent-native"), (1, "fork-child"),
+    ]
+    with pytest.raises(DshRpcError, match="not in this project"):
+        bridge.dispatch("native_dsh_fork", {**args, "folderId": 2})
+    with pytest.raises(DshRpcError, match="not yet available"):
+        bridge.dispatch("native_dsh_fork", {**args, "turnId": "live-unparsed"})
+
+
+def test_dsh_fork_uses_the_selected_reply_completed_boundary(tmp_path, monkeypatch):
+    client = DshRpcClient(tmp_path)
+
+    @contextmanager
+    def project_session(sid, project, *, start_host):
+        assert (sid, project, start_host) == ("parent", str(tmp_path), False)
+        yield
+
+    def record(seq, kind, turn, message=None):
+        return {"event": {"seq": seq, "type": kind, "data": {"turn": turn, "message": {"id": message}}}}
+
+    monkeypatch.setattr(client, "project_session", project_session)
+    monkeypatch.setattr(client, "_read_changes", lambda *_: {"records": [
+        record(4, "assistant/message", 1, "interim"),
+        record(6, "assistant/message", 1, "first"),
+        record(7, "turn/end", 1),
+        record(13, "assistant/message", 2, "second"),
+        record(15, "turn/end", 2),
+        record(18, "assistant/message", 3, "unfinished"),
+    ]})
+    monkeypatch.setattr(client, "_workspace_registry", lambda: {"items": [{
+        "path": str(tmp_path), "workspaceId": "workspace-1", "sessionIds": ["parent", "child"],
+    }]})
+    calls = []
+
+    def rpc(*args):
+        calls.append(args)
+        return {"sessionId": "child"}
+
+    monkeypatch.setattr(client, "rpc", rpc)
+    assert client.fork_at_message("parent", str(tmp_path), "first")["sessionId"] == "child"
+    assert calls == [("session/fork", {"request": {"sessionId": "parent", "atSeq": 7, "allowMigration": False}})]
+    for message in ("unknown", "unfinished", "interim"):
+        with pytest.raises(DshRpcError, match="no completed"):
+            client.fork_at_message("parent", str(tmp_path), message)
+    assert len(calls) == 1
 
 
 def test_native_panel_binds_new_draft_to_selected_project_and_rejects_cross_project_access(bridge, monkeypatch):

@@ -53,11 +53,9 @@ import type {
   FileSaveResult,
   WorkspaceSnapshotResponse,
   GitLogResult,
-  AvailableTerminalShells,
   AppLocale,
   SystemLanguageSettings,
   SystemProxySettings,
-  SystemRenderingSettings,
   SystemAutostartSettings,
   SystemTerminalSettings,
   GitCredentials,
@@ -357,24 +355,6 @@ export async function updateSystemTerminalSettings(
   settings: SystemTerminalSettings
 ): Promise<SystemTerminalSettings> {
   return invoke("update_system_terminal_settings", { settings })
-}
-
-export async function getAvailableTerminalShells(): Promise<AvailableTerminalShells> {
-  return invoke("get_available_terminal_shells")
-}
-
-export async function probeTerminalShellPath(path: string): Promise<boolean> {
-  return invoke("probe_terminal_shell_path", { path })
-}
-
-export async function getSystemRenderingSettings(): Promise<SystemRenderingSettings> {
-  return invoke("get_system_rendering_settings")
-}
-
-export async function updateSystemRenderingSettings(
-  settings: SystemRenderingSettings
-): Promise<SystemRenderingSettings> {
-  return invoke("update_system_rendering_settings", { settings })
 }
 
 export async function getSystemAutostartSettings(): Promise<SystemAutostartSettings> {

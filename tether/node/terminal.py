@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import queue
 import re
 import secrets
 import shlex
@@ -45,10 +46,18 @@ HERDR_THEMES = frozenset({
 RUNTIME_AGENT_CLI_ALIASES = {
     "codex": ("codex",), "claude_code": ("claude",), "gemini": ("gemini",),
     "open_code": ("opencode",), "cursor": ("cursor-agent",),
-    "kimi_code": ("kimi",), "qoder": ("qodercli", "qoder", "qoder-cli"),
+    "kimi_code": ("kimi",), "qoder": ("qodercli", "qoder", "qoder-cli", "qoderclicn"),
     "open_claw": ("openclaw",), "code_buddy": ("codebuddy",),
     "minimax_code": ("mcode",), "command_code": ("command-code",),
 }
+HERDR_WORK_MODE_AGENTS = ("codex", "qoder")
+_HERDR_NODE_AGENT_ENTRIES = {
+    "codex": ("@openai", "codex", "bin", "codex.js"),
+    "qoderclicn": ("@qodercn-ai", "qoderclicn", "bundle", "qoderclicn.js"),
+}
+HERDR_CODEG_CLI_ENV = "TETHER_CODEG_CLI"
+HERDR_CODEG_DATA_ENV = "TETHER_CODEG_DATA_DIR"
+HERDR_CODEG_PROJECT_ENV = "TETHER_CODEG_WORKSPACE"
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _WINDOWS_INHERITED_ENV = {"SYSTEMROOT", "COMSPEC", "TEMP", "USERPROFILE"}
 _WINDOWS_AGENT_EXTENSIONS = {".exe", ".com", ".cmd", ".bat", ".ps1"}
@@ -94,6 +103,107 @@ def runtime_agent_command_path(agent_type: str, env: dict[str, str],
         if command:
             return str(Path(command).absolute())
     return _agent_command_path(records, aliases)
+
+
+def herdr_work_mode_command(agent_type: str, command: str, env: dict[str, str],
+                            instructions: str, *, cwd: Path | None = None) -> list[str]:
+    cli = Path(command)
+    if agent_type == "qoder" and cli.stem.lower() != "qoderclicn":
+        raise ValueError("Work mode requires QoderCN for a Qoder Herdr pane.")
+    if HERDR_CODEG_CLI_ENV in env:
+        instructions += (
+            "\n\nHerdr collaboration: use the official CodeG CLI executable at TETHER_CODEG_CLI "
+            "with --data-dir TETHER_CODEG_DATA_DIR --runtime server. For every command use the actual "
+            "environment values, quoted for the current shell. Use only this project's assigned workers. "
+            "Start a worker with run --workspace TETHER_CODEG_WORKSPACE -a <agent-slug> "
+            "--detach --no-stdin --permissions wait --prompt <brief>. For an assigned assistant, "
+            "use --assistant <name-or-id> instead of -a <agent-slug>. "
+            "Keep the returned run ID. Use result <run-id> --wait 30s to collect the answer "
+            "and cancel <run-id> if the run needs to stop. Leave permission decisions to the user "
+            "in CodeG. These are CodeG CLI runs; the structured ACP parent/child task cards are "
+            "available only in a structured conversation."
+        )
+    else:
+        instructions += (
+            "\n\nHerdr collaboration: no authorized CodeG CLI runtime is available for this pane. "
+            "Continue work you can complete independently. If delegation is needed, "
+            "ask the user to continue in the structured CodeG conversation."
+        )
+    argv = [str(cli)]
+    if os.name == "nt" and cli.suffix.lower() not in {".exe", ".com"}:
+        # Run the selected npm shim's entry directly. cmd.exe would reparse
+        # the mode text as shell syntax and imposes a shorter command limit.
+        entry_parts = _HERDR_NODE_AGENT_ENTRIES.get(cli.stem.lower(), ())
+        package_root = cli.parent.parent if cli.parent.name == ".bin" else cli.parent / "node_modules"
+        entry = package_root.joinpath(*entry_parts)
+        sibling_node = cli.parent / "node.exe"
+        node = str(sibling_node) if sibling_node.is_file() else shutil.which("node", path=env.get("PATH", ""))
+        if not entry_parts or not entry.is_file() or not node or Path(node).suffix.lower() != ".exe":
+            raise ValueError("This Windows agent launcher does not support safe work-mode arguments.")
+        argv = [node, str(entry)]
+    if agent_type == "codex":
+        if cwd is not None:
+            existing = _codex_developer_instructions(argv, cwd, env)
+            if existing:
+                instructions = existing + "\n\n" + instructions
+        literal = json.dumps(instructions, ensure_ascii=False).replace("\x7f", "\\u007f")
+        argv.extend(("-c", "developer_instructions=" + literal))
+    else:
+        argv.extend(("--append-system-prompt", instructions))
+    if os.name == "nt" and len(subprocess.list2cmdline(argv).encode("utf-16-le")) >= 65532:
+        raise ValueError("The selected work mode is too long for a Windows terminal.")
+    return argv
+
+
+def _codex_developer_instructions(argv: list[str], cwd: Path, env: dict[str, str]) -> str:
+    # Let Codex resolve its own trusted project and user configuration layers.
+    responses: queue.Queue[str | None] = queue.Queue()
+    deadline = time.monotonic() + 4.0
+    try:
+        with subprocess.Popen(
+            [*argv, "app-server", "--listen", "stdio://"], cwd=cwd, env={**os.environ, **env},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            encoding="utf-8", creationflags=NO_WINDOW if os.name == "nt" else 0,
+        ) as process:
+            def read_responses() -> None:
+                try:
+                    for line in process.stdout:
+                        responses.put(line)
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    responses.put(None)
+
+            def receive(request_id: int) -> dict[str, Any]:
+                while time.monotonic() < deadline:
+                    line = responses.get(timeout=max(0, deadline - time.monotonic()))
+                    if line is None:
+                        break
+                    response = json.loads(line)
+                    if response.get("id") == request_id:
+                        return response["result"]
+                raise ValueError("Codex app-server did not return configuration")
+
+            threading.Thread(target=read_responses, daemon=True).start()
+            try:
+                initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                              "params": {"clientInfo": {"name": "tether-herdr", "version": "1"}}}
+                process.stdin.write(json.dumps(initialize) + "\n")
+                process.stdin.flush()
+                receive(1)
+                request = {"jsonrpc": "2.0", "id": 2, "method": "config/read", "params": {"cwd": str(cwd)}}
+                initialized = {"jsonrpc": "2.0", "method": "initialized"}
+                process.stdin.write(json.dumps(initialized) + "\n" + json.dumps(request) + "\n")
+                process.stdin.flush()
+                existing = receive(2)["config"].get("developer_instructions")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, queue.Empty):
+        raise ValueError("Codex work mode could not read the existing developer instructions.") from None
+    if existing is not None and not isinstance(existing, str):
+        raise ValueError("Codex work mode received invalid developer instructions.")
+    return existing or ""
 
 
 def _agent_environment(configured: dict[str, str], node_env: dict[str, str],
@@ -261,7 +371,9 @@ def herdr_capabilities() -> dict[str, Any]:
     return {"herdr_installed": bool(binary),
             "herdr_pending_panes": pending_panes,
             "herdr_empty_workspace": pending_panes,
-            "herdr_theme_reload": int(theme_reload)}
+            "herdr_theme_reload": int(theme_reload),
+            "herdr_native_agent_start": 1,
+            "herdr_work_mode_agents": list(HERDR_WORK_MODE_AGENTS)}
 
 
 def _herdr_theme_config(theme: Any) -> str:
@@ -860,6 +972,7 @@ class TerminalService:
         script = launches / (name + (".ps1" if windows else ".sh"))
         claim = launches / (name + ".claimed")
         cwd, cli = launch["cwd"], launch["command"]
+        argv = launch.get("argv")
         if windows:
             def quote(value: str) -> str:
                 return "'" + re.sub(r"['‘’‚‛]", lambda match: match.group() * 2, value) + "'"
@@ -881,8 +994,25 @@ class TerminalService:
                     if key in _WINDOWS_INHERITED_ENV:
                         assignment = f"if (-not [Environment]::GetEnvironmentVariable('{key}')) {{ {assignment} }}"
                     lines.append(assignment)
-            lines.extend((f"Set-Location -LiteralPath {quote(cwd)} -ErrorAction Stop",
-                          f"& {quote(cli)}", "exit $LASTEXITCODE"))
+            lines.append(f"Set-Location -LiteralPath {quote(cwd)} -ErrorAction Stop")
+            if argv:
+                # Pass one exact CreateProcess command line without PowerShell
+                # or cmd.exe interpreting any of the session instructions.
+                arguments = subprocess.list2cmdline(argv[1:])
+                encoded = base64.b64encode(arguments.encode("utf-8")).decode("ascii")
+                lines.extend((
+                    "$ErrorActionPreference = 'Stop'",
+                    "$launch = New-Object Diagnostics.ProcessStartInfo",
+                    f"$launch.FileName = {quote(argv[0])}",
+                    f"$launch.WorkingDirectory = {quote(cwd)}",
+                    f"$launch.Arguments = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))",
+                    "$launch.UseShellExecute = $false",
+                    "$child = [Diagnostics.Process]::Start($launch)",
+                    "$child.WaitForExit()",
+                    "exit $child.ExitCode",
+                ))
+            else:
+                lines.extend((f"& {quote(cli)}", "exit $LASTEXITCODE"))
             command = f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File {quote(str(script))}"
         else:
             def quote(value: str) -> str:
@@ -891,7 +1021,8 @@ class TerminalService:
             lines = ["{", f"mkdir -- {quote(str(claim))} 2>/dev/null || exit 1",
                      'rm -f -- "$0" || exit 1', "unset CODEG_TOKEN"]
             lines.extend(f"export {key}={quote(value)}" for key, value in env.items())
-            lines.extend((f"cd -- {quote(cwd)} || exit 1", f"exec {quote(cli)}", "}"))
+            invocation = " ".join(quote(part) for part in (argv or [cli]))
+            lines.extend((f"cd -- {quote(cwd)} || exit 1", f"exec {invocation}", "}"))
             command = f"/bin/sh {quote(str(script))}"
 
         fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1194,7 +1325,7 @@ class TerminalService:
             return {"shells": shells, "default": self.default_shell_id(),
                     "herdr_codeg_panes": int(any(item["id"] == "herdr" and item["available"]
                                                  for item in shells)),
-                    "runtime_agent_start": True, "herdr_native_agent_start": 1, **herdr_capabilities()}
+                    "runtime_agent_start": True, **herdr_capabilities()}
         handler = getattr(self, action, None)
         if action not in {"start", "write", "poll", "resize", "stop", "theme"} or not callable(handler):
             raise ValueError("unsupported terminal action")

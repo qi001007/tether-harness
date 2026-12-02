@@ -1,7 +1,6 @@
 "use client"
 
 import {
-  Activity,
   Columns2,
   PanelBottom,
   Terminal,
@@ -32,8 +31,6 @@ import { useIsMac } from "@/hooks/use-is-mac"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useZoomLevel } from "@/hooks/use-appearance"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
-import { tetherPickMode } from "@/lib/tether-folder-pick"
-import { herdrCapabilityMessage, useHerdrCapability } from "@/lib/terminal/herdr"
 import { rightChromeClusterWidth } from "@/lib/window-chrome"
 
 /**
@@ -57,7 +54,7 @@ export function RightEdgeChrome() {
   const { isConversations } = useWorkbenchRoute()
   const { isOpen: auxPanelOpen, toggle: toggleAuxPanel } = useAuxPanelContext()
   const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
-  const { openTerminalTab, openSplitTerminals, openHerdrTab } = useTabActions()
+  const { openTerminalTab, openSplitTerminals } = useTabActions()
   const activeAgentType = useTabStore(
     (state) =>
       state.tabs.find((tab) => tab.id === state.activeTabId)?.agentType ??
@@ -67,9 +64,6 @@ export function RightEdgeChrome() {
   const isMac = useIsMac()
   const { shortcuts } = useShortcutSettings()
   const { zoomLevel } = useZoomLevel()
-  const embedded = tetherPickMode() !== ""
-  const herdrCapability = useHerdrCapability(embedded)
-  const herdrStatus = herdrCapabilityMessage(herdrCapability, isZh)
   const terminalActions = useTranslations("TetherAgentHome.actions")
 
   return (
@@ -156,22 +150,6 @@ export function RightEdgeChrome() {
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            {embedded && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="tether-toolbar-tone h-6 w-6 hover:bg-foreground/10 hover:text-foreground/80 dark:hover:bg-foreground/10"
-                disabled={!activeFolder || herdrCapability !== "ready"}
-                title={herdrStatus ? `Herdr · ${herdrStatus}` : "Herdr"}
-                aria-label="Herdr"
-                onClick={() => {
-                  if (!activeFolder) return
-                  void openHerdrTab(activeFolder.id, activeFolder.path, activeAgentType)
-                }}
-              >
-                <Activity className={TETHER_TOOLBAR_ICON_CLASS} strokeWidth={1.75} />
-              </Button>
-            )}
             <Button
               variant="ghost"
               size="icon"

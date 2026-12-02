@@ -13,6 +13,7 @@ import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useWorkspaceActions } from "@/contexts/workspace-context"
 import { useSortedAvailableAgents } from "@/hooks/use-sorted-available-agents"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
+import { canSyncProjectTerminals } from "@/lib/terminal/herdr"
 import {
   dropParkedFolderGroupViews,
   pruneOrphanDraftsOnce,
@@ -136,6 +137,28 @@ export function TabProvider({ children }: TabProviderProps) {
 
   // Hydrate from persisted opened_tabs on mount.
   useEffect(() => useTabStore.getState().hydrate(), [])
+
+  useEffect(() => {
+    if (!foldersHydrated || !tabsHydrated || !canSyncProjectTerminals()) return
+    let refreshing = false
+    const refresh = (publishLocal = false) => {
+      if (refreshing) return
+      refreshing = true
+      void useTabStore.getState().syncProjectTerminals(publishLocal).finally(() => { refreshing = false })
+    }
+    const refreshVisible = () => {
+      if (document.visibilityState === "visible") refresh()
+    }
+    refresh(true)
+    const timer = setInterval(refreshVisible, 12_000)
+    document.addEventListener("visibilitychange", refreshVisible)
+    const offReconnect = onTransportReconnect(() => refresh(true))
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", refreshVisible)
+      offReconnect?.()
+    }
+  }, [foldersHydrated, tabsHydrated])
 
   // Debounced compare-and-set save + broadcast.
   useEffect(() => {

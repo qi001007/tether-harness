@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   agentType: "deepseek" as AgentType,
   openTerminalTab: vi.fn(),
   openSplitTerminals: vi.fn(),
-  openHerdrTab: vi.fn(),
 }))
 
 vi.mock("@/contexts/active-folder-context", () => ({
@@ -39,11 +38,6 @@ vi.mock("@/hooks/use-shortcut-settings", () => ({
   useShortcutSettings: () => ({ shortcuts: { toggle_terminal: "mod+j", toggle_aux_panel: "mod+b" } }),
 }))
 vi.mock("@/hooks/use-appearance", () => ({ useZoomLevel: () => ({ zoomLevel: 100 }) }))
-vi.mock("@/lib/tether-folder-pick", () => ({ tetherPickMode: () => "hash" }))
-vi.mock("@/lib/terminal/herdr", () => ({
-  useHerdrCapability: () => "ready",
-  herdrCapabilityMessage: () => undefined,
-}))
 
 function chrome() {
   return (
@@ -53,11 +47,10 @@ function chrome() {
   )
 }
 
-it("opens a plain shell and exposes Herdr separately for an ACP-only agent", async () => {
+it("opens a plain shell for an ACP-only agent and leaves Herdr in the project", async () => {
   const user = userEvent.setup()
   render(chrome())
-  await user.click(screen.getByRole("button", { name: "Herdr" }))
-  expect(mocks.openHerdrTab).toHaveBeenCalledWith(1, "/repo", "deepseek")
+  expect(screen.queryByRole("button", { name: "Herdr" })).not.toBeInTheDocument()
 
   await user.click(screen.getByRole("button", { name: /terminal/i }))
   expect(screen.getByRole("menuitem", { name: "Agent Terminal" })).toHaveAttribute("aria-disabled", "true")

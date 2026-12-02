@@ -3,6 +3,21 @@ import { createUiControls } from './ui-controls.js'
 
 const CROP_VIEW = 240
 const AVATAR_OUTPUT = 256
+const STANDARD_SHELLS = ['system', 'pwsh', 'powershell', 'cmd', 'bash', 'zsh']
+
+export function readCodegPreferenceOverrides(storage) {
+  const result = {}
+  try {
+    storage = storage || window.localStorage
+    const shell = storage.getItem('tether.defaultShell')?.trim()
+    if (shell) result.defaultShell = shell === 'system' || shell === 'auto' ? null : shell
+    const color = storage.getItem('tether.colorizeCommandOutput')
+    if (color === '0' || color === '1') result.colorizeCommandOutput = color === '1'
+    const notifications = storage.getItem('tether.notifications')
+    if (notifications === '0' || notifications === '1') result.desktopNotifications = notifications === '1'
+  } catch (_) { /* unavailable storage does not override a target */ }
+  return result
+}
 // Herdr 0.9.5's runtime diagnostics list the presets and their light variants.
 const HERDR_THEMES = [
   'catppuccin', 'catppuccin-latte', 'terminal', 'tokyo-night', 'tokyo-night-day',
@@ -56,6 +71,7 @@ export function createSettingsPanel(React) {
     server = '', adminPortalUrl = '', onOpenAdminConsole, connection = {}, device = {}, versions = {}, update = null, dsh = null, dshBusy = '',
     onDshStart, onDshInstall, extraSections = [],
     onRefreshConnection, onConfigureConnection, onOpenNetworkLinks, onOpenRelay, onOpenDelegationSettings, onOpenEditorSettings,
+    onOpenAgentPreferences, terminalPreferencesTarget, terminalPreferencesPost,
     onRestartNode, onLogout, onPasswordChanged, passwordChangeAvailable = true,
     accountSignedIn = true, uninstallAvailable = false, onOpenInstalledApps, permissionsDevicePicker,
     renderDevicePermissions = null, standalone = false, closeRequested = false, windowControls = null, windowMaximized = false }) {
@@ -120,9 +136,8 @@ export function createSettingsPanel(React) {
     const [fontScalePref, setFontScalePref] = React.useState(() => {
       try { const v = Number(localStorage.getItem('tether.fontScale')); return Number.isFinite(v) && v >= 80 ? v : 100 } catch (_) { return 100 }
     })
-    const [desktopNotifications, setDesktopNotifications] = React.useState(() => {
-      try { return localStorage.getItem('tether.notifications') !== '0' } catch (_) { return true }
-    })
+    const [desktopNotifications, setDesktopNotifications] = React.useState(
+      () => readCodegPreferenceOverrides().desktopNotifications)
     const [closeBehavior, setCloseBehavior] = React.useState(() => {
       try {
         const raw = localStorage.getItem('tether.closeBehavior') || 'minimize'
@@ -130,14 +145,40 @@ export function createSettingsPanel(React) {
       } catch (_) { return 'minimize' }
     })
     const [defaultShell, setDefaultShell] = React.useState(() => {
-      try {
-        const raw = localStorage.getItem('tether.defaultShell') || 'system'
-        return raw === 'auto' ? 'system' : raw
-      } catch (_) { return 'system' }
+      const value = readCodegPreferenceOverrides().defaultShell
+      return value === null ? 'system' : value
     })
-    const [colorizeCommandOutput, setColorizeCommandOutput] = React.useState(() => {
-      try { return localStorage.getItem('tether.colorizeCommandOutput') !== '0' } catch (_) { return true }
-    })
+    const [customShell, setCustomShell] = React.useState(
+      () => defaultShell && !STANDARD_SHELLS.includes(defaultShell) ? defaultShell : null)
+    const saveDefaultShell = (next) => {
+      setDefaultShell(next)
+      try { localStorage.setItem('tether.defaultShell', next) } catch (_) { /* storage unavailable */ }
+      emitSettingsSync({ defaultShell: next === 'system' ? null : next })
+    }
+    const [colorizeCommandOutput, setColorizeCommandOutput] = React.useState(
+      () => readCodegPreferenceOverrides().colorizeCommandOutput)
+    const [targetTerminalPrefs, setTargetTerminalPrefs] = React.useState(null)
+    React.useEffect(() => {
+      if (!open || section !== 'general' || !terminalPreferencesTarget || !terminalPreferencesPost
+          || (defaultShell !== undefined && colorizeCommandOutput !== undefined)) return
+      let active = true
+      const target = terminalPreferencesTarget
+      terminalPreferencesPost('/api/devices/' + encodeURIComponent(target) + '/fs/agents_terminal_preferences', {})
+        .then((receipt) => {
+          if (!active) return
+          if (receipt?.device_id === target && typeof receipt.colorize_command_output === 'boolean') {
+            setTargetTerminalPrefs(receipt)
+          } else {
+            setTargetTerminalPrefs({ device_id: target, unavailable: true })
+          }
+        }).catch(() => {
+          if (active) setTargetTerminalPrefs({ device_id: target, unavailable: true })
+        })
+      return () => { active = false }
+    }, [open, section, terminalPreferencesTarget, terminalPreferencesPost, defaultShell, colorizeCommandOutput])
+    const targetRead = targetTerminalPrefs?.device_id === terminalPreferencesTarget ? targetTerminalPrefs : null
+    const targetTerminal = targetRead?.unavailable ? null : targetRead
+    const inheritedUnavailable = targetRead?.unavailable ? '沿用目标 · 当前值不可读' : '沿用目标 · 待读取'
     const [adminOpening, setAdminOpening] = React.useState(false)
     const [adminError, setAdminError] = React.useState('')
     const navRef = React.useRef(null)
@@ -158,6 +199,15 @@ export function createSettingsPanel(React) {
         }
       } catch (_) { /* ignore sync errors */ }
     }, [])
+    const saveCodegBooleanPreference = (next, setter, storageKey, payloadKey) => {
+      const enabled = next === 'inherit' ? undefined : next === 'on'
+      setter(enabled)
+      try {
+        if (enabled === undefined) localStorage.removeItem(storageKey)
+        else localStorage.setItem(storageKey, enabled ? '1' : '0')
+      } catch (_) { /* storage unavailable */ }
+      emitSettingsSync(enabled === undefined ? {} : { [payloadKey]: enabled })
+    }
     const layoutRef = React.useRef(null)
     const [narrowLayout, setNarrowLayout] = React.useState(false)
     React.useEffect(() => {
@@ -854,11 +904,16 @@ export function createSettingsPanel(React) {
       h('div', { style: settingGroupStyle },
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '桌面通知提醒'),
-          toggle(desktopNotifications, (next) => {
-            setDesktopNotifications(next)
-            try { localStorage.setItem('tether.notifications', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
-            emitSettingsSync({ desktopNotifications: next })
-          }, '桌面通知提醒')),
+          h(StyledSelect, {
+            value: desktopNotifications === undefined ? 'inherit' : desktopNotifications ? 'on' : 'off',
+            ariaLabel: '桌面通知提醒',
+            options: [
+              { value: 'inherit', label: '沿用工作台设置' },
+              { value: 'on', label: '开启' },
+              { value: 'off', label: '关闭' }
+            ],
+            onChange: (next) => saveCodegBooleanPreference(next, setDesktopNotifications, 'tether.notifications', 'desktopNotifications')
+          })),
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '关闭窗口行为'),
           h(SegmentedControl, {
@@ -878,29 +933,67 @@ export function createSettingsPanel(React) {
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '默认终端 Shell'),
           h(StyledSelect, {
-            value: defaultShell,
+            value: customShell === null ? defaultShell || 'inherit' : 'custom',
             ariaLabel: '默认终端 Shell',
             options: [
+              { value: 'inherit', label: targetTerminal
+                ? '沿用目标：' + (targetTerminal.default_shell || '系统默认')
+                : inheritedUnavailable },
               { value: 'system', label: '系统默认' },
               { value: 'pwsh', label: 'PowerShell 7' },
               { value: 'powershell', label: 'Windows PowerShell' },
               { value: 'cmd', label: 'CMD' },
               { value: 'bash', label: 'Bash' },
-              { value: 'zsh', label: 'Zsh' }
+              { value: 'zsh', label: 'Zsh' },
+              { value: 'custom', label: '自定义路径' }
             ],
             onChange: (next) => {
-              setDefaultShell(next)
-              try { localStorage.setItem('tether.defaultShell', next) } catch (_) { /* storage unavailable */ }
-              emitSettingsSync({ defaultShell: next === 'system' ? null : next })
+              if (next === 'custom') setCustomShell('')
+              else if (next === 'inherit') {
+                setCustomShell(null)
+                setDefaultShell(undefined)
+                try { localStorage.removeItem('tether.defaultShell') } catch (_) { /* storage unavailable */ }
+                emitSettingsSync({})
+              }
+              else {
+                setCustomShell(null)
+                saveDefaultShell(next)
+              }
             }
           })),
+        customShell !== null && h('div', { style: settingRowStyle },
+          h('input', {
+            'aria-label': '终端 Shell 可执行文件路径', placeholder: '可执行文件绝对路径',
+            value: customShell,
+            onChange: (event) => setCustomShell(event.target.value),
+            style: field
+          }),
+          h('button', {
+            type: 'button',
+            disabled: !/^(?:[A-Za-z]:[\\/]|[\\]{2}|\/)[^\r\n\0]+$/.test(customShell.trim()),
+            onClick: () => saveDefaultShell(customShell.trim()),
+            style: secondary
+          }, '保存')),
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '命令输出着色'),
-          toggle(colorizeCommandOutput, (next) => {
-            setColorizeCommandOutput(next)
-            try { localStorage.setItem('tether.colorizeCommandOutput', next ? '1' : '0') } catch (_) { /* storage unavailable */ }
-            emitSettingsSync({ colorizeCommandOutput: next })
-          }, '命令输出着色')),
+          h(StyledSelect, {
+            value: colorizeCommandOutput === undefined ? 'inherit' : colorizeCommandOutput ? 'on' : 'off',
+            ariaLabel: '命令输出着色',
+            options: [
+              { value: 'inherit', label: targetTerminal
+                ? '沿用目标：' + (targetTerminal.colorize_command_output ? '已开启' : '已关闭')
+                : inheritedUnavailable },
+              { value: 'on', label: '开启' },
+              { value: 'off', label: '关闭' }
+            ],
+            onChange: (next) => saveCodegBooleanPreference(next, setColorizeCommandOutput,
+              'tether.colorizeCommandOutput', 'colorizeCommandOutput')
+          })),
+        onOpenAgentPreferences && h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, '多 Agent 提及与提醒'),
+          h('button', {
+            type: 'button', onClick: onOpenAgentPreferences, style: secondary
+          }, '设置')),
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '终端与编辑器 · 本机显示偏好'),
           h('button', {

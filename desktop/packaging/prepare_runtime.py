@@ -727,6 +727,8 @@ def main() -> int:
         if not (codeg_web / required_page).is_file():
             raise ValueError(f"pinned Codeg UI export is missing {required_page}")
     copy_tree(codeg_web, agents_runtime / "web")
+    for module in ("work-mode.cjs", "super-work.cjs"):
+        shutil.copy2(ROOT / "tether/node/bin/agents-runtime" / module, agents_runtime / module)
     herdr_source = args.herdr_runtime.resolve()
     herdr_required = {
         "windows-x64": ["herdr.exe", "conpty/conpty.dll", "conpty/x64/OpenConsole.exe", "conpty/arm64/OpenConsole.exe", "conpty/herdr-conpty.json"],
@@ -780,7 +782,7 @@ def main() -> int:
                     copy_tree(extracted, destination)
                 if component_name == "codeg":
                     suffix = ".exe" if args.target.startswith("windows") else ""
-                    names = {"codeg-server" + suffix, "codeg-mcp" + suffix, "codeg-computer-helper" + suffix}
+                    names = {"codeg-server" + suffix, "codeg-cli" + suffix, "codeg-mcp" + suffix, "codeg-computer-helper" + suffix}
                     found = set()
                     for binary in extracted.rglob("*"):
                         if binary.is_file() and binary.name in names:

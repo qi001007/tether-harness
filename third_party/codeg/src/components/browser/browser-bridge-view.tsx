@@ -1,20 +1,22 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Copy, ExternalLink, Loader2, RotateCw } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import type { BrowserWorkspaceTab } from "@/contexts/workspace-context"
+import { useOptionalWorkspaceActions, type BrowserWorkspaceTab } from "@/contexts/workspace-context"
 import {
   bridgeClose,
   bridgeEntryUrl,
   bridgeOpen,
   bridgeOrigin,
   fragmentOf,
+  isBridgeableUrl,
   probeBridge,
   type BridgeGrant,
 } from "@/lib/browser/browser-bridge"
+import { isBlankPageUrl, isLoopbackOrPrivateHost } from "@/lib/browser/browser-url"
 import { browserTabBackendId } from "@/lib/file-tab-id"
 import { openExternalTab } from "@/lib/link-open"
 import { copyTextToClipboard, randomUUID } from "@/lib/utils"
@@ -25,6 +27,53 @@ import { BrowserDeviceStage } from "./browser-device-stage"
 // The desktop toolbar's own button shape: this row stands in the same place,
 // under the same tab strip.
 import { ICON_BTN } from "./browser-toolbar-buttons"
+import { normalizeTypedAddress } from "./browser-toolbar"
+
+type BrowserSurfaceMessage = { id: string; url: string; rect: {
+  x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number
+} }
+type TetherBrowserSurface = {
+  show(message: BrowserSurfaceMessage): void
+  hide(id: string): void
+}
+declare global {
+  interface Window {
+    __tetherBrowserSurface?: TetherBrowserSurface
+  }
+}
+
+function PublicBrowserSurface({ bridge, id, url }: { bridge: TetherBrowserSurface; id: string; url: string }) {
+  const anchor = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const element = anchor.current
+    if (!element) return
+    let frame = 0
+    const update = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const { x, y, width, height } = element.getBoundingClientRect()
+        if (!width || !height) {
+          bridge.hide(id)
+          return
+        }
+        bridge.show({ id, url, rect: { x, y, width, height,
+          viewportWidth: window.innerWidth, viewportHeight: window.innerHeight } })
+      })
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    observer.observe(document.documentElement)
+    window.addEventListener("resize", update)
+    update()
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      window.removeEventListener("resize", update)
+      bridge.hide(id)
+    }
+  }, [bridge, id, url])
+  return <div ref={anchor} className="absolute inset-0" />
+}
 
 /** The frame keeps its origin (this target's own, shared with nothing) and
  *  never navigates the workbench. */
@@ -45,6 +94,14 @@ function messageOf(error: unknown): string {
   return String(error)
 }
 
+function parseAddress(url: string): URL | null {
+  try {
+    return new URL(url)
+  } catch {
+    return null
+  }
+}
+
 /**
  * The web-mode body of a browser tab: a dev server on the codeg host shown
  * through the port bridge in an iframe. Each attempt (a mount, a reload, a
@@ -58,8 +115,21 @@ function messageOf(error: unknown): string {
  */
 export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
   const t = useTranslations("Browser.bridge")
+  const toolbar = useTranslations("Browser.toolbar")
+  const zh = useLocale().startsWith("zh")
+  const setWebBrowserTabUrl = useOptionalWorkspaceActions()?.setWebBrowserTabUrl
   const url = tab.browser.initialUrl
   const tabId = browserTabBackendId(tab.id) ?? tab.id
+  const blank = isBlankPageUrl(url)
+  const bridgeable = isBridgeableUrl(url)
+  const parsed = !blank && !bridgeable ? parseAddress(url) : null
+  const publicPage = parsed && /^https?:$/.test(parsed.protocol) && !parsed.username && !parsed.password &&
+    parsed.hostname.includes(".") && !isLoopbackOrPrivateHost(parsed.hostname)
+  const [nativeSurface, setNativeSurface] = useState<TetherBrowserSurface>()
+  const [typed, setTyped] = useState<{ address: string; text: string }>()
+  const [editing, setEditing] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => { setNativeSurface(window.__tetherBrowserSurface) }, [])
   const setCustomSize = useBrowserTabCustomSize(tab.id)
   const [attempt, setAttempt] = useState(0)
   // The outcome is stamped with the attempt it belongs to; a new attempt
@@ -76,6 +146,7 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
       : { kind: "opening" }
 
   useEffect(() => {
+    if (!bridgeable) return
     let cancelled = false
     const settle = (phase: Phase) => {
       if (!cancelled) setOutcome({ attempt, url, phase })
@@ -112,10 +183,27 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
       const release = () => bridgeClose(holdId).catch(() => {})
       void opening.then(release, release)
     }
-  }, [url, tabId, attempt])
+  }, [url, tabId, attempt, bridgeable])
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const text = typed?.address === url ? typed.text : blank ? "" : url
+    if (!text.trim()) return
+    const next = normalizeTypedAddress(text)
+    const address = next ? new URL(next) : null
+    if (!address || address.username || address.password) {
+      toast.error(toolbar("invalidUrl"))
+      return
+    }
+    if (next === url) setAttempt((n) => n + 1)
+    else if (next) setWebBrowserTabUrl?.(tab.id, next)
+    setEditing(false)
+    inputRef.current?.blur()
+  }
 
   const src =
-    phase.kind === "ready" || phase.kind === "unreachable" ? phase.src : null
+    bridgeable && (phase.kind === "ready" || phase.kind === "unreachable") ? phase.src
+      : publicPage ? url : null
 
   const copyAddress = async () => {
     const ok = await copyTextToClipboard(url)
@@ -129,16 +217,28 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
           a browser tab has no title header above it, so this is the file
           column's top row (see `file-workspace-header.tsx`). */}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 px-2 text-xs">
-        <span
-          className="min-w-0 flex-1 truncate px-1 text-muted-foreground"
-          title={url}
-        >
-          {url}
-        </span>
-        <BrowserDeviceMenu tab={tab} />
+        <form onSubmit={submit} className="min-w-0 flex-1">
+          <input ref={inputRef} value={editing && typed?.address === url ? typed.text : blank ? "" : url}
+            onChange={(event) => setTyped({ address: url, text: event.target.value })}
+            onFocus={(event) => {
+              setTyped({ address: url, text: blank ? "" : url })
+              setEditing(true)
+              event.currentTarget.select()
+            }}
+            onBlur={() => setEditing(false)}
+            autoFocus={blank}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder={toolbar("addressPlaceholder")}
+            aria-label={toolbar("addressPlaceholder")}
+            className="h-7 w-full min-w-0 rounded-md bg-muted/40 px-2 outline-none focus:ring-1 focus:ring-ring"
+          />
+        </form>
+        {bridgeable && <BrowserDeviceMenu tab={tab} />}
         <button
           type="button"
           className={ICON_BTN}
+          disabled={blank}
           onClick={() => setAttempt((n) => n + 1)}
           title={t("reload")}
           aria-label={t("reload")}
@@ -160,6 +260,7 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
         <button
           type="button"
           className={ICON_BTN}
+          disabled={blank}
           onClick={() => void copyAddress()}
           title={t("copyAddress")}
           aria-label={t("copyAddress")}
@@ -168,7 +269,18 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
         </button>
       </div>
       <div className="relative min-h-0 flex-1">
-        {phase.kind === "opening" ? (
+        {publicPage && nativeSurface && (
+          <PublicBrowserSurface bridge={nativeSurface} id={tabId + ":" + attempt} url={url} />
+        )}
+        {!blank && !bridgeable && (!publicPage || !nativeSurface) && (
+          <Notice title={publicPage
+            ? (zh ? "请在系统浏览器打开" : "Open in your browser")
+            : (zh ? "目标地址无法预览" : "Address unavailable")}
+            body={publicPage
+              ? (zh ? "网页版支持预览目标设备的 localhost 服务。" : "The web app previews localhost services on the target device.")
+              : (zh ? "请使用目标设备的 HTTP localhost 地址。" : "Use an HTTP localhost address on the target device.")} />
+        )}
+        {bridgeable && phase.kind === "opening" ? (
           <div
             role="status"
             className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground"
@@ -177,7 +289,7 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
             {t("opening")}
           </div>
         ) : null}
-        {phase.kind === "ready" ? (
+        {bridgeable && phase.kind === "ready" ? (
           <BrowserDeviceStage
             device={tab.browser.device ?? "desktop"}
             onCustomSize={setCustomSize}
@@ -211,7 +323,7 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
             )}
           </BrowserDeviceStage>
         ) : null}
-        {phase.kind === "unreachable" ? (
+        {bridgeable && phase.kind === "unreachable" ? (
           <Notice
             title={t("unreachableTitle")}
             // Two ways of reaching the bridge, two things to check: a port
@@ -229,7 +341,7 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
             }}
           />
         ) : null}
-        {phase.kind === "error" ? (
+        {bridgeable && phase.kind === "error" ? (
           <Notice title={t("errorTitle")} body={phase.message} />
         ) : null}
       </div>

@@ -172351,9 +172351,566 @@ if (typeof document !== "undefined" && !document.getElementById("tether-monaco-7
   document.head.appendChild(style2);
 }
 
+// ../../third_party/codeg/src/lib/tether-tab-motion.mjs
+var TAB_MOTION_EASE = (
+  /** @type {const} */
+  [0.22, 1, 0.36, 1]
+);
+var TAB_MOTION_MS = 150;
+var TAB_MOTION_EASING = "cubic-bezier(" + TAB_MOTION_EASE.join(", ") + ")";
+function tabLayoutTransition(reducedMotion) {
+  return { layout: { duration: reducedMotion ? 0 : 0.12, ease: TAB_MOTION_EASE } };
+}
+var TAB_MOTION_CSS = `
+  :is(.tether-tab-strip, .tether-tabbar) {
+    --ease-physics: ${TAB_MOTION_EASING};
+    --tether-tab-duration: ${TAB_MOTION_MS}ms;
+    --tether-tab-width: 12rem;
+    --tether-tab-top-radius: var(--radius, 0.625rem);
+    --tether-tab-corner: 0.5rem;
+    --tether-tab-corner-inner: 0.4375rem;
+    display: flex;
+    min-width: 0;
+    overflow: hidden;
+    padding-top: 0.375rem;
+    box-sizing: border-box;
+  }
+  .tether-tab-strip-items {
+    box-sizing: border-box;
+    display: flex;
+    min-width: 0;
+    overflow: hidden;
+    isolation: isolate;
+    padding-inline: var(--tether-tab-corner);
+  }
+  .browser-tab-item {
+    position: relative;
+    flex: 0 1 var(--tether-tab-width);
+    min-width: 0;
+  }
+  .browser-tab-content {
+    box-sizing: border-box;
+    display: flex;
+    position: relative;
+    align-items: center;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    gap: 0.375rem;
+    padding: 0 0.5rem 0.375rem;
+    border-radius: var(--tether-tab-top-radius) var(--tether-tab-top-radius) 0 0;
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+  .browser-tab-item[data-active="true"] .browser-tab-content {
+    padding-right: 1.5rem;
+  }
+  .browser-tab-follow-clip {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    gap: inherit;
+  }
+  .browser-tab-follow {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    width: 100%;
+    min-width: 0;
+  }
+  .browser-tab-label {
+    --tether-tab-label-mask: linear-gradient(to right, #000 calc(100% - 0.75rem), transparent);
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    padding-right: 0.75rem;
+    box-sizing: border-box;
+    -webkit-mask-image: var(--tether-tab-label-mask);
+    mask-image: var(--tether-tab-label-mask);
+  }
+  .browser-tab-item:not([data-active="true"]) .browser-tab-content:hover .browser-tab-label {
+    --tether-tab-label-mask: linear-gradient(to right, #000 calc(100% - 1.75rem), transparent calc(100% - 1rem));
+  }
+  .browser-tab-item:not([data-active="true"]) .browser-tab-content:hover .browser-tab-follow-clip {
+    clip-path: inset(0 1rem 0 0);
+  }
+  .browser-tab-close {
+    position: absolute;
+    top: 0;
+    right: 0.5rem;
+    bottom: 0.375rem;
+    margin-block: auto;
+    display: grid;
+    place-items: center;
+    width: 1rem;
+    height: 1rem;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    color: inherit;
+    background: transparent;
+  }
+  .browser-tab-close:hover {
+    background: var(--tether-tab-close-hover, color-mix(in oklab, var(--foreground) 10%, transparent));
+  }
+  .browser-tab-seat {
+    position: absolute;
+    inset: auto 0 0;
+    height: var(--tether-tab-corner);
+    pointer-events: none;
+    opacity: 0;
+  }
+  .browser-tab-item[data-active="true"] .browser-tab-seat {
+    opacity: 1;
+  }
+  .browser-tab-seat::before,
+  .browser-tab-seat::after {
+    --tether-tab-seat-mask: radial-gradient(circle at var(--tab-seat-origin),
+      transparent var(--tether-tab-corner-inner), #000 var(--tether-tab-corner));
+    content: "";
+    position: absolute;
+    bottom: 0;
+    width: var(--tether-tab-corner);
+    height: var(--tether-tab-corner);
+    background-color: var(--tether-tab-surface, var(--background));
+    -webkit-mask-image: var(--tether-tab-seat-mask);
+    mask-image: var(--tether-tab-seat-mask);
+  }
+  .browser-tab-seat::before {
+    left: calc(-1 * var(--tether-tab-corner));
+    --tab-seat-origin: top left;
+  }
+  .browser-tab-seat::after {
+    right: calc(-1 * var(--tether-tab-corner));
+    --tab-seat-origin: top right;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .tether-tab-reveal { animation: tether-tab-reveal ${TAB_MOTION_MS}ms ${TAB_MOTION_EASING}; }
+    .tether-dock-enter { animation: tether-dock-reveal ${TAB_MOTION_MS}ms ${TAB_MOTION_EASING}; }
+    .tether-dock-grip > span { transition: opacity ${TAB_MOTION_MS}ms ${TAB_MOTION_EASING}; }
+    .browser-tab-seat {
+      transition: opacity var(--tether-tab-duration) ease;
+    }
+  }
+  @keyframes tether-tab-reveal { from { opacity: 0; } }
+  @keyframes tether-dock-reveal { from { opacity: 0; transform: translateY(6px); } }
+`;
+
+// src/design-tokens.js
+var TYPOGRAPHY_SCALE = Object.freeze({
+  fontSans: '"Inter Variable", system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
+  fontMono: '"JetBrains Mono Variable", "Geist Mono Variable", ui-monospace, SFMono-Regular, Consolas, monospace',
+  xs: "11px",
+  sm: "12.5px",
+  base: "13.5px",
+  titleSm: "15px",
+  titleLg: "18px",
+  lineHeights: Object.freeze({
+    xs: 1.4,
+    sm: 1.45,
+    base: 1.5,
+    titleSm: 1.35,
+    titleLg: 1.3
+  }),
+  weights: Object.freeze({
+    body: 400,
+    medium: 500,
+    semibold: 600,
+    bold: 650
+  }),
+  tabularNums: "tabular-nums"
+});
+var ICON_METRICS = Object.freeze({
+  viewBox: "0 0 24 24",
+  strokeWidth: 1.75,
+  strokeForSize(size = 16) {
+    if (size >= 20) return 1.6;
+    if (size <= 13) return 2;
+    return 1.75;
+  },
+  sizes: Object.freeze({
+    micro: 13,
+    control: 15,
+    nav: 18,
+    entity: 20,
+    hero: 24
+  })
+});
+var SPACING_SCALE = Object.freeze({
+  1: 4,
+  2: 8,
+  3: 12,
+  4: 16,
+  6: 24,
+  8: 32
+});
+var RADIUS_SCALE = Object.freeze({
+  sm: 6,
+  md: 10,
+  lg: 16,
+  pill: 999
+});
+var MOTION_TOKENS = Object.freeze({
+  ease: TAB_MOTION_EASING,
+  fast: TAB_MOTION_MS + "ms",
+  normal: "200ms"
+});
+var FEEDBACK_DURATIONS = Object.freeze({
+  success: 2500,
+  info: 3e3,
+  warning: 6e3,
+  error: 12e3
+});
+var SURFACE_PALETTES = Object.freeze({
+  light: Object.freeze({
+    shell: "#F2F4F7",
+    sidebar: "#F5F6F8",
+    canvas: "#FFFFFF",
+    card: "#F8F9FB",
+    elevated: "rgba(255,255,255,0.84)",
+    ink: "#101828",
+    sub: "#475467",
+    mute: "#667085"
+  }),
+  dark: Object.freeze({
+    shell: "#121418",
+    sidebar: "#16191F",
+    canvas: "#1B1E24",
+    card: "#20242C",
+    elevated: "#252931",
+    ink: "#E6E8EC",
+    sub: "#9CA3AF",
+    mute: "#6B7280"
+  })
+});
+var OS_NODE_PALETTE = Object.freeze({
+  center: Object.freeze({
+    color: "#121418",
+    bgLight: "#121418",
+    bgDark: "#121418",
+    rim: "rgba(255,255,255,0.22)",
+    textLight: "#FFFFFF",
+    textDark: "#FFFFFF",
+    ink: "#FFFFFF"
+  }),
+  windows: Object.freeze({
+    color: "#2563EB",
+    bgLight: "rgba(37,99,235,0.12)",
+    bgDark: "rgba(59,130,246,0.22)",
+    rim: "rgba(96,165,250,0.38)",
+    textLight: "#1E3A8A",
+    textDark: "#DBEAFE"
+  }),
+  linux: Object.freeze({
+    color: "#D97706",
+    bgLight: "rgba(217,119,6,0.13)",
+    bgDark: "rgba(245,158,11,0.22)",
+    rim: "rgba(251,191,36,0.38)",
+    textLight: "#78350F",
+    textDark: "#FEF3C7"
+  }),
+  mac: Object.freeze({
+    color: "#7C3AED",
+    bgLight: "rgba(124,58,237,0.12)",
+    bgDark: "rgba(167,139,250,0.22)",
+    rim: "rgba(196,181,253,0.38)",
+    textLight: "#4C1D95",
+    textDark: "#EDE9FE"
+  }),
+  offline: Object.freeze({
+    color: "#667085",
+    bgLight: "rgba(102,112,133,0.10)",
+    bgDark: "rgba(107,114,128,0.18)",
+    rim: "rgba(148,163,184,0.28)",
+    textLight: "#475467",
+    textDark: "#9CA3AF"
+  })
+});
+var LIQUID_GLASS_STYLE = Object.freeze({
+  backdropFilter: "blur(16px) saturate(165%)",
+  WebkitBackdropFilter: "blur(16px) saturate(165%)",
+  boxShadow: "0 10px 28px -6px rgba(16,24,40,0.16), inset 0 1px 0 rgba(255,255,255,0.55)",
+  darkBoxShadow: "0 12px 32px -6px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.14)",
+  highlightInset: "inset 0 1px 0 rgba(255,255,255,0.55)",
+  darkHighlightInset: "inset 0 1px 0 rgba(255,255,255,0.14)",
+  border: "1px solid rgba(255,255,255,0.45)",
+  darkBorder: "1px solid rgba(255,255,255,0.12)"
+});
+var DIALOG_TOKENS = Object.freeze({
+  enterMs: 180,
+  exitMs: 140,
+  enter: "180ms",
+  exit: "140ms",
+  ease: TAB_MOTION_EASING,
+  radius: RADIUS_SCALE.lg,
+  cardRadius: RADIUS_SCALE.md,
+  controlRadius: RADIUS_SCALE.sm,
+  backdropLight: "rgba(15, 23, 42, 0.42)",
+  backdropDark: "rgba(8, 10, 14, 0.58)",
+  backdropFilter: "blur(6px)",
+  lightSurface: "rgba(255, 255, 255, 0.92)",
+  darkSurface: "rgba(37, 41, 49, 0.92)",
+  lightBorder: "rgba(16, 24, 40, 0.12)",
+  darkBorder: "rgba(255, 255, 255, 0.14)",
+  lightHighlight: "inset 0 1px 0 rgba(255, 255, 255, 0.72)",
+  darkHighlight: "inset 0 1px 0 rgba(255, 255, 255, 0.14)",
+  lightShadow: "0 24px 60px -12px rgba(16, 24, 40, 0.28), 0 4px 16px rgba(16, 24, 40, 0.10)",
+  darkShadow: "0 28px 64px -12px rgba(0, 0, 0, 0.62), 0 4px 16px rgba(0, 0, 0, 0.36)",
+  dangerFill: "#dc2626",
+  dangerHover: "#b91c1c",
+  dangerTextLight: "#b42318",
+  dangerTextDark: "#fca5a5"
+});
+var DESIGN_TOKENS = Object.freeze({
+  typography: TYPOGRAPHY_SCALE,
+  icons: ICON_METRICS,
+  spacing: SPACING_SCALE,
+  radius: RADIUS_SCALE,
+  motion: MOTION_TOKENS,
+  feedback: FEEDBACK_DURATIONS,
+  surfaces: SURFACE_PALETTES,
+  osNodes: OS_NODE_PALETTE,
+  liquidGlass: LIQUID_GLASS_STYLE,
+  dialog: DIALOG_TOKENS
+});
+var GLOBAL_SCROLLBAR_CSS = `
+  :root {
+    --tether-scrollbar-thumb: rgba(15, 23, 42, 0.22);
+    --tether-scrollbar-thumb-hover: rgba(15, 23, 42, 0.38);
+  }
+  [data-ds-dark-theme],
+  [data-theme="dark"],
+  .dark {
+    --tether-scrollbar-thumb: rgba(226, 232, 240, 0.24);
+    --tether-scrollbar-thumb-hover: rgba(226, 232, 240, 0.42);
+  }
+  *, .tether-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  *:hover, *:focus-within, .tether-scroll:hover, .tether-scroll:focus-within {
+    scrollbar-color: var(--tether-scrollbar-thumb) transparent;
+  }
+  *::-webkit-scrollbar,
+  .tether-scroll::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+  *::-webkit-scrollbar-track,
+  .tether-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb,
+  .tether-scroll::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 999px;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  *:hover::-webkit-scrollbar-thumb,
+  *:focus-within::-webkit-scrollbar-thumb,
+  .tether-scroll:hover::-webkit-scrollbar-thumb,
+  .tether-scroll:focus-within::-webkit-scrollbar-thumb {
+    background: var(--tether-scrollbar-thumb);
+  }
+  *::-webkit-scrollbar-thumb:hover,
+  .tether-scroll::-webkit-scrollbar-thumb:hover {
+    background: var(--tether-scrollbar-thumb-hover);
+  }
+  *::-webkit-scrollbar-corner,
+  .tether-scroll::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  .tether-sliding-indicator {
+    position: absolute;
+    left: 0;
+    top: 0;
+    pointer-events: none;
+    border-radius: var(--tether-radius-sm, 6px);
+    transition: transform var(--tether-duration-normal, 200ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+      width var(--tether-duration-normal, 200ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+      height var(--tether-duration-normal, 200ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+      opacity var(--tether-duration-fast, 150ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1));
+    will-change: transform;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tether-sliding-indicator {
+      transition: none;
+    }
+  }
+`;
+function injectGlobalScrollbarStyles(doc) {
+  const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+  if (!targetDoc || typeof targetDoc.getElementById !== "function" || !targetDoc.head) return false;
+  const styleId = "tether-global-scrollbar-styles";
+  let styleEl = targetDoc.getElementById(styleId);
+  if (!styleEl && typeof targetDoc.createElement === "function") {
+    styleEl = targetDoc.createElement("style");
+    styleEl.id = styleId;
+    styleEl.textContent = GLOBAL_SCROLLBAR_CSS;
+    targetDoc.head.appendChild(styleEl);
+    return true;
+  }
+  if (styleEl && styleEl.textContent !== GLOBAL_SCROLLBAR_CSS) {
+    styleEl.textContent = GLOBAL_SCROLLBAR_CSS;
+  }
+  return false;
+}
+function injectDesignTokenVars(rootEl) {
+  const target = rootEl || (typeof document !== "undefined" ? document.documentElement : null);
+  const vars = {
+    "--tether-font-sans": TYPOGRAPHY_SCALE.fontSans,
+    "--tether-font-mono": TYPOGRAPHY_SCALE.fontMono,
+    "--tether-text-xs": TYPOGRAPHY_SCALE.xs,
+    "--tether-text-sm": TYPOGRAPHY_SCALE.sm,
+    "--tether-text-base": TYPOGRAPHY_SCALE.base,
+    "--tether-text-title-sm": TYPOGRAPHY_SCALE.titleSm,
+    "--tether-text-title-lg": TYPOGRAPHY_SCALE.titleLg,
+    "--tether-space-1": SPACING_SCALE[1] + "px",
+    "--tether-space-2": SPACING_SCALE[2] + "px",
+    "--tether-space-3": SPACING_SCALE[3] + "px",
+    "--tether-space-4": SPACING_SCALE[4] + "px",
+    "--tether-space-6": SPACING_SCALE[6] + "px",
+    "--tether-space-8": SPACING_SCALE[8] + "px",
+    "--tether-radius-sm": RADIUS_SCALE.sm + "px",
+    "--tether-radius-md": RADIUS_SCALE.md + "px",
+    "--tether-radius-lg": RADIUS_SCALE.lg + "px",
+    "--tether-radius-pill": RADIUS_SCALE.pill + "px",
+    "--tether-ease": MOTION_TOKENS.ease,
+    "--tether-duration-fast": MOTION_TOKENS.fast,
+    "--tether-duration-normal": MOTION_TOKENS.normal,
+    "--tether-dialog-enter": DIALOG_TOKENS.enter,
+    "--tether-dialog-exit": DIALOG_TOKENS.exit,
+    "--tether-feedback-success": FEEDBACK_DURATIONS.success + "ms",
+    "--tether-feedback-info": FEEDBACK_DURATIONS.info + "ms",
+    "--tether-feedback-warning": FEEDBACK_DURATIONS.warning + "ms",
+    "--tether-feedback-error": FEEDBACK_DURATIONS.error + "ms",
+    "--tether-icon-stroke": String(ICON_METRICS.strokeWidth),
+    "--tether-glass-blur": LIQUID_GLASS_STYLE.backdropFilter
+  };
+  if (target && target.style && typeof target.style.setProperty === "function") {
+    for (const [name, value] of Object.entries(vars)) {
+      target.style.setProperty(name, value);
+    }
+  }
+  injectGlobalScrollbarStyles(target && target.ownerDocument ? target.ownerDocument : void 0);
+  return vars;
+}
+
+// src/tether-glyph.js
+var GLOBE_PATH = "M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0ZM2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20Z";
+var FOLDER_PATH = "M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z";
+var OPEN_FOLDER_PATH = "M2 18V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2M2 18l2.5-6.7A2 2 0 0 1 6.4 10H21a1 1 0 0 1 1 1.2l-2.1 7.3A2 2 0 0 1 18 20H4a2 2 0 0 1-2-2Z";
+var FILE_PATH = "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6";
+var CHEVRON_LEFT_PATH = "m15 18-6-6 6-6";
+var CHEVRON_RIGHT_PATH = "m9 18 6-6-6-6";
+var TETHER_GLYPHS = {
+  workspace: [FOLDER_PATH, "M12 11v5m4-5v5"],
+  files: [OPEN_FOLDER_PATH],
+  devices: [GLOBE_PATH],
+  shield: ["M12 22s7-2.5 9-8V5l-9-3-9 3v9c2 5.5 9 8 9 8Z"],
+  gear: [
+    "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z",
+    "M10 2h4l.6 2.6 1.7.7 2.2-1.4 2.8 2.8-1.4 2.2.7 1.7L23 11v2l-2.4.4-.7 1.7 1.4 2.2-2.8 2.8-2.2-1.4-1.7.7L14 22h-4l-.6-2.6-1.7-.7-2.2 1.4-2.8-2.8 1.4-2.2-.7-1.7L1 13v-2l2.4-.4.7-1.7-1.4-2.2 2.8-2.8 2.2 1.4 1.7-.7L10 2Z"
+  ],
+  user: ["M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2", "M16 7a4 4 0 1 0-8 0 4 4 0 0 0 8 0Z"],
+  monitor: ["M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z", "M8 21h8m-4-4v4"],
+  apps: ["M4 3h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z", "M16 3h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z", "M4 15h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Z", "M16 15h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Z"],
+  bot: ["M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM2 14h2m16 0h2m-7-1v2m-6-2v2"],
+  chat: ["M21 15a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z", "M7 8h10M7 12h7"],
+  refresh: ["M20 7a9 9 0 1 0 1 8m0-12v5h-5"],
+  stop: [{ d: "M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z", fill: "currentColor", stroke: "none" }],
+  eye: ["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z", "M15 12a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z"],
+  pencil: ["m15 5 4 4M4 16 16.5 3.5a2.8 2.8 0 0 1 4 4L8 20l-5 1Z"],
+  camera: ["M4 6h4l2-3h4l2 3h4a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z", "M16 13a4 4 0 1 0-8 0 4 4 0 0 0 8 0Z"],
+  trash: ["M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7"],
+  arrowUp: ["M12 19V5m-7 7 7-7 7 7"],
+  download: ["M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"],
+  back: [CHEVRON_LEFT_PATH],
+  forward: [CHEVRON_RIGHT_PATH],
+  transfer: ["M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0Z", "M6 9h11m-3-3 3 3-3 3m4 3H7m3-3-3 3 3 3"],
+  link: ["M10 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-5.7-5.7l-2.4 2.4m2.1 4.8a4 4 0 0 0-6-.5l-4 4a4 4 0 0 0 5.7 5.7l2.4-2.4"],
+  search: ["M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21"],
+  save: ["M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2ZM7 3v6h9V3M7 21v-7h10v7"],
+  plus: ["M12 5v14M5 12h14"],
+  chevronDown: ["m6 9 6 6 6-6"],
+  table: ["M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm-2 6h20m-13 0v10m6-10v10"],
+  plainText: ["M4 6h16M4 12h16M4 18h10"],
+  chevronRight: [CHEVRON_RIGHT_PATH],
+  chevronLeft: [CHEVRON_LEFT_PATH],
+  think: [
+    "M20 4c2 2-.4 7.1-4.7 11.3S6 22 4 20s.4-7.1 4.7-11.3S18 2 20 4Z",
+    "M4 4c2-2 7.1.4 11.3 4.7S22 18 20 20s-7.1-.4-11.3-4.7S2 6 4 4Z",
+    { d: "M12 12h.01", strokeWidth: 2.5 }
+  ],
+  tool: ["M5 9h14M4 15h14M11 3 7 21m10-18-4 18"],
+  folderPlus: [FOLDER_PATH, "M12 10v6m-3-3h6"],
+  filePlus: [FILE_PATH, "M12 11v6m-3-3h6"],
+  file: [FILE_PATH, "M8 12h8m-8 4h5"],
+  folderOpen: [
+    { d: "M2 18l2.5-6.7A2 2 0 0 1 6.4 10H21a1 1 0 0 1 1 1.2l-2.1 7.3A2 2 0 0 1 18 20H4a2 2 0 0 1-2-2Z", fill: "currentColor", opacity: 0.16, stroke: "none" },
+    OPEN_FOLDER_PATH
+  ],
+  folderClose: [FOLDER_PATH, "M6 11h12"],
+  terminal: ["M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 4 4 4-4 4m7 0h5"],
+  globe: [GLOBE_PATH],
+  swap: ["M17 3l4 4-4 4M21 7H3m4 6-4 4 4 4M3 17h18"],
+  panelLeft: ["M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z", "M9 4v16"],
+  zoomIn: ["M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21", "M11 8v6M8 11h6"],
+  zoomOut: ["M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21", "M8 11h6"],
+  rotateCw: ["M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"],
+  flipH: ["M12 3v18", "M16 7l5 5-5 5V7Z", "M8 7l-5 5 5 5V7Z"],
+  maximize: ["M8 3H5a2 2 0 0 0-2 2v3", "M21 8V5a2 2 0 0 0-2-2h-3", "M3 16v3a2 2 0 0 0 2 2h3", "M16 21h3a2 2 0 0 0 2-2v-3"],
+  copy: ["M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z", "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"],
+  osWindows: [
+    "M3.5 4.5 11 3.4v7.8H3.5V4.5Z",
+    "M12.8 3.2 20.5 2.2v9h-7.7v-8Z",
+    "M3.5 12.8H11v7.8l-7.5-1.1v-6.7Z",
+    "M12.8 12.8h7.7v9l-7.7-1.1v-7.9Z"
+  ],
+  osLinux: [
+    "M12 3c-2.6 0-4.2 1.8-4.2 4.3 0 1.4-.5 2.4-1.6 4-.9 1.3-1.4 2.7-1.2 4.2.3 2.1 2.2 3.5 7 3.5s6.7-1.4 7-3.5c.2-1.5-.3-2.9-1.2-4.2-1.1-1.6-1.6-2.6-1.6-4C16.2 4.8 14.6 3 12 3Z",
+    "M8.6 18.6c-.4-2.8.8-5.6 3.4-5.6s3.8 2.8 3.4 5.6",
+    "M10.3 8.4 12 9.8l1.7-1.4",
+    { d: "M10.2 6.6h.01", strokeWidth: 2.1 },
+    { d: "M13.8 6.6h.01", strokeWidth: 2.1 },
+    "M8.2 19.2 7 21h3",
+    "M15.8 19.2 17 21h-3"
+  ],
+  osMac: [
+    "M12.2 6.1c.2-1.8 1.6-3.1 3.4-3.1.1 1.8-1.4 3.1-3.4 3.1Z",
+    "M12 7.6c-1.3 0-2.1-.6-3.3-.6-2.5 0-4.4 2.1-4.4 5.2 0 4.1 2.7 8.4 5.1 8.4 1 0 1.6-.6 2.6-.6s1.6.6 2.6.6c1.9 0 3.9-2.4 4.7-4.9-2.2-.9-2.8-3.8-.5-5.3-.9-1.8-2.4-2.8-4.1-2.8-1.1 0-1.9 0-2.7 0Z"
+  ]
+};
+function createGlyph(React6) {
+  const h3 = React6.createElement;
+  const defaultStrokeWidth = typeof ICON_METRICS !== "undefined" && ICON_METRICS && typeof ICON_METRICS.strokeWidth === "number" ? ICON_METRICS.strokeWidth : 1.75;
+  return function Glyph({ name, size = 16, stroke, className: className2, style: style2 }) {
+    const parts = Object.hasOwn(TETHER_GLYPHS, name) ? TETHER_GLYPHS[name] : [];
+    return h3("svg", {
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: stroke == null ? defaultStrokeWidth : stroke,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": true,
+      ...className2 ? { className: className2 } : {},
+      ...style2 ? { style: style2 } : {}
+    }, parts.map((part, index) => h3("path", {
+      key: index,
+      ...typeof part === "string" ? { d: part } : part
+    })));
+  };
+}
+
 // src/connection-panel.js
 function createConnectionPanel(React6) {
   const h3 = React6.createElement;
+  const Glyph = createGlyph(React6);
   const ink = "var(--dsw-alias-label-primary, #101828)";
   const sub = "var(--dsw-alias-label-secondary, #475467)";
   const mute = "var(--dsw-alias-label-tertiary, #667085)";
@@ -172762,466 +173319,21 @@ function createConnectionPanel(React6) {
   }
   function ConnectionTrigger({ onClick, status: status2 = "unknown" }) {
     const color2 = status2 === "online" ? "var(--dsw-alias-state-success-primary, #16a34a)" : status2 === "offline" ? "var(--dsw-alias-state-error-primary, #b42318)" : status2 === "checking" ? sub : mute;
-    const icon = status2 === "checking" ? h3(
-      "span",
-      { className: "tether-spin", style: { display: "inline-flex", width: 12, height: 12, color: sub } },
-      h3(
-        "svg",
-        { width: 12, height: 12, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
-        h3("path", { d: "M13.2 7.4A5.2 5.2 0 1 0 11.7 12" }),
-        h3("path", { d: "M13.4 3.4v3.9H9.5" })
-      )
-    ) : h3("span", { style: { width: 7, height: 7, borderRadius: 4, background: color2, flex: "0 0 auto" } });
+    const label = "\u8FDE\u63A5 \xB7 " + ({ online: "\u5728\u7EBF", offline: "\u79BB\u7EBF", checking: "\u68C0\u6D4B\u4E2D" }[status2] || "\u672A\u77E5");
     return h3(
       "button",
-      { onClick, title: "\u8FDE\u63A5", className: "tether-press tether-hover", style: { height: 26, padding: "0 10px", borderRadius: 999, border: 0, background: bg, color: sub, display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer", flex: "0 0 auto", boxShadow: "0 1px 2px rgba(16,24,40,0.06)" } },
-      icon,
-      "\u8FDE\u63A5"
+      {
+        onClick,
+        title: label,
+        "aria-label": label,
+        className: "tether-press tether-hover",
+        style: { position: "relative", width: 28, height: 26, padding: 0, border: 0, borderRadius: 6, background: "transparent", color: sub, display: "grid", placeItems: "center", cursor: "pointer" }
+      },
+      h3(Glyph, { name: status2 === "checking" ? "refresh" : "link", size: 16, className: status2 === "checking" ? "tether-spin" : void 0 }),
+      h3("span", { "aria-hidden": true, style: { position: "absolute", right: 2, bottom: 2, width: 6, height: 6, borderRadius: "50%", background: color2 } })
     );
   }
   return { Panel: ConnectionPanel, Trigger: ConnectionTrigger, LoginScreen };
-}
-
-// ../../third_party/codeg/src/lib/tether-tab-motion.mjs
-var TAB_MOTION_EASE = (
-  /** @type {const} */
-  [0.22, 1, 0.36, 1]
-);
-var TAB_MOTION_MS = 150;
-var TAB_MOTION_EASING = "cubic-bezier(" + TAB_MOTION_EASE.join(", ") + ")";
-function tabLayoutTransition(reducedMotion) {
-  return { layout: { duration: reducedMotion ? 0 : 0.12, ease: TAB_MOTION_EASE } };
-}
-var TAB_MOTION_CSS = `
-  :is(.tether-tab-strip, .tether-tabbar) {
-    --ease-physics: ${TAB_MOTION_EASING};
-    --tether-tab-duration: ${TAB_MOTION_MS}ms;
-    --tether-tab-width: 12rem;
-    --tether-tab-top-radius: var(--radius, 0.625rem);
-    --tether-tab-corner: 0.5rem;
-    --tether-tab-corner-inner: 0.4375rem;
-    display: flex;
-    min-width: 0;
-    overflow: hidden;
-    padding-top: 0.375rem;
-    box-sizing: border-box;
-  }
-  .tether-tab-strip-items {
-    box-sizing: border-box;
-    display: flex;
-    min-width: 0;
-    overflow: hidden;
-    isolation: isolate;
-    padding-inline: var(--tether-tab-corner);
-  }
-  .browser-tab-item {
-    position: relative;
-    flex: 0 1 var(--tether-tab-width);
-    min-width: 0;
-  }
-  .browser-tab-content {
-    box-sizing: border-box;
-    display: flex;
-    position: relative;
-    align-items: center;
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-    gap: 0.375rem;
-    padding: 0 0.5rem 0.375rem;
-    border-radius: var(--tether-tab-top-radius) var(--tether-tab-top-radius) 0 0;
-    font-size: 0.75rem;
-    line-height: 1rem;
-  }
-  .browser-tab-item[data-active="true"] .browser-tab-content {
-    padding-right: 1.5rem;
-  }
-  .browser-tab-follow-clip {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    gap: inherit;
-  }
-  .browser-tab-follow {
-    display: flex;
-    align-items: center;
-    gap: inherit;
-    width: 100%;
-    min-width: 0;
-  }
-  .browser-tab-label {
-    --tether-tab-label-mask: linear-gradient(to right, #000 calc(100% - 0.75rem), transparent);
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    padding-right: 0.75rem;
-    box-sizing: border-box;
-    -webkit-mask-image: var(--tether-tab-label-mask);
-    mask-image: var(--tether-tab-label-mask);
-  }
-  .browser-tab-item:not([data-active="true"]) .browser-tab-content:hover .browser-tab-label {
-    --tether-tab-label-mask: linear-gradient(to right, #000 calc(100% - 1.75rem), transparent calc(100% - 1rem));
-  }
-  .browser-tab-item:not([data-active="true"]) .browser-tab-content:hover .browser-tab-follow-clip {
-    clip-path: inset(0 1rem 0 0);
-  }
-  .browser-tab-close {
-    position: absolute;
-    top: 0;
-    right: 0.5rem;
-    bottom: 0.375rem;
-    margin-block: auto;
-    display: grid;
-    place-items: center;
-    width: 1rem;
-    height: 1rem;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    color: inherit;
-    background: transparent;
-  }
-  .browser-tab-close:hover {
-    background: var(--tether-tab-close-hover, color-mix(in oklab, var(--foreground) 10%, transparent));
-  }
-  .browser-tab-seat {
-    position: absolute;
-    inset: auto 0 0;
-    height: var(--tether-tab-corner);
-    pointer-events: none;
-    opacity: 0;
-  }
-  .browser-tab-item[data-active="true"] .browser-tab-seat {
-    opacity: 1;
-  }
-  .browser-tab-seat::before,
-  .browser-tab-seat::after {
-    --tether-tab-seat-mask: radial-gradient(circle at var(--tab-seat-origin),
-      transparent var(--tether-tab-corner-inner), #000 var(--tether-tab-corner));
-    content: "";
-    position: absolute;
-    bottom: 0;
-    width: var(--tether-tab-corner);
-    height: var(--tether-tab-corner);
-    background-color: var(--tether-tab-surface, var(--background));
-    -webkit-mask-image: var(--tether-tab-seat-mask);
-    mask-image: var(--tether-tab-seat-mask);
-  }
-  .browser-tab-seat::before {
-    left: calc(-1 * var(--tether-tab-corner));
-    --tab-seat-origin: top left;
-  }
-  .browser-tab-seat::after {
-    right: calc(-1 * var(--tether-tab-corner));
-    --tab-seat-origin: top right;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .browser-tab-seat {
-      transition: opacity var(--tether-tab-duration) ease;
-    }
-  }
-`;
-
-// src/design-tokens.js
-var TYPOGRAPHY_SCALE = Object.freeze({
-  fontSans: '"Inter Variable", system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
-  fontMono: '"JetBrains Mono Variable", "Geist Mono Variable", ui-monospace, SFMono-Regular, Consolas, monospace',
-  xs: "11px",
-  sm: "12.5px",
-  base: "13.5px",
-  titleSm: "15px",
-  titleLg: "18px",
-  lineHeights: Object.freeze({
-    xs: 1.4,
-    sm: 1.45,
-    base: 1.5,
-    titleSm: 1.35,
-    titleLg: 1.3
-  }),
-  weights: Object.freeze({
-    body: 400,
-    medium: 500,
-    semibold: 600,
-    bold: 650
-  }),
-  tabularNums: "tabular-nums"
-});
-var ICON_METRICS = Object.freeze({
-  viewBox: "0 0 24 24",
-  strokeWidth: 1.75,
-  strokeForSize(size = 16) {
-    if (size >= 20) return 1.6;
-    if (size <= 13) return 2;
-    return 1.75;
-  },
-  sizes: Object.freeze({
-    micro: 13,
-    control: 15,
-    nav: 18,
-    entity: 20,
-    hero: 24
-  })
-});
-var SPACING_SCALE = Object.freeze({
-  1: 4,
-  2: 8,
-  3: 12,
-  4: 16,
-  6: 24,
-  8: 32
-});
-var RADIUS_SCALE = Object.freeze({
-  sm: 6,
-  md: 10,
-  lg: 16,
-  pill: 999
-});
-var MOTION_TOKENS = Object.freeze({
-  ease: TAB_MOTION_EASING,
-  fast: TAB_MOTION_MS + "ms",
-  normal: "200ms"
-});
-var FEEDBACK_DURATIONS = Object.freeze({
-  success: 2500,
-  info: 3e3,
-  warning: 6e3,
-  error: 12e3
-});
-var SURFACE_PALETTES = Object.freeze({
-  light: Object.freeze({
-    shell: "#F2F4F7",
-    sidebar: "#F5F6F8",
-    canvas: "#FFFFFF",
-    card: "#F8F9FB",
-    elevated: "rgba(255,255,255,0.84)",
-    ink: "#101828",
-    sub: "#475467",
-    mute: "#667085"
-  }),
-  dark: Object.freeze({
-    shell: "#121418",
-    sidebar: "#16191F",
-    canvas: "#1B1E24",
-    card: "#20242C",
-    elevated: "#252931",
-    ink: "#E6E8EC",
-    sub: "#9CA3AF",
-    mute: "#6B7280"
-  })
-});
-var OS_NODE_PALETTE = Object.freeze({
-  center: Object.freeze({
-    color: "#121418",
-    bgLight: "#121418",
-    bgDark: "#121418",
-    rim: "rgba(255,255,255,0.22)",
-    textLight: "#FFFFFF",
-    textDark: "#FFFFFF",
-    ink: "#FFFFFF"
-  }),
-  windows: Object.freeze({
-    color: "#2563EB",
-    bgLight: "rgba(37,99,235,0.12)",
-    bgDark: "rgba(59,130,246,0.22)",
-    rim: "rgba(96,165,250,0.38)",
-    textLight: "#1E3A8A",
-    textDark: "#DBEAFE"
-  }),
-  linux: Object.freeze({
-    color: "#D97706",
-    bgLight: "rgba(217,119,6,0.13)",
-    bgDark: "rgba(245,158,11,0.22)",
-    rim: "rgba(251,191,36,0.38)",
-    textLight: "#78350F",
-    textDark: "#FEF3C7"
-  }),
-  mac: Object.freeze({
-    color: "#7C3AED",
-    bgLight: "rgba(124,58,237,0.12)",
-    bgDark: "rgba(167,139,250,0.22)",
-    rim: "rgba(196,181,253,0.38)",
-    textLight: "#4C1D95",
-    textDark: "#EDE9FE"
-  }),
-  offline: Object.freeze({
-    color: "#667085",
-    bgLight: "rgba(102,112,133,0.10)",
-    bgDark: "rgba(107,114,128,0.18)",
-    rim: "rgba(148,163,184,0.28)",
-    textLight: "#475467",
-    textDark: "#9CA3AF"
-  })
-});
-var LIQUID_GLASS_STYLE = Object.freeze({
-  backdropFilter: "blur(16px) saturate(165%)",
-  WebkitBackdropFilter: "blur(16px) saturate(165%)",
-  boxShadow: "0 10px 28px -6px rgba(16,24,40,0.16), inset 0 1px 0 rgba(255,255,255,0.55)",
-  darkBoxShadow: "0 12px 32px -6px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.14)",
-  highlightInset: "inset 0 1px 0 rgba(255,255,255,0.55)",
-  darkHighlightInset: "inset 0 1px 0 rgba(255,255,255,0.14)",
-  border: "1px solid rgba(255,255,255,0.45)",
-  darkBorder: "1px solid rgba(255,255,255,0.12)"
-});
-var DIALOG_TOKENS = Object.freeze({
-  enterMs: 180,
-  exitMs: 140,
-  enter: "180ms",
-  exit: "140ms",
-  ease: TAB_MOTION_EASING,
-  radius: RADIUS_SCALE.lg,
-  cardRadius: RADIUS_SCALE.md,
-  controlRadius: RADIUS_SCALE.sm,
-  backdropLight: "rgba(15, 23, 42, 0.42)",
-  backdropDark: "rgba(8, 10, 14, 0.58)",
-  backdropFilter: "blur(6px)",
-  lightSurface: "rgba(255, 255, 255, 0.92)",
-  darkSurface: "rgba(37, 41, 49, 0.92)",
-  lightBorder: "rgba(16, 24, 40, 0.12)",
-  darkBorder: "rgba(255, 255, 255, 0.14)",
-  lightHighlight: "inset 0 1px 0 rgba(255, 255, 255, 0.72)",
-  darkHighlight: "inset 0 1px 0 rgba(255, 255, 255, 0.14)",
-  lightShadow: "0 24px 60px -12px rgba(16, 24, 40, 0.28), 0 4px 16px rgba(16, 24, 40, 0.10)",
-  darkShadow: "0 28px 64px -12px rgba(0, 0, 0, 0.62), 0 4px 16px rgba(0, 0, 0, 0.36)",
-  dangerFill: "#dc2626",
-  dangerHover: "#b91c1c",
-  dangerTextLight: "#b42318",
-  dangerTextDark: "#fca5a5"
-});
-var DESIGN_TOKENS = Object.freeze({
-  typography: TYPOGRAPHY_SCALE,
-  icons: ICON_METRICS,
-  spacing: SPACING_SCALE,
-  radius: RADIUS_SCALE,
-  motion: MOTION_TOKENS,
-  feedback: FEEDBACK_DURATIONS,
-  surfaces: SURFACE_PALETTES,
-  osNodes: OS_NODE_PALETTE,
-  liquidGlass: LIQUID_GLASS_STYLE,
-  dialog: DIALOG_TOKENS
-});
-var GLOBAL_SCROLLBAR_CSS = `
-  :root {
-    --tether-scrollbar-thumb: rgba(15, 23, 42, 0.22);
-    --tether-scrollbar-thumb-hover: rgba(15, 23, 42, 0.38);
-  }
-  [data-ds-dark-theme],
-  [data-theme="dark"],
-  .dark {
-    --tether-scrollbar-thumb: rgba(226, 232, 240, 0.24);
-    --tether-scrollbar-thumb-hover: rgba(226, 232, 240, 0.42);
-  }
-  *, .tether-scroll {
-    scrollbar-width: thin;
-    scrollbar-color: transparent transparent;
-  }
-  *:hover, *:focus-within, .tether-scroll:hover, .tether-scroll:focus-within {
-    scrollbar-color: var(--tether-scrollbar-thumb) transparent;
-  }
-  *::-webkit-scrollbar,
-  .tether-scroll::-webkit-scrollbar {
-    width: 5px;
-    height: 5px;
-  }
-  *::-webkit-scrollbar-track,
-  .tether-scroll::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  *::-webkit-scrollbar-thumb,
-  .tether-scroll::-webkit-scrollbar-thumb {
-    background: transparent;
-    border-radius: 999px;
-    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-  *:hover::-webkit-scrollbar-thumb,
-  *:focus-within::-webkit-scrollbar-thumb,
-  .tether-scroll:hover::-webkit-scrollbar-thumb,
-  .tether-scroll:focus-within::-webkit-scrollbar-thumb {
-    background: var(--tether-scrollbar-thumb);
-  }
-  *::-webkit-scrollbar-thumb:hover,
-  .tether-scroll::-webkit-scrollbar-thumb:hover {
-    background: var(--tether-scrollbar-thumb-hover);
-  }
-  *::-webkit-scrollbar-corner,
-  .tether-scroll::-webkit-scrollbar-corner {
-    background: transparent;
-  }
-  .tether-sliding-indicator {
-    position: absolute;
-    left: 0;
-    top: 0;
-    pointer-events: none;
-    border-radius: var(--tether-radius-sm, 6px);
-    transition: transform var(--tether-duration-normal, 200ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
-      width var(--tether-duration-normal, 200ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
-      height var(--tether-duration-normal, 200ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1)),
-      opacity var(--tether-duration-fast, 150ms) var(--tether-ease, cubic-bezier(0.22, 1, 0.36, 1));
-    will-change: transform;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .tether-sliding-indicator {
-      transition: none;
-    }
-  }
-`;
-function injectGlobalScrollbarStyles(doc) {
-  const targetDoc = doc || (typeof document !== "undefined" ? document : null);
-  if (!targetDoc || typeof targetDoc.getElementById !== "function" || !targetDoc.head) return false;
-  const styleId = "tether-global-scrollbar-styles";
-  let styleEl = targetDoc.getElementById(styleId);
-  if (!styleEl && typeof targetDoc.createElement === "function") {
-    styleEl = targetDoc.createElement("style");
-    styleEl.id = styleId;
-    styleEl.textContent = GLOBAL_SCROLLBAR_CSS;
-    targetDoc.head.appendChild(styleEl);
-    return true;
-  }
-  if (styleEl && styleEl.textContent !== GLOBAL_SCROLLBAR_CSS) {
-    styleEl.textContent = GLOBAL_SCROLLBAR_CSS;
-  }
-  return false;
-}
-function injectDesignTokenVars(rootEl) {
-  const target = rootEl || (typeof document !== "undefined" ? document.documentElement : null);
-  const vars = {
-    "--tether-font-sans": TYPOGRAPHY_SCALE.fontSans,
-    "--tether-font-mono": TYPOGRAPHY_SCALE.fontMono,
-    "--tether-text-xs": TYPOGRAPHY_SCALE.xs,
-    "--tether-text-sm": TYPOGRAPHY_SCALE.sm,
-    "--tether-text-base": TYPOGRAPHY_SCALE.base,
-    "--tether-text-title-sm": TYPOGRAPHY_SCALE.titleSm,
-    "--tether-text-title-lg": TYPOGRAPHY_SCALE.titleLg,
-    "--tether-space-1": SPACING_SCALE[1] + "px",
-    "--tether-space-2": SPACING_SCALE[2] + "px",
-    "--tether-space-3": SPACING_SCALE[3] + "px",
-    "--tether-space-4": SPACING_SCALE[4] + "px",
-    "--tether-space-6": SPACING_SCALE[6] + "px",
-    "--tether-space-8": SPACING_SCALE[8] + "px",
-    "--tether-radius-sm": RADIUS_SCALE.sm + "px",
-    "--tether-radius-md": RADIUS_SCALE.md + "px",
-    "--tether-radius-lg": RADIUS_SCALE.lg + "px",
-    "--tether-radius-pill": RADIUS_SCALE.pill + "px",
-    "--tether-ease": MOTION_TOKENS.ease,
-    "--tether-duration-fast": MOTION_TOKENS.fast,
-    "--tether-duration-normal": MOTION_TOKENS.normal,
-    "--tether-dialog-enter": DIALOG_TOKENS.enter,
-    "--tether-dialog-exit": DIALOG_TOKENS.exit,
-    "--tether-feedback-success": FEEDBACK_DURATIONS.success + "ms",
-    "--tether-feedback-info": FEEDBACK_DURATIONS.info + "ms",
-    "--tether-feedback-warning": FEEDBACK_DURATIONS.warning + "ms",
-    "--tether-feedback-error": FEEDBACK_DURATIONS.error + "ms",
-    "--tether-icon-stroke": String(ICON_METRICS.strokeWidth),
-    "--tether-glass-blur": LIQUID_GLASS_STYLE.backdropFilter
-  };
-  if (target && target.style && typeof target.style.setProperty === "function") {
-    for (const [name, value] of Object.entries(vars)) {
-      target.style.setProperty(name, value);
-    }
-  }
-  injectGlobalScrollbarStyles(target && target.ownerDocument ? target.ownerDocument : void 0);
-  return vars;
 }
 
 // ../../third_party/codeg/src/lib/tether-menu-surface.mjs
@@ -174980,6 +175092,21 @@ function createUiControls(React6) {
 // src/settings-panel.js
 var CROP_VIEW = 240;
 var AVATAR_OUTPUT = 256;
+var STANDARD_SHELLS = ["system", "pwsh", "powershell", "cmd", "bash", "zsh"];
+function readCodegPreferenceOverrides(storage) {
+  const result = {};
+  try {
+    storage = storage || window.localStorage;
+    const shell = storage.getItem("tether.defaultShell")?.trim();
+    if (shell) result.defaultShell = shell === "system" || shell === "auto" ? null : shell;
+    const color2 = storage.getItem("tether.colorizeCommandOutput");
+    if (color2 === "0" || color2 === "1") result.colorizeCommandOutput = color2 === "1";
+    const notifications = storage.getItem("tether.notifications");
+    if (notifications === "0" || notifications === "1") result.desktopNotifications = notifications === "1";
+  } catch (_2) {
+  }
+  return result;
+}
 var HERDR_THEMES = [
   "catppuccin",
   "catppuccin-latte",
@@ -175093,6 +175220,9 @@ function createSettingsPanel(React6) {
     onOpenRelay,
     onOpenDelegationSettings,
     onOpenEditorSettings,
+    onOpenAgentPreferences,
+    terminalPreferencesTarget,
+    terminalPreferencesPost,
     onRestartNode,
     onLogout,
     onPasswordChanged,
@@ -175205,13 +175335,9 @@ function createSettingsPanel(React6) {
         return 100;
       }
     });
-    const [desktopNotifications, setDesktopNotifications] = React6.useState(() => {
-      try {
-        return localStorage.getItem("tether.notifications") !== "0";
-      } catch (_2) {
-        return true;
-      }
-    });
+    const [desktopNotifications, setDesktopNotifications] = React6.useState(
+      () => readCodegPreferenceOverrides().desktopNotifications
+    );
     const [closeBehavior, setCloseBehavior] = React6.useState(() => {
       try {
         const raw = localStorage.getItem("tether.closeBehavior") || "minimize";
@@ -175221,20 +175347,45 @@ function createSettingsPanel(React6) {
       }
     });
     const [defaultShell, setDefaultShell] = React6.useState(() => {
-      try {
-        const raw = localStorage.getItem("tether.defaultShell") || "system";
-        return raw === "auto" ? "system" : raw;
-      } catch (_2) {
-        return "system";
-      }
+      const value = readCodegPreferenceOverrides().defaultShell;
+      return value === null ? "system" : value;
     });
-    const [colorizeCommandOutput, setColorizeCommandOutput] = React6.useState(() => {
+    const [customShell, setCustomShell] = React6.useState(
+      () => defaultShell && !STANDARD_SHELLS.includes(defaultShell) ? defaultShell : null
+    );
+    const saveDefaultShell = (next2) => {
+      setDefaultShell(next2);
       try {
-        return localStorage.getItem("tether.colorizeCommandOutput") !== "0";
+        localStorage.setItem("tether.defaultShell", next2);
       } catch (_2) {
-        return true;
       }
-    });
+      emitSettingsSync({ defaultShell: next2 === "system" ? null : next2 });
+    };
+    const [colorizeCommandOutput, setColorizeCommandOutput] = React6.useState(
+      () => readCodegPreferenceOverrides().colorizeCommandOutput
+    );
+    const [targetTerminalPrefs, setTargetTerminalPrefs] = React6.useState(null);
+    React6.useEffect(() => {
+      if (!open || section !== "general" || !terminalPreferencesTarget || !terminalPreferencesPost || defaultShell !== void 0 && colorizeCommandOutput !== void 0) return;
+      let active2 = true;
+      const target = terminalPreferencesTarget;
+      terminalPreferencesPost("/api/devices/" + encodeURIComponent(target) + "/fs/agents_terminal_preferences", {}).then((receipt) => {
+        if (!active2) return;
+        if (receipt?.device_id === target && typeof receipt.colorize_command_output === "boolean") {
+          setTargetTerminalPrefs(receipt);
+        } else {
+          setTargetTerminalPrefs({ device_id: target, unavailable: true });
+        }
+      }).catch(() => {
+        if (active2) setTargetTerminalPrefs({ device_id: target, unavailable: true });
+      });
+      return () => {
+        active2 = false;
+      };
+    }, [open, section, terminalPreferencesTarget, terminalPreferencesPost, defaultShell, colorizeCommandOutput]);
+    const targetRead = targetTerminalPrefs?.device_id === terminalPreferencesTarget ? targetTerminalPrefs : null;
+    const targetTerminal = targetRead?.unavailable ? null : targetRead;
+    const inheritedUnavailable = targetRead?.unavailable ? "\u6CBF\u7528\u76EE\u6807 \xB7 \u5F53\u524D\u503C\u4E0D\u53EF\u8BFB" : "\u6CBF\u7528\u76EE\u6807 \xB7 \u5F85\u8BFB\u53D6";
     const [adminOpening, setAdminOpening] = React6.useState(false);
     const [adminError, setAdminError] = React6.useState("");
     const navRef = React6.useRef(null);
@@ -175256,6 +175407,16 @@ function createSettingsPanel(React6) {
       } catch (_2) {
       }
     }, []);
+    const saveCodegBooleanPreference = (next2, setter, storageKey, payloadKey) => {
+      const enabled = next2 === "inherit" ? void 0 : next2 === "on";
+      setter(enabled);
+      try {
+        if (enabled === void 0) localStorage.removeItem(storageKey);
+        else localStorage.setItem(storageKey, enabled ? "1" : "0");
+      } catch (_2) {
+      }
+      emitSettingsSync(enabled === void 0 ? {} : { [payloadKey]: enabled });
+    };
     const layoutRef = React6.useRef(null);
     const [narrowLayout, setNarrowLayout] = React6.useState(false);
     React6.useEffect(() => {
@@ -176311,14 +176472,16 @@ function createSettingsPanel(React6) {
           "div",
           { style: settingRowStyle },
           h3("span", { style: { fontSize: 13, color: ink } }, "\u684C\u9762\u901A\u77E5\u63D0\u9192"),
-          toggle(desktopNotifications, (next2) => {
-            setDesktopNotifications(next2);
-            try {
-              localStorage.setItem("tether.notifications", next2 ? "1" : "0");
-            } catch (_2) {
-            }
-            emitSettingsSync({ desktopNotifications: next2 });
-          }, "\u684C\u9762\u901A\u77E5\u63D0\u9192")
+          h3(StyledSelect, {
+            value: desktopNotifications === void 0 ? "inherit" : desktopNotifications ? "on" : "off",
+            ariaLabel: "\u684C\u9762\u901A\u77E5\u63D0\u9192",
+            options: [
+              { value: "inherit", label: "\u6CBF\u7528\u5DE5\u4F5C\u53F0\u8BBE\u7F6E" },
+              { value: "on", label: "\u5F00\u542F" },
+              { value: "off", label: "\u5173\u95ED" }
+            ],
+            onChange: (next2) => saveCodegBooleanPreference(next2, setDesktopNotifications, "tether.notifications", "desktopNotifications")
+          })
         ),
         h3(
           "div",
@@ -176347,38 +176510,81 @@ function createSettingsPanel(React6) {
           { style: settingRowStyle },
           h3("span", { style: { fontSize: 13, color: ink } }, "\u9ED8\u8BA4\u7EC8\u7AEF Shell"),
           h3(StyledSelect, {
-            value: defaultShell,
+            value: customShell === null ? defaultShell || "inherit" : "custom",
             ariaLabel: "\u9ED8\u8BA4\u7EC8\u7AEF Shell",
             options: [
+              { value: "inherit", label: targetTerminal ? "\u6CBF\u7528\u76EE\u6807\uFF1A" + (targetTerminal.default_shell || "\u7CFB\u7EDF\u9ED8\u8BA4") : inheritedUnavailable },
               { value: "system", label: "\u7CFB\u7EDF\u9ED8\u8BA4" },
               { value: "pwsh", label: "PowerShell 7" },
               { value: "powershell", label: "Windows PowerShell" },
               { value: "cmd", label: "CMD" },
               { value: "bash", label: "Bash" },
-              { value: "zsh", label: "Zsh" }
+              { value: "zsh", label: "Zsh" },
+              { value: "custom", label: "\u81EA\u5B9A\u4E49\u8DEF\u5F84" }
             ],
             onChange: (next2) => {
-              setDefaultShell(next2);
-              try {
-                localStorage.setItem("tether.defaultShell", next2);
-              } catch (_2) {
+              if (next2 === "custom") setCustomShell("");
+              else if (next2 === "inherit") {
+                setCustomShell(null);
+                setDefaultShell(void 0);
+                try {
+                  localStorage.removeItem("tether.defaultShell");
+                } catch (_2) {
+                }
+                emitSettingsSync({});
+              } else {
+                setCustomShell(null);
+                saveDefaultShell(next2);
               }
-              emitSettingsSync({ defaultShell: next2 === "system" ? null : next2 });
             }
           })
+        ),
+        customShell !== null && h3(
+          "div",
+          { style: settingRowStyle },
+          h3("input", {
+            "aria-label": "\u7EC8\u7AEF Shell \u53EF\u6267\u884C\u6587\u4EF6\u8DEF\u5F84",
+            placeholder: "\u53EF\u6267\u884C\u6587\u4EF6\u7EDD\u5BF9\u8DEF\u5F84",
+            value: customShell,
+            onChange: (event) => setCustomShell(event.target.value),
+            style: field
+          }),
+          h3("button", {
+            type: "button",
+            disabled: !/^(?:[A-Za-z]:[\\/]|[\\]{2}|\/)[^\r\n\0]+$/.test(customShell.trim()),
+            onClick: () => saveDefaultShell(customShell.trim()),
+            style: secondary
+          }, "\u4FDD\u5B58")
         ),
         h3(
           "div",
           { style: settingRowStyle },
           h3("span", { style: { fontSize: 13, color: ink } }, "\u547D\u4EE4\u8F93\u51FA\u7740\u8272"),
-          toggle(colorizeCommandOutput, (next2) => {
-            setColorizeCommandOutput(next2);
-            try {
-              localStorage.setItem("tether.colorizeCommandOutput", next2 ? "1" : "0");
-            } catch (_2) {
-            }
-            emitSettingsSync({ colorizeCommandOutput: next2 });
-          }, "\u547D\u4EE4\u8F93\u51FA\u7740\u8272")
+          h3(StyledSelect, {
+            value: colorizeCommandOutput === void 0 ? "inherit" : colorizeCommandOutput ? "on" : "off",
+            ariaLabel: "\u547D\u4EE4\u8F93\u51FA\u7740\u8272",
+            options: [
+              { value: "inherit", label: targetTerminal ? "\u6CBF\u7528\u76EE\u6807\uFF1A" + (targetTerminal.colorize_command_output ? "\u5DF2\u5F00\u542F" : "\u5DF2\u5173\u95ED") : inheritedUnavailable },
+              { value: "on", label: "\u5F00\u542F" },
+              { value: "off", label: "\u5173\u95ED" }
+            ],
+            onChange: (next2) => saveCodegBooleanPreference(
+              next2,
+              setColorizeCommandOutput,
+              "tether.colorizeCommandOutput",
+              "colorizeCommandOutput"
+            )
+          })
+        ),
+        onOpenAgentPreferences && h3(
+          "div",
+          { style: settingRowStyle },
+          h3("span", { style: { fontSize: 13, color: ink } }, "\u591A Agent \u63D0\u53CA\u4E0E\u63D0\u9192"),
+          h3("button", {
+            type: "button",
+            onClick: onOpenAgentPreferences,
+            style: secondary
+          }, "\u8BBE\u7F6E")
         ),
         h3(
           "div",
@@ -177780,6 +177986,117 @@ async function transferFile({
   }
 }
 
+// ../../third_party/codeg/src/lib/tether-entry-icon.mjs
+var documentLines = "M7 7h10M7 12h10M7 17h7";
+var codeBrackets = "m9 8-4 4 4 4m6-8 4 4-4 4";
+var promptMark = "m6 7 5 5-5 5m7 0h5";
+var entryBadges = [
+  ["text", "#64748b", documentLines, "txt text log out lst"],
+  ["document", "#2b6cb0", documentLines, "doc docx odt rtf wps pages"],
+  ["pdf", "#d64545", "M7 17c3-3 5-9 5-11-1 4 2 8 6 9-4-2-8-1-11 2Z", "pdf"],
+  ["slides", "#dd6b20", "M5 6h14v10H5zM12 16v3m-3 0h6", "ppt pptx odp dps keynote key"],
+  ["sheet", "#2f855a", "M5 6h14v12H5zM5 11h14M11 6v12", "xls xlsx xlsm ods csv tsv et numbers"],
+  ["markdown", "#48596e", "M5 16V8l3 4 3-4v8m5-8v8m-3-3 3 3 3-3", "md markdown mdx qmd rmd"],
+  ["archive", "#b7791f", "M10 5h3v3h-3v3h3m-3 0v3h3v-3m-4 5h5v3H9z", "zip rar 7z tar gz tgz bz2 xz zst cab jar whl"],
+  ["image", "#6b46c1", "M5 17l5-6 3 3 2-2 4 5zm10-10a1.5 1.5 0 1 0 .01 0", "png jpg jpeg gif bmp ico tif tiff webp avif heic jpegxl jxl psd"],
+  ["vector", "#995b06", "m6 17 4-10 8 6-12 4zm4-10 .1 0m8 6 .1 0", "svg svgz ai eps"],
+  ["audio", "#a63879", "M10 16V8l8-2v8M10 16a2 2 0 1 1-2-2h2m8 0a2 2 0 1 1-2-2h2", "mp3 wav flac m4a aac ogg opus midi mid"],
+  ["video", "#8650a1", "M6 7h9v10H6zm9 4 4-3v8l-4-3", "mp4 mkv mov webm avi m4v mpg mpeg"],
+  ["python", "#356892", "M6 12V8q0-2 2-2h5v5H9v3H6m12-2v4q0 2-2 2h-5v-5h4v-3h3", "py pyw pyi pyx ipynb"],
+  ["javascript", "#927018", "M9 7v8c0 3-2 3-4 1m13-8c-5-3-7 2-3 4s3 7-2 4", "js mjs cjs"],
+  ["typescript", "#2764a3", "M4 8h8m-4 0v9m11-9c-5-3-7 2-3 4s3 7-2 4", "ts mts cts"],
+  ["react", "#13768a", "M4 12c0-4 16-4 16 0s-16 4-16 0zm4-7c4-2 12 12 8 14S4 7 8 5Z", "jsx tsx"],
+  ["web", "#b6542b", "m8 8-4 4 4 4m8-8 4 4-4 4m-3-10-2 12", "htm html xhtml xml xsl vue svelte astro"],
+  ["style", "#87578c", "m10 5-2 14m8-14-2 14M5 10h14M4 15h14", "css scss sass less styl"],
+  ["json", "#237b6b", "M9 6H7v4l-2 2 2 2v4h2m6-12h2v4l2 2-2 2v4h-2", "json jsonc jsonl ndjson geojson"],
+  ["powershell", "#395a9c", "m6 6 7 6-7 6m7 0h6", "ps1 psd1 psm1 ps1xml"],
+  ["shell", "#386947", promptMark, "sh bash zsh fish cmd bat ksh"],
+  ["config", "#62688b", "M5 8h4m4 0h6M9 5v6M5 16h9m3 0h2m-3-3v6", "ini cfg conf env toml yml yaml properties plist editorconfig"],
+  ["database", "#356e85", "M5 8c0-4 14-4 14 0s-14 4-14 0zm0 0v8c0 4 14 4 14 0V8m-14 4c0 4 14 4 14 0", "sql db db3 sqlite sqlite3 parquet"],
+  ["rust", "#97503a", "M7 17V7h5c6 0 6 6 0 6H7m6 0 4 4", "rs"],
+  ["go", "#08788b", "M4 9h6m-5 4h3m2 0c1-6 11-7 9 0s-11 6-9 0z", "go"],
+  ["c-family", "#4e6895", "M13 8c-8-5-11 11 0 8m4-7v6m-3-3h6", "c h cc cpp cxx hpp hxx cs ino"],
+  ["java", "#a65328", "M6 10h10v4q0 3-4 3H9q-3 0-3-3zm10 1h3v3h-3m-7-7 2-3m2 3 2-3", "java kt kts groovy scala"],
+  ["code", "#0f766e", codeBrackets, "rb php swift lua dart elm ex exs erl fs fsx pl r m v sv vhd vhdl zig asm s"],
+  ["package", "#99475b", "m5 8 7-4 7 4v8l-7 4-7-4zm0 0 7 4 7-4m-7 4v8", "nupkg gem"],
+  ["lock", "#706244", "M6 11h12v8H6zm3 0V8a3 3 0 0 1 6 0v3m-3 3v2", "lock"],
+  ["git", "#a64e34", "M8 6v11m0-4c6 0 8-2 8-5m-8-3a2 2 0 1 0 .1 0m0 12a1.5 1.5 0 1 0 .1 0m8-12a2 2 0 1 0 .1 0", "gitignore gitattributes gitmodules patch diff"],
+  ["container", "#307398", "M4 12h15c-1 5-5 6-9 6-3 0-5-2-6-6zm3-2h3m2 0h3m-3-3h3", "dockerfile containerfile"],
+  ["font", "#83566c", "m5 17 5-11 5 11M7 13h6m2-3h5m-2-2v9", "ttf ttc otf woff woff2 eot"],
+  ["data", "#387168", "M5 17V7m0 10h14m-10-3 3-4 3 2 3-5", "npy npz mat h5 hdf5 arrow feather fits nc"],
+  ["tex", "#536198", "M5 7h12m-6 0v11m3-4 4 4m0-4-4 4", "tex bib cls sty bst"],
+  ["binary", "#536272", "M7 7h10v10H7zM9 4v3m6-3v3M9 17v3m6-3v3M4 9h3m-3 6h3m10-6h3m-3 6h3", "exe dll so dylib bin wasm msi apk deb rpm appimage"],
+  ["unknown", "#748295", "M7 5h7l3 3v11H7zm7 0v4h3", ""]
+];
+var entryByExtension = /* @__PURE__ */ new Map();
+var entryByKind = /* @__PURE__ */ new Map();
+for (const [kind, color2, path, extensions] of entryBadges) {
+  const appearance = { kind, color: color2, paths: [path] };
+  entryByKind.set(kind, appearance);
+  for (const extension of extensions.split(" ").filter(Boolean)) entryByExtension.set(extension, appearance);
+}
+var entrySpecialNames = /* @__PURE__ */ new Map([
+  ["package.json", "package"],
+  ["pyproject.toml", "package"],
+  ["cargo.toml", "package"],
+  ["go.mod", "package"],
+  ["package-lock.json", "lock"],
+  ["npm-shrinkwrap.json", "lock"],
+  ["pnpm-lock.yaml", "lock"],
+  ["bun.lockb", "lock"],
+  ["go.sum", "lock"],
+  ["makefile", "shell"],
+  ["cmakelists.txt", "config"],
+  [".npmrc", "config"],
+  [".bashrc", "shell"],
+  [".zshrc", "shell"]
+]);
+function fileAppearance(path) {
+  const name = String(path || "").split(/[\\/]/).pop().toLowerCase();
+  let kind = entrySpecialNames.get(name);
+  if (!kind && (name === ".env" || name.startsWith(".env."))) kind = "config";
+  if (!kind && /^(?:dockerfile|containerfile)(?:\.|$)/.test(name)) kind = "container";
+  if (kind) return entryByKind.get(kind);
+  const dot = name.lastIndexOf(".");
+  return dot >= 0 && entryByExtension.get(name.slice(dot + 1)) || entryByKind.get("unknown");
+}
+var folderInk = "var(--muted-foreground, var(--dsw-alias-label-secondary, #60656c))";
+var closedEntryFolder = { kind: "folder", color: folderInk, paths: [
+  "M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z",
+  "M6 11h12"
+] };
+var openEntryFolder = { kind: "folder-open", color: folderInk, paths: [
+  "M2 18V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2M2 18l2.5-6.7A2 2 0 0 1 6.4 10H21a1 1 0 0 1 1 1.2l-2.1 7.3A2 2 0 0 1 18 20H4a2 2 0 0 1-2-2Z"
+] };
+function folderAppearance(open) {
+  return open ? openEntryFolder : closedEntryFolder;
+}
+function createEntryIcon(React6) {
+  const h3 = React6.createElement;
+  return function EntryIcon({ name = "", directory = false, open = false, size = 16, className: className2 }) {
+    const icon = directory ? folderAppearance(open) : fileAppearance(name);
+    return h3(
+      "svg",
+      {
+        width: size,
+        height: size,
+        viewBox: "0 0 24 24",
+        fill: "none",
+        "aria-hidden": true,
+        "data-entry-kind": icon.kind,
+        className: className2,
+        style: { color: icon.color, flexShrink: 0 },
+        strokeWidth: 1.75,
+        strokeLinecap: "round",
+        strokeLinejoin: "round"
+      },
+      directory ? null : h3("rect", { x: 2.25, y: 2.25, width: 19.5, height: 19.5, rx: 4.5, fill: icon.color }),
+      directory && open ? h3("path", { d: "M2 18l2.5-6.7A2 2 0 0 1 6.4 10H21a1 1 0 0 1 1 1.2l-2.1 7.3A2 2 0 0 1 18 20H4a2 2 0 0 1-2-2Z", fill: "currentColor", opacity: 0.16 }) : null,
+      ...icon.paths.map((d, key) => h3("path", { key, d, stroke: directory ? "currentColor" : "#fff" }))
+    );
+  };
+}
+
 // src/target-file-explorer.js
 async function copyText(text2) {
   const value = String(text2 || "");
@@ -177888,7 +178205,6 @@ function TargetFileExplorer({
   singleClickOpens = false,
   editablePath = false,
   pathLabel = "\u8DEF\u5F84",
-  fileIcon,
   formatTime = () => "",
   formatSize = () => "",
   emptyText = "\u7A7A\u6587\u4EF6\u5939",
@@ -177917,6 +178233,8 @@ function TargetFileExplorer({
 }) {
   const ReactRuntime = React6;
   const h3 = ReactRuntime.createElement;
+  const TreeGlyph = ReactRuntime.useMemo(() => createGlyph(ReactRuntime), [ReactRuntime]);
+  const EntryIcon = ReactRuntime.useMemo(() => createEntryIcon(ReactRuntime), [ReactRuntime]);
   const { TetherMenu } = ReactRuntime.useMemo(() => createUiOverlays(ReactRuntime, {
     createPortal: typeof globalThis !== "undefined" && typeof globalThis.__tetherCreatePortal === "function" ? globalThis.__tetherCreatePortal : typeof globalThis !== "undefined" && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === "function" ? globalThis.ReactDOM.createPortal : null
   }), [ReactRuntime]);
@@ -178055,19 +178373,6 @@ function TargetFileExplorer({
     h3("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, label),
     sort.key === key ? h3("span", { "aria-hidden": true, style: { fontSize: 9 } }, sort.dir === "asc" ? "\u25B2" : "\u25BC") : null
   );
-  const chevron = (open) => h3("svg", {
-    width: 12,
-    height: 12,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 2,
-    strokeLinecap: "round",
-    strokeLinejoin: "round",
-    "aria-hidden": true,
-    className: "tether-tree-chevron",
-    style: { transform: open ? "rotate(90deg)" : "rotate(0deg)" }
-  }, h3("path", { d: "m9 18 6-6-6-6" }));
   const treeRow = (item, group, depth = 0, parentPath = "") => {
     const key = group + ":" + item.path;
     const children = treeChildren && treeChildren[item.path];
@@ -178087,7 +178392,7 @@ function TargetFileExplorer({
       { key },
       h3(
         "div",
-        { style: { display: "flex", alignItems: "center", minWidth: 0, paddingLeft: depth * 14, whiteSpace: "nowrap", overflow: "hidden", contain: "layout style" } },
+        { style: { minWidth: 0 } },
         h3(
           "button",
           {
@@ -178102,37 +178407,20 @@ function TargetFileExplorer({
               event.stopPropagation();
               onTreeContextMenu(item, event, parentPath);
             }),
-            className: "tether-hover",
-            style: {
-              display: "flex",
-              alignItems: "center",
-              gap: 7,
-              minWidth: 0,
-              flex: "1 1 auto",
-              height: 26,
-              lineHeight: "26px",
-              padding: "0 6px",
-              border: 0,
-              borderRadius: 6,
-              background: path === item.path ? C2.hover || C2.soft : "transparent",
-              color: C2.ink,
-              font: "inherit",
-              fontSize: 13,
-              textAlign: "left",
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              contain: "layout style",
-              cursor: disabled ? "default" : "pointer"
-            }
+            className: "tether-explorer-tree-row tether-explorer-tree-button tether-hover",
+            "aria-current": path === item.path ? "true" : void 0,
+            style: { "--tether-tree-depth": depth, background: path === item.path ? C2.active || C2.soft : void 0 }
           },
-          h3("span", {
-            "aria-hidden": true,
-            style: { width: 18, height: 18, flex: "0 0 auto", display: "grid", placeItems: "center", color: C2.mute }
-          }, item.dir ? chevron(isOpen) : null),
-          fileIcon ? fileIcon(item) : null,
+          item.dir ? h3(TreeGlyph, {
+            name: "chevronRight",
+            size: 14,
+            className: "tether-explorer-tree-chevron",
+            style: { transform: isOpen ? "rotate(90deg)" : void 0 }
+          }) : h3("span", { "aria-hidden": true, className: "tether-explorer-tree-chevron" }),
+          h3(EntryIcon, { name: item.name, directory: item.dir, open: isOpen, className: "tether-explorer-tree-icon" }),
           h3(
             "span",
-            { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 } },
+            { "data-slot": "file-tree-name" },
             item.name
           )
         )
@@ -178275,14 +178563,10 @@ function TargetFileExplorer({
       h3(
         "span",
         { style: { display: "flex", alignItems: "center", gap: 8, minWidth: 0 } },
+        h3(EntryIcon, { name: item.name, directory: item.dir }),
         h3(
           "span",
-          { style: { width: 16, height: 16, display: "grid", placeItems: "center", flex: "0 0 auto" } },
-          fileIcon ? fileIcon(item) : null
-        ),
-        h3(
-          "span",
-          { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+          { className: "tether-explorer-entry-name" },
           item.name
         )
       ),
@@ -178582,7 +178866,7 @@ function TargetFileExplorer({
           }
         },
         h3("div", {
-          className: "tether-scroll",
+          className: "tether-scroll tether-explorer-tree",
           style: {
             position: "absolute",
             inset: 0,
@@ -179186,10 +179470,6 @@ function TetherTransferFilePane({
     } catch (_2) {
     }
   };
-  const fileIcon = (item) => h3("span", {
-    "aria-hidden": true,
-    style: { width: 15, height: 15, display: "grid", placeItems: "center", color: item.dir ? "#d99a2b" : C2.mute, flex: "0 0 auto" }
-  }, h3(Glyph, { name: item.dir ? "folderClose" : "file", size: 14 }));
   const refresh = () => {
     if (deviceId && path) invalidateDirectory(deviceId, path);
     setLocalRefresh((value) => value + 1);
@@ -179353,7 +179633,6 @@ function TetherTransferFilePane({
       onBlankContextMenu: (event) => {
         if (onBlankContextItem) onBlankContextItem(null, event);
       },
-      fileIcon,
       formatTime: (value) => value ? new Date(value * 1e3).toLocaleString("zh-CN", { hour12: false }) : "",
       formatSize: (value) => formatBytes(Number(value)),
       limit: Number.MAX_SAFE_INTEGER,
@@ -180767,7 +181046,7 @@ function requireManagedHerdr(catalog) {
   error.code = "upgrade_required";
   throw error;
 }
-function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cwd2, height = 240, initialShell = "", initialAgent = "", initialHerdrProject = false, initialHerdrAgentType = "", initialRuntimeAgentType = "", initialCommand = "", initialArgv = null, label = "", themeMode = "auto", fill = false, onHeight, onClose }) {
+function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cwd2, height = 240, initialShell = "", initialAgent = "", initialHerdrProject = false, initialHerdrAgentType = "", initialRuntimeAgentType = "", initialSessionId = "", initialCommand = "", initialArgv = null, label = "", themeMode = "auto", fill = false, onHeight, onClose }) {
   const h3 = React6.createElement;
   const { TetherMenu } = React6.useMemo(() => createUiOverlays(React6, {
     createPortal: typeof globalThis !== "undefined" && typeof globalThis.__tetherCreatePortal === "function" ? globalThis.__tetherCreatePortal : typeof globalThis !== "undefined" && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === "function" ? globalThis.ReactDOM.createPortal : null
@@ -180998,7 +181277,41 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
         inFlight = false;
       }
     };
+    let herdrResizeInFlight = false;
+    let nextHerdrSize;
+    let lastHerdrSize;
+    const flushHerdrResize = async () => {
+      if (herdrResizeInFlight || disposed) return;
+      herdrResizeInFlight = true;
+      try {
+        while (!disposed && nextHerdrSize) {
+          const size = nextHerdrSize;
+          nextHerdrSize = void 0;
+          if (size.session_id !== sessionRef.current) continue;
+          if (lastHerdrSize?.session_id === size.session_id && lastHerdrSize.cols === size.cols && lastHerdrSize.rows === size.rows) continue;
+          try {
+            await postRef.current(url("terminal_resize"), size);
+            lastHerdrSize = size;
+          } catch (_2) {
+          }
+        }
+      } finally {
+        herdrResizeInFlight = false;
+      }
+    };
     const applyResize = () => {
+      const isHerdr = initialHerdrAgentType || initialHerdrProject && shellRef.current === "herdr";
+      if (isHerdr) {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          const current2 = sessionRef.current;
+          if (!current2 || disposed) return;
+          fitNow();
+          nextHerdrSize = { session_id: current2, cols: term.cols, rows: term.rows };
+          void flushHerdrResize();
+        }, 60);
+        return;
+      }
       fitNow();
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
@@ -181074,6 +181387,12 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
     };
     const boot = async () => {
       try {
+        if (initialSessionId) {
+          sessionRef.current = initialSessionId;
+          setStatus("ready");
+          applyResize();
+          return;
+        }
         const catalog = await postRef.current(url("terminal_shells"), {});
         if (disposed) return;
         const list2 = (catalog && Array.isArray(catalog.shells) ? catalog.shells : []).filter((item) => item && item.available && (initialHerdrProject || item.id !== "herdr"));
@@ -181141,7 +181460,7 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
       host.removeEventListener("pointerdown", clickFocus);
       const current2 = sessionRef.current;
       sessionRef.current = "";
-      if (current2) void postRef.current(url("terminal_stop"), { session_id: current2 }).catch(() => {
+      if (current2 && !initialSessionId) void postRef.current(url("terminal_stop"), { session_id: current2 }).catch(() => {
       });
       termRef.current = null;
       try {
@@ -181149,7 +181468,7 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
       } catch (_2) {
       }
     };
-  }, [device, cwd2]);
+  }, [device, cwd2, initialSessionId]);
   const sendLegacy = async (event) => {
     event.preventDefault();
     const current2 = sessionRef.current;
@@ -181219,7 +181538,7 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
   return h3(
     "div",
     {
-      className: "tether-dock-enter",
+      className: fill ? void 0 : "tether-dock-enter",
       "data-terminal-dock": "",
       style: {
         flex: fill ? "1 1 auto" : "0 0 auto",
@@ -181237,15 +181556,6 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
     h3("style", null, `
       .tether-dock-grip > span { opacity: .36; }
       .tether-dock-grip:hover > span, .tether-dock-grip[data-active="true"] > span { opacity: .9; }
-      @media (prefers-reduced-motion: no-preference) {
-        .tether-dock-enter[data-terminal-dock] { animation: tether-terminal-enter 180ms cubic-bezier(0.22, 1, 0.36, 1); }
-        .tether-dock-enter .tether-dock-enter[data-terminal-dock] { animation: none; }
-        .tether-dock-enter:has(> [data-terminal-dock]) { animation-fill-mode: none; }
-        .tether-dock-grip > span { transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1); }
-      }
-      @keyframes tether-terminal-enter {
-        from { opacity: 0; transform: translateY(8px); }
-      }
     `),
     onHeight ? h3("div", {
       className: "tether-dock-grip",
@@ -181266,7 +181576,7 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
         { style: { display: "grid", placeItems: "center", color: palette.mute, flex: "0 0 auto" } },
         h3(Glyph, { name: "terminal", size: 13 })
       ),
-      initialAgent || initialHerdrAgentType ? h3("span", {
+      initialAgent || initialHerdrAgentType || initialSessionId ? h3("span", {
         style: { height: 20, maxWidth: 160, display: "flex", alignItems: "center", color: palette.ink, fontSize: 11.5, flex: "0 0 auto" }
       }, label || initialAgent || "Herdr") : h3(
         "button",
@@ -181324,20 +181634,20 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
         className: "tether-hover",
         style: iconButton
       }, h3(Glyph, { name: "plus", size: 13 })) : null,
-      h3("button", {
+      !initialSessionId ? h3("button", {
         type: "button",
         title: "\u5728\u6B64\u76EE\u5F55\u91CD\u542F\u7EC8\u7AEF",
         "aria-label": "\u5728\u6B64\u76EE\u5F55\u91CD\u542F\u7EC8\u7AEF",
         onClick: () => actionsRef.current.restart(),
         className: "tether-hover",
         style: iconButton
-      }, h3(Glyph, { name: "refresh", size: 13 })),
+      }, h3(Glyph, { name: "refresh", size: 13 })) : null,
       h3("button", {
         type: "button",
-        title: "\u5173\u95ED\u7EC8\u7AEF",
-        "aria-label": "\u5173\u95ED\u7EC8\u7AEF",
+        title: initialSessionId ? "\u5173\u95ED\u89C6\u56FE" : "\u5173\u95ED\u7EC8\u7AEF",
+        "aria-label": initialSessionId ? "\u5173\u95ED\u89C6\u56FE" : "\u5173\u95ED\u7EC8\u7AEF",
         onClick: () => {
-          actionsRef.current.stop();
+          if (!initialSessionId) actionsRef.current.stop();
           if (onClose) onClose();
         },
         className: "tether-hover",
@@ -181439,115 +181749,6 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
   );
 }
 
-// src/tether-glyph.js
-var GLOBE_PATH = "M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0ZM2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20Z";
-var FOLDER_PATH = "M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z";
-var OPEN_FOLDER_PATH = "M2 18V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2M2 18l2.5-6.7A2 2 0 0 1 6.4 10H21a1 1 0 0 1 1 1.2l-2.1 7.3A2 2 0 0 1 18 20H4a2 2 0 0 1-2-2Z";
-var FILE_PATH = "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6";
-var CHEVRON_LEFT_PATH = "m15 18-6-6 6-6";
-var CHEVRON_RIGHT_PATH = "m9 18 6-6-6-6";
-var TETHER_GLYPHS = {
-  workspace: [FOLDER_PATH, "M12 11v5m4-5v5"],
-  files: [OPEN_FOLDER_PATH],
-  devices: [GLOBE_PATH],
-  shield: ["M12 22s7-2.5 9-8V5l-9-3-9 3v9c2 5.5 9 8 9 8Z"],
-  gear: [
-    "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z",
-    "M10 2h4l.6 2.6 1.7.7 2.2-1.4 2.8 2.8-1.4 2.2.7 1.7L23 11v2l-2.4.4-.7 1.7 1.4 2.2-2.8 2.8-2.2-1.4-1.7.7L14 22h-4l-.6-2.6-1.7-.7-2.2 1.4-2.8-2.8 1.4-2.2-.7-1.7L1 13v-2l2.4-.4.7-1.7-1.4-2.2 2.8-2.8 2.2 1.4 1.7-.7L10 2Z"
-  ],
-  user: ["M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2", "M16 7a4 4 0 1 0-8 0 4 4 0 0 0 8 0Z"],
-  monitor: ["M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z", "M8 21h8m-4-4v4"],
-  apps: ["M4 3h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z", "M16 3h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z", "M4 15h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Z", "M16 15h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Z"],
-  bot: ["M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM2 14h2m16 0h2m-7-1v2m-6-2v2"],
-  chat: ["M21 15a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z", "M7 8h10M7 12h7"],
-  refresh: ["M20 7a9 9 0 1 0 1 8m0-12v5h-5"],
-  stop: [{ d: "M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z", fill: "currentColor", stroke: "none" }],
-  eye: ["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z", "M15 12a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z"],
-  pencil: ["m15 5 4 4M4 16 16.5 3.5a2.8 2.8 0 0 1 4 4L8 20l-5 1Z"],
-  camera: ["M4 6h4l2-3h4l2 3h4a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z", "M16 13a4 4 0 1 0-8 0 4 4 0 0 0 8 0Z"],
-  trash: ["M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7"],
-  arrowUp: ["M12 19V5m-7 7 7-7 7 7"],
-  download: ["M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"],
-  back: [CHEVRON_LEFT_PATH],
-  forward: [CHEVRON_RIGHT_PATH],
-  transfer: ["M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0Z", "M6 9h11m-3-3 3 3-3 3m4 3H7m3-3-3 3 3 3"],
-  link: ["M10 13a4 4 0 0 0 6 .5l4-4a4 4 0 0 0-5.7-5.7l-2.4 2.4m2.1 4.8a4 4 0 0 0-6-.5l-4 4a4 4 0 0 0 5.7 5.7l2.4-2.4"],
-  search: ["M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21"],
-  save: ["M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2ZM7 3v6h9V3M7 21v-7h10v7"],
-  plus: ["M12 5v14M5 12h14"],
-  chevronDown: ["m6 9 6 6 6-6"],
-  table: ["M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm-2 6h20m-13 0v10m6-10v10"],
-  plainText: ["M4 6h16M4 12h16M4 18h10"],
-  chevronRight: [CHEVRON_RIGHT_PATH],
-  chevronLeft: [CHEVRON_LEFT_PATH],
-  think: [
-    "M20 4c2 2-.4 7.1-4.7 11.3S6 22 4 20s.4-7.1 4.7-11.3S18 2 20 4Z",
-    "M4 4c2-2 7.1.4 11.3 4.7S22 18 20 20s-7.1-.4-11.3-4.7S2 6 4 4Z",
-    { d: "M12 12h.01", strokeWidth: 2.5 }
-  ],
-  tool: ["M5 9h14M4 15h14M11 3 7 21m10-18-4 18"],
-  folderPlus: [FOLDER_PATH, "M12 10v6m-3-3h6"],
-  filePlus: [FILE_PATH, "M12 11v6m-3-3h6"],
-  file: [FILE_PATH, "M8 12h8m-8 4h5"],
-  folderOpen: [
-    { d: "M2 18l2.5-6.7A2 2 0 0 1 6.4 10H21a1 1 0 0 1 1 1.2l-2.1 7.3A2 2 0 0 1 18 20H4a2 2 0 0 1-2-2Z", fill: "currentColor", opacity: 0.16, stroke: "none" },
-    OPEN_FOLDER_PATH
-  ],
-  folderClose: [FOLDER_PATH, "M6 11h12"],
-  terminal: ["M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 4 4 4-4 4m7 0h5"],
-  globe: [GLOBE_PATH],
-  swap: ["M17 3l4 4-4 4M21 7H3m4 6-4 4 4 4M3 17h18"],
-  panelLeft: ["M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z", "M9 4v16"],
-  zoomIn: ["M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21", "M11 8v6M8 11h6"],
-  zoomOut: ["M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21", "M8 11h6"],
-  rotateCw: ["M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"],
-  flipH: ["M12 3v18", "M16 7l5 5-5 5V7Z", "M8 7l-5 5 5 5V7Z"],
-  maximize: ["M8 3H5a2 2 0 0 0-2 2v3", "M21 8V5a2 2 0 0 0-2-2h-3", "M3 16v3a2 2 0 0 0 2 2h3", "M16 21h3a2 2 0 0 0 2-2v-3"],
-  copy: ["M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z", "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"],
-  osWindows: [
-    "M3.5 4.5 11 3.4v7.8H3.5V4.5Z",
-    "M12.8 3.2 20.5 2.2v9h-7.7v-8Z",
-    "M3.5 12.8H11v7.8l-7.5-1.1v-6.7Z",
-    "M12.8 12.8h7.7v9l-7.7-1.1v-7.9Z"
-  ],
-  osLinux: [
-    "M12 3c-2.6 0-4.2 1.8-4.2 4.3 0 1.4-.5 2.4-1.6 4-.9 1.3-1.4 2.7-1.2 4.2.3 2.1 2.2 3.5 7 3.5s6.7-1.4 7-3.5c.2-1.5-.3-2.9-1.2-4.2-1.1-1.6-1.6-2.6-1.6-4C16.2 4.8 14.6 3 12 3Z",
-    "M8.6 18.6c-.4-2.8.8-5.6 3.4-5.6s3.8 2.8 3.4 5.6",
-    "M10.3 8.4 12 9.8l1.7-1.4",
-    { d: "M10.2 6.6h.01", strokeWidth: 2.1 },
-    { d: "M13.8 6.6h.01", strokeWidth: 2.1 },
-    "M8.2 19.2 7 21h3",
-    "M15.8 19.2 17 21h-3"
-  ],
-  osMac: [
-    "M12.2 6.1c.2-1.8 1.6-3.1 3.4-3.1.1 1.8-1.4 3.1-3.4 3.1Z",
-    "M12 7.6c-1.3 0-2.1-.6-3.3-.6-2.5 0-4.4 2.1-4.4 5.2 0 4.1 2.7 8.4 5.1 8.4 1 0 1.6-.6 2.6-.6s1.6.6 2.6.6c1.9 0 3.9-2.4 4.7-4.9-2.2-.9-2.8-3.8-.5-5.3-.9-1.8-2.4-2.8-4.1-2.8-1.1 0-1.9 0-2.7 0Z"
-  ]
-};
-function createGlyph(React6) {
-  const h3 = React6.createElement;
-  const defaultStrokeWidth = typeof ICON_METRICS !== "undefined" && ICON_METRICS && typeof ICON_METRICS.strokeWidth === "number" ? ICON_METRICS.strokeWidth : 1.75;
-  return function Glyph({ name, size = 16, stroke, className: className2, style: style2 }) {
-    const parts = Object.hasOwn(TETHER_GLYPHS, name) ? TETHER_GLYPHS[name] : [];
-    return h3("svg", {
-      width: size,
-      height: size,
-      viewBox: "0 0 24 24",
-      fill: "none",
-      stroke: "currentColor",
-      strokeWidth: stroke == null ? defaultStrokeWidth : stroke,
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-      "aria-hidden": true,
-      ...className2 ? { className: className2 } : {},
-      ...style2 ? { style: style2 } : {}
-    }, parts.map((part, index) => h3("path", {
-      key: index,
-      ...typeof part === "string" ? { d: part } : part
-    })));
-  };
-}
-
 // src/tether-folder-pick-dialog.js
 function targetJoinPath(parent, name) {
   const base = String(parent || "");
@@ -181576,7 +181777,6 @@ function formatPickSize(bytes) {
 function TetherFolderPickDialog({
   React: React6,
   C: C2,
-  Glyph,
   api: api2,
   post,
   device,
@@ -181589,7 +181789,6 @@ function TetherFolderPickDialog({
 }) {
   const h3 = React6.createElement;
   const fileMode = kind === "file";
-  const DrawGlyph = Glyph || createGlyph(React6);
   const [rootList, setRootList] = React6.useState({ workspaces: [], drives: [] });
   const [deviceName, setDeviceName] = React6.useState(String(device || ""));
   const [path, setPath] = React6.useState("");
@@ -181716,9 +181915,6 @@ function TetherFolderPickDialog({
   const confirmLabel = fileMode ? chosen.length > 1 ? "\u9009\u62E9\u6587\u4EF6\uFF08" + chosen.length + "\uFF09" : "\u9009\u62E9\u6587\u4EF6" : multiple ? chosen.length > 1 ? "\u9009\u62E9\u6587\u4EF6\u5939\uFF08" + chosen.length + "\uFF09" : "\u9009\u62E9\u6587\u4EF6\u5939" : "\u9009\u62E9\u6B64\u6587\u4EF6\u5939";
   const chosenEntries = () => Array.isArray(entries2) ? entries2.filter((entry) => entry && chosen.includes(entry.path)) : [];
   const dialogTitle = title || (fileMode ? "\u9009\u62E9\u6587\u4EF6" : "\u9009\u62E9\u5DE5\u4F5C\u533A\u6587\u4EF6\u5939");
-  const fileIcon = (item) => h3("span", {
-    style: { display: "grid", placeItems: "center", color: item && item.dir ? C2.sub : C2.mute }
-  }, h3(DrawGlyph, { name: item && item.dir ? "workspace" : "files", size: 14 }));
   const mutedButton = {
     height: 28,
     padding: "0 12px",
@@ -181849,7 +182045,6 @@ function TetherFolderPickDialog({
         onRefresh: (next2) => {
           void enter(next2);
         },
-        fileIcon,
         formatTime: formatPickTime,
         formatSize: formatPickSize,
         layoutKey: "tether-folder-pick"
@@ -181973,7 +182168,208 @@ function quotaColor(percent2) {
   if (percent2 >= 50) return "var(--dsw-alias-state-warning-primary, #d97706)";
   return "var(--dsw-alias-state-success-primary, #16a34a)";
 }
-function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, onOpenTerminal, onLoginTerminal, compact = true }) {
+function AgentAccountsPanel(props) {
+  const { React: React6, agent, device } = props;
+  if (agent?.id === "qoder") return React6.createElement(QoderAccountCard, { ...props, key: device });
+  if (agent?.id === "codex") return React6.createElement(AgentProfilesPanel, props);
+  return React6.createElement(TargetAccountCard, { ...props, key: device + ":" + agent?.id });
+}
+function TargetAccountCard({ React: React6, Glyph, post, C: C2, device, agent }) {
+  const h3 = React6.createElement;
+  const [state, setState] = React6.useState(null);
+  const [loading, setLoading] = React6.useState(true);
+  const active2 = React6.useRef(false);
+  const postRef = React6.useRef(post);
+  postRef.current = post;
+  const refresh = React6.useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await postRef.current("/api/devices/" + encodeURIComponent(device) + "/fs/agents_account_status", { id: agent.id });
+      if (active2.current) setState(result?.device_id === device && result?.agent_id === agent.id ? result : null);
+    } catch (_2) {
+      if (active2.current) setState(null);
+    } finally {
+      if (active2.current) setLoading(false);
+    }
+  }, [device, agent.id]);
+  React6.useEffect(() => {
+    active2.current = true;
+    void refresh();
+    return () => {
+      active2.current = false;
+    };
+  }, [refresh]);
+  const label = {
+    logged_in: "\u5DF2\u767B\u5F55",
+    logged_out: "\u672A\u767B\u5F55",
+    configured: "\u5DF2\u914D\u7F6E\uFF0C\u767B\u5F55\u672A\u9A8C\u8BC1",
+    unknown: "\u767B\u5F55\u672A\u9A8C\u8BC1",
+    not_installed: "\u76EE\u6807\u672A\u5B89\u88C5"
+  };
+  const login = {
+    dsh: "\u5728\u76EE\u6807 DSH \u767B\u5F55",
+    provider_settings: "\u5728\u76EE\u6807 CodeG \u8D26\u53F7\u8BBE\u7F6E\u8FDE\u63A5",
+    vendor: "\u4F7F\u7528\u76EE\u6807 Agent \u7684\u5B98\u65B9\u767B\u5F55"
+  };
+  return h3(
+    "div",
+    { style: { display: "grid", gap: 8 } },
+    h3(
+      "div",
+      { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 } },
+      h3("span", { role: "status", style: { color: C2.sub, fontSize: 12 } }, loading ? "\u68C0\u6D4B\u4E2D\u2026" : label[state?.state] || "\u767B\u5F55\u672A\u9A8C\u8BC1"),
+      h3("button", {
+        type: "button",
+        "aria-label": "\u5237\u65B0\u8D26\u53F7\u72B6\u6001",
+        disabled: loading,
+        onClick: () => void refresh(),
+        className: "tether-hover",
+        style: {
+          width: 24,
+          height: 24,
+          padding: 0,
+          border: 0,
+          borderRadius: 6,
+          color: C2.sub,
+          background: "transparent",
+          cursor: loading ? "default" : "pointer"
+        }
+      }, h3(Glyph, { name: "refresh", size: 14 }))
+    ),
+    !loading && state?.installed && state.state !== "logged_in" && login[state.login_mode] ? h3("span", { style: { color: C2.mute, fontSize: 11 } }, login[state.login_mode]) : null
+  );
+}
+function QoderAccountCard({ React: React6, Glyph, post, C: C2, device }) {
+  const h3 = React6.createElement;
+  const canLogin = typeof window !== "undefined" && typeof window.tetherApp?.startQoderAccountLogin === "function";
+  const [status2, setStatus] = React6.useState(null);
+  const [loading, setLoading] = React6.useState(true);
+  const [failed, setFailed] = React6.useState(false);
+  const [pending2, setPending] = React6.useState("");
+  const [starting, setStarting] = React6.useState(false);
+  const attempt = React6.useRef(null);
+  const alive = React6.useRef(false);
+  const postRef = React6.useRef(post);
+  postRef.current = post;
+  const call = React6.useCallback((body) => postRef.current(
+    "/api/devices/" + encodeURIComponent(device) + "/fs/agents_qoder_auth",
+    body
+  ), [device]);
+  const cancel = React6.useCallback(() => {
+    const requestId = attempt.current;
+    attempt.current = null;
+    if (requestId) void window.tetherApp?.cancelQoderAccountLogin?.(device, requestId)?.catch(() => {
+    });
+  }, [device]);
+  const refresh = React6.useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await call({ action: "probe" });
+      if (alive.current) setStatus(result?.device_id === device ? result : null);
+    } catch (_2) {
+      if (alive.current) setStatus(null);
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }, [call, device]);
+  React6.useEffect(() => {
+    alive.current = true;
+    void refresh();
+    return () => {
+      alive.current = false;
+      cancel();
+    };
+  }, [cancel, refresh]);
+  React6.useEffect(() => {
+    if (!pending2 || starting) return void 0;
+    let reading = false;
+    const timer = setInterval(async () => {
+      if (reading || attempt.current !== pending2) return;
+      reading = true;
+      try {
+        const result = await call({ action: "status", login_id: pending2 });
+        if (!alive.current || attempt.current !== pending2 || result?.device_id !== device || result.status === "pending") return;
+        cancel();
+        setPending("");
+        setFailed(result.status !== "success" && result.status !== "cancelled");
+        void refresh();
+      } catch (_2) {
+      } finally {
+        reading = false;
+      }
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [pending2, starting, call, cancel, device, refresh]);
+  const start2 = async () => {
+    if (!canLogin || attempt.current) return;
+    const requestId = crypto.randomUUID();
+    attempt.current = requestId;
+    setPending(requestId);
+    setStarting(true);
+    setFailed(false);
+    try {
+      const result = await window.tetherApp.startQoderAccountLogin(device, requestId);
+      if (!alive.current || attempt.current !== requestId) return;
+      if (result?.device_id !== device || result.loginId !== requestId) throw new Error("Qoder receipt mismatch");
+      if (result.status === "pending") return;
+      cancel();
+      setPending("");
+      setFailed(result.status !== "success" && result.status !== "cancelled");
+      void refresh();
+    } catch (_2) {
+      if (!alive.current || attempt.current !== requestId) return;
+      cancel();
+      setPending("");
+      setFailed(true);
+    } finally {
+      if (alive.current && (!attempt.current || attempt.current === requestId)) setStarting(false);
+    }
+  };
+  const action = (label2, onClick, disabled = false, title) => h3("button", {
+    type: "button",
+    disabled,
+    onClick,
+    title,
+    "aria-label": title,
+    className: "tether-hover",
+    style: {
+      height: 28,
+      padding: "0 8px",
+      border: "1px solid " + C2.line,
+      borderRadius: 6,
+      background: "transparent",
+      color: C2.sub,
+      cursor: disabled ? "default" : "pointer"
+    }
+  }, label2);
+  const label = pending2 ? "\u7B49\u5F85\u6388\u6743" : loading ? "\u68C0\u6D4B\u4E2D\u2026" : !status2 ? "\u6682\u4E0D\u652F\u6301 Qoder \u7F51\u9875\u767B\u5F55" : status2.error ? "\u65E0\u6CD5\u68C0\u6D4B\u767B\u5F55\u72B6\u6001" : !status2.installed ? "\u76EE\u6807\u672A\u5B89\u88C5" : status2.logged_in ? "\u5DF2\u767B\u5F55" : "\u672A\u767B\u5F55";
+  return h3(
+    "div",
+    { style: { display: "grid", gap: 8 } },
+    h3(
+      "div",
+      { style: { display: "flex", alignItems: "center", gap: 8, justifyContent: "space-between" } },
+      h3("span", { style: { color: C2.sub, fontSize: 12, fontWeight: 600 } }, status2?.region === "cn" ? "Qoder CN" : "Qoder"),
+      h3("span", { role: "status", style: { color: C2.mute, fontSize: 11 } }, label)
+    ),
+    h3(
+      "div",
+      { style: { display: "flex", justifyContent: "flex-end", gap: 4 } },
+      action(h3(Glyph, { name: "refresh", size: 14 }), () => {
+        setFailed(false);
+        void refresh();
+      }, loading || !!pending2, "\u5237\u65B0"),
+      pending2 ? action("\u53D6\u6D88", () => {
+        cancel();
+        setPending("");
+        setStarting(false);
+      }) : canLogin && status2?.installed && !status2.logged_in && !status2.error ? action("\u7F51\u9875\u767B\u5F55", start2) : null
+    ),
+    !canLogin && !loading && !status2?.logged_in ? h3("span", { style: { fontSize: 11, color: C2.mute } }, "\u8BF7\u5728\u65B0\u7248 Tether APP \u4E2D\u767B\u5F55") : null,
+    failed ? h3("span", { role: "status", style: { fontSize: 11, color: C2.mute } }, "\u6388\u6743\u672A\u5B8C\u6210") : null
+  );
+}
+function AgentProfilesPanel({ React: React6, Glyph, post, C: C2, device, agent }) {
   const h3 = React6.createElement;
   const [data, setData] = React6.useState(() => agent && agent.accounts ? readAccount(device, agent.id) : null);
   const [busy, setBusy] = React6.useState("");
@@ -181984,6 +182380,14 @@ function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, 
   const [deleteId, setDeleteId] = React6.useState("");
   const { ModalDialog } = React6.useMemo(() => createUiOverlays(React6), [React6]);
   const loginSnapshotRef = React6.useRef(null);
+  const codexAttempt = React6.useRef(null);
+  const closeCodexAttempt = React6.useCallback(async () => {
+    const attempt = codexAttempt.current;
+    if (!attempt) return;
+    codexAttempt.current = null;
+    await window.tetherApp?.cancelCodexAccountLogin?.(attempt.device, attempt.requestId)?.catch(() => {
+    });
+  }, []);
   if (login) loginSnapshotRef.current = login;
   const enabled = !!(agent && agent.accounts);
   const iconSrc = agent ? AGENT_ICONS[agent.icon] : "";
@@ -182028,30 +182432,48 @@ function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, 
     const timer = setTimeout(() => {
       void load3(true);
     }, 350);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      void closeCodexAttempt();
+    };
   }, [device, agent && agent.id, enabled]);
   React6.useEffect(() => {
     if (!login || login.status !== "pending" || !login.loginId) return void 0;
+    let polling = false;
+    let active2 = true;
     const timer = setInterval(async () => {
+      if (polling) return;
+      polling = true;
       try {
         const status2 = await post(
           "/api/devices/" + encodeURIComponent(device) + "/fs/agents_account_login_status",
           { login_id: login.loginId }
         );
+        if (!active2) return;
         if (!status2 || !status2.status) return;
+        if (status2.status !== "pending" && agent.id === "codex") void closeCodexAttempt();
         if (status2.status === "success") {
           setLogin(null);
           setNotice("\u8D26\u53F7\u5DF2\u6DFB\u52A0");
           await load3();
+        } else if (status2.status === "cancelled") {
+          setLogin(null);
         } else if (status2.status !== "pending") {
           setLogin({ ...login, ...status2 });
         }
       } catch (cause) {
+        if (!active2) return;
+        if (agent.id === "codex") void closeCodexAttempt();
         setLogin({ ...login, status: "error", error: String(cause && cause.message || cause) });
+      } finally {
+        polling = false;
       }
     }, 1200);
-    return () => clearInterval(timer);
-  }, [login && login.loginId, login && login.status, device, post, load3]);
+    return () => {
+      active2 = false;
+      clearInterval(timer);
+    };
+  }, [login && login.loginId, login && login.status, device, agent?.id, post, load3, closeCodexAttempt]);
   const call = async (op, body, tag2) => {
     setBusy(tag2);
     setError("");
@@ -182069,30 +182491,46 @@ function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, 
       setBusy("");
     }
   };
-  const startLogin = async (profileId) => {
+  const startLogin = async (profileId, mode = "loopback") => {
+    if (codexAttempt.current) return;
     setBusy("login");
     setError("");
+    let attempt;
     try {
-      const result = await post(
-        "/api/devices/" + encodeURIComponent(device) + "/fs/agents_account_login_start",
-        { id: agent.id, profile: profileId || "" }
-      );
+      let result;
+      if (agent.id === "codex") {
+        const start2 = window.tetherApp?.startCodexAccountLogin;
+        if (!start2) throw new Error("\u8BF7\u5728 Tether APP \u5185\u6DFB\u52A0 Codex \u8D26\u53F7");
+        attempt = { device, requestId: crypto.randomUUID() };
+        codexAttempt.current = attempt;
+        result = await start2(device, profileId || "", mode, attempt.requestId);
+        if (codexAttempt.current !== attempt) return;
+      } else {
+        result = await post(
+          "/api/devices/" + encodeURIComponent(device) + "/fs/agents_account_login_start",
+          { id: agent.id, profile: profileId || "" }
+        );
+      }
       if (!result) return;
-      if (result.mode === "device" || result.loginId) {
+      if (result.mode === "device" || result.mode === "loopback" || result.loginId) {
         setLogin({ ...result, status: "pending" });
       } else if (result.mode === "command") {
         setLogin({ ...result, status: "command" });
-        if (onLoginTerminal) onLoginTerminal(agent, result.command, result.argv);
-        else if (onOpenTerminal) onOpenTerminal(agent);
       }
     } catch (cause) {
+      if (attempt) {
+        if (codexAttempt.current !== attempt) return;
+        void closeCodexAttempt();
+      }
       setError(String(cause && (cause.message || cause.code) || cause || "\u767B\u5F55\u542F\u52A8\u5931\u8D25"));
     } finally {
       setBusy("");
     }
   };
   const cancelLogin = async () => {
-    if (login && login.loginId) {
+    if (agent.id === "codex") {
+      void closeCodexAttempt();
+    } else if (login && login.loginId) {
       try {
         await post(
           "/api/devices/" + encodeURIComponent(device) + "/fs/agents_account_login_cancel",
@@ -182237,7 +182675,7 @@ function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, 
         }, busy === "switch" ? "\u2026" : "\u5207\u6362") : null,
         h3("button", {
           type: "button",
-          disabled: !!busy,
+          disabled: !!busy || login?.status === "pending",
           title: "\u91CD\u65B0\u767B\u5F55",
           "aria-label": "\u91CD\u65B0\u767B\u5F55",
           onClick: () => startLogin(profile.id),
@@ -182339,7 +182777,7 @@ function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, 
       }
     }, busy === "save" ? "\u6B63\u5728\u4FDD\u5B58\u2026" : "+ \u4FDD\u5B58\u5F53\u524D\u8D26\u53F7") : h3("button", {
       type: "button",
-      disabled: !!busy,
+      disabled: !!busy || login?.status === "pending",
       onClick: () => startLogin(""),
       className: "tether-hover",
       style: {
@@ -182352,6 +182790,27 @@ function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, 
         cursor: "pointer"
       }
     }, busy === "login" ? "\u6B63\u5728\u542F\u52A8\u767B\u5F55\u2026" : "+ \u6DFB\u52A0\u5176\u4ED6\u8D26\u53F7"),
+    loginMode === "command" ? h3("button", {
+      type: "button",
+      disabled: !!busy,
+      onClick: () => call("agents_account_save", {}, "save"),
+      className: "tether-hover",
+      style: {
+        height: 32,
+        border: "1px solid " + C2.line,
+        borderRadius: 6,
+        background: "transparent",
+        color: C2.sub,
+        cursor: "pointer"
+      }
+    }, busy === "save" ? "\u6B63\u5728\u4FDD\u5B58\u2026" : "\u4FDD\u5B58\u5F53\u524D\u8D26\u53F7") : null,
+    agent.id === "codex" && loginMode === "device" ? h3("button", {
+      type: "button",
+      disabled: !!busy || login?.status === "pending",
+      onClick: () => startLogin("", "device"),
+      className: "tether-hover",
+      style: { height: 32, border: 0, borderRadius: 6, background: "transparent", color: C2.sub, cursor: "pointer" }
+    }, "\u8BBE\u5907\u7801") : null,
     count && agent.id === "codex" ? h3("button", {
       type: "button",
       disabled: !!busy,
@@ -182391,18 +182850,19 @@ function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, 
       React6.Fragment,
       null,
       h3("div", { style: { fontSize: 15, fontWeight: 600 } }, device2 ? "\u767B\u5F55 ChatGPT \u8D26\u53F7" : "\u5728\u7EC8\u7AEF\u5B8C\u6210\u767B\u5F55"),
-      device2 ? h3(
+      device2 && !activeLogin.url && !activeLogin.code && activeLogin.status === "pending" ? h3("div", { style: { fontSize: 12, color: C2.sub } }, "\u7B49\u5F85\u6388\u6743\u2026") : null,
+      device2 && activeLogin.url ? h3(
         "div",
         { style: { fontSize: 12, color: C2.sub, lineHeight: 1.6 } },
         "\u5728\u6D4F\u89C8\u5668\u6253\u5F00\u4E0B\u9762\u7684\u5730\u5740\uFF0C\u8F93\u5165\u8BBE\u5907\u7801\u5B8C\u6210\u767B\u5F55\uFF1A"
       ) : null,
-      device2 ? h3("input", {
+      device2 && activeLogin.url ? h3("input", {
         readOnly: true,
-        value: activeLogin.url || "",
+        value: activeLogin.url,
         onFocus: (event) => event.target.select(),
         style: { ...field, height: 32, width: "100%", fontFamily: "Consolas, monospace", fontSize: 11 }
       }) : null,
-      device2 ? h3(
+      device2 && activeLogin.code ? h3(
         "div",
         { style: { display: "flex", alignItems: "center", gap: 10 } },
         h3("span", { style: {
@@ -182431,9 +182891,9 @@ function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, 
           className: "tether-dialog-btn-cancel",
           style: { height: 32, borderRadius: 6, cursor: "pointer" }
         }, "\u53D6\u6D88"),
-        h3("button", {
+        activeLogin.url ? h3("button", {
           type: "button",
-          onClick: () => openUrl(activeLogin.url || ""),
+          onClick: () => openUrl(activeLogin.url),
           className: "tether-hover",
           style: {
             height: 32,
@@ -182445,7 +182905,7 @@ function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, 
             fontSize: 12.5,
             cursor: "pointer"
           }
-        }, "\u5728\u6D4F\u89C8\u5668\u6253\u5F00")
+        }, "\u5728\u6D4F\u89C8\u5668\u6253\u5F00") : null
       ) : null,
       !device2 ? h3(
         "div",
@@ -182534,7 +182994,7 @@ function AgentAccountsPanel({ React: React6, Glyph, post, C: C2, device, agent, 
         }
       }, busy === "save" ? "\u2026" : "\u4FDD\u5B58\u5F53\u524D") : h3("button", {
         type: "button",
-        disabled: !!busy,
+        disabled: !!busy || login?.status === "pending",
         onClick: () => startLogin(""),
         className: "tether-hover tether-press",
         style: {
@@ -182603,8 +183063,7 @@ function AgentHome({
   onOpen,
   onOpenCatalog,
   onOpenPane,
-  onClosePane,
-  onLoginTerminal
+  onClosePane
 }) {
   const h3 = React6.createElement;
   const agents = catalog && catalog.agents || [];
@@ -182633,7 +183092,7 @@ function AgentHome({
     return hay.includes(String(agent.id || "").toLowerCase()) || hay.includes(String(agent.name || "").toLowerCase());
   });
   const actions = (agent) => {
-    if (!agent) return [];
+    if (!agent || agent.enabled === false) return [];
     if (!agent.available) {
       return agent.install && agent.install.kind === "npm" ? [{ id: "install", label: "\u5B89\u88C5", icon: "plus", primary: true }] : [];
     }
@@ -182705,7 +183164,7 @@ function AgentHome({
         h3("span", { style: { fontSize: 12.5, fontWeight: active2 ? 600 : 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, agent.name),
         agent.version ? h3("span", { style: { fontSize: 10, color: C2.mute, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, agent.version) : null
       ),
-      agent.available ? null : h3("span", { style: { fontSize: 10, color: "#d97706", flex: "0 0 auto" } }, "\u672A\u88C5")
+      agent.enabled !== false && agent.available ? null : h3("span", { style: { fontSize: 10, color: "#d97706", flex: "0 0 auto" } }, agent.enabled === false ? "\u5DF2\u7981\u7528" : "\u672A\u88C5")
     );
   };
   const actionTile = (agent, action) => h3("button", {
@@ -182806,8 +183265,9 @@ function AgentHome({
         "button",
         {
           type: "button",
-          title: "Agent \u76EE\u5F55",
-          "aria-label": "Agent \u8BBE\u7F6E",
+          title: "CLI \u76EE\u5F55",
+          "aria-label": "CLI \u76EE\u5F55",
+          disabled: !device,
           onClick: onOpenCatalog,
           style: { ...ghost, height: 30, width: 30, padding: 0, marginLeft: "auto", display: "grid", placeItems: "center", flex: "0 0 auto" }
         },
@@ -182825,7 +183285,6 @@ function AgentHome({
       info("\u7248\u672C", selected.version || "\u2014"),
       info("\u5DE5\u4F5C\u76EE\u5F55", selected.cwd || "\u9ED8\u8BA4\u5DE5\u4F5C\u533A", true),
       info("\u6765\u6E90", selected.source === "detected" ? "\u5DF2\u68C0\u6D4B" : selected.source === "builtin" ? "\u5185\u7F6E" : selected.source || "\u2014"),
-      info("\u8D26\u53F7", selected.accounts ? "\u591A\u8D26\u53F7" : "\u2014"),
       h3("div", { style: { gridColumn: "1 / -1" } }, info("\u547D\u4EE4", selected.command || "\u2014", true))
     )
   ) : h3(
@@ -182833,19 +183292,10 @@ function AgentHome({
     { style: { ...card, display: "grid", placeItems: "center", color: C2.mute, fontSize: 12 } },
     loading ? "\u2026" : ""
   );
-  const accounts = selected && selected.accounts ? h3(
+  const accounts = selected ? h3(
     "div",
     { style: { ...card, padding: 14, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 } },
-    h3(AgentAccountsPanel, {
-      key: selected.id,
-      React: React6,
-      Glyph,
-      post,
-      C: C2,
-      device,
-      agent: selected,
-      onLoginTerminal: (target, command, argv) => onLoginTerminal && onLoginTerminal(target, command, argv)
-    })
+    h3(AgentAccountsPanel, { key: selected.id, React: React6, Glyph, post, C: C2, device, agent: selected })
   ) : null;
   const quickAction = (agent, action) => h3("button", {
     key: action.id,
@@ -183036,27 +183486,585 @@ function writeHarnesses(device, data) {
   persist2();
 }
 
+// src/agent-catalog.js
+var toDraft = (agent) => ({
+  name: agent.name,
+  command: agent.command,
+  argsText: (agent.args || []).join(" "),
+  cwd: agent.cwd || "",
+  envRows: Object.entries(agent.env || {}).map(([k, v2]) => ({ k, v: v2 })),
+  enabled: agent.enabled !== false
+});
+function AgentCatalogView({ React: React6, Glyph, post, C: C2, device, onClose }) {
+  const h3 = React6.createElement;
+  const [catalog, setCatalog] = React6.useState(() => readCatalog(device));
+  const [busy, setBusy] = React6.useState(false);
+  const [installing, setInstalling] = React6.useState("");
+  const [testing, setTesting] = React6.useState(false);
+  const [testOutput, setTestOutput] = React6.useState("");
+  const [error, setError] = React6.useState("");
+  const seedList = (readCatalog(device) || {}).agents || [];
+  const seedAgent = seedList.find((item) => item.available) || seedList[0] || null;
+  const [selectedId, setSelectedId] = React6.useState(seedAgent ? seedAgent.id : "");
+  const [draft, setDraft] = React6.useState(seedAgent ? toDraft(seedAgent) : null);
+  const [editor2, setEditor] = React6.useState(null);
+  const { ModalDialog } = React6.useMemo(() => createUiOverlays(React6), [React6]);
+  const editorSnapshotRef = React6.useRef(null);
+  if (editor2) editorSnapshotRef.current = editor2;
+  const agents = catalog && catalog.agents || [];
+  const selected = agents.find((item) => item.id === selectedId) || null;
+  const applyCatalog = (data, keepSelected) => {
+    setCatalog(data);
+    writeCatalog(device, data);
+    const list2 = data && data.agents || [];
+    const next2 = list2.find((item) => item.id === keepSelected) || list2.find((item) => item.available) || list2[0];
+    if (next2) {
+      setSelectedId(next2.id);
+      setDraft(toDraft(next2));
+    } else {
+      setSelectedId("");
+      setDraft(null);
+    }
+    setTestOutput("");
+  };
+  const load3 = async (fresh, keepSelected) => {
+    const cached = readCatalog(device);
+    if (cached) {
+      setCatalog(cached);
+      if (!selectedId) {
+        const list2 = cached.agents || [];
+        const first = list2.find((item) => item.available) || list2[0];
+        if (first) {
+          setSelectedId(first.id);
+          setDraft(toDraft(first));
+        }
+      }
+    } else setBusy(true);
+    setError("");
+    try {
+      let data = null;
+      try {
+        data = await post("/api/devices/" + encodeURIComponent(device) + "/fs/agents_catalog", { fresh: fresh === true });
+      } catch (_2) {
+        await new Promise((resolve3) => setTimeout(resolve3, 400));
+        data = await post("/api/devices/" + encodeURIComponent(device) + "/fs/agents_catalog", { fresh: false });
+      }
+      applyCatalog(data, keepSelected || selectedId);
+    } catch (cause) {
+      if (!cached) setError(String(cause && cause.message || cause || "\u8BFB\u53D6\u5931\u8D25"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  React6.useEffect(() => {
+    setSelectedId("");
+    setDraft(null);
+    void load3(false, "");
+  }, [device]);
+  React6.useEffect(() => {
+    if (!catalog) return;
+    const list2 = catalog.agents || [];
+    if (list2.some((item) => item.id === selectedId)) return;
+    const first = list2.find((item) => item.available) || list2[0];
+    if (first) {
+      setSelectedId(first.id);
+      setDraft(toDraft(first));
+    }
+  }, [catalog]);
+  const selectAgent = (agent) => {
+    setSelectedId(agent.id);
+    setDraft(toDraft(agent));
+    setTestOutput("");
+    setError("");
+  };
+  const install = async (agent) => {
+    if (!agent || installing) return;
+    setInstalling(agent.id);
+    setError("");
+    try {
+      const result = await post("/api/devices/" + encodeURIComponent(device) + "/fs/agents_install", { id: agent.id });
+      if (result && result.catalog) applyCatalog(result.catalog, agent.id);
+      else await load3(true, agent.id);
+    } catch (cause) {
+      setError(String(cause && cause.message || cause || "\u5B89\u88C5\u5931\u8D25"));
+    } finally {
+      setInstalling("");
+    }
+  };
+  const envObject = (rows) => {
+    const out = {};
+    for (const row2 of rows || []) {
+      const key = String(row2.k || "").trim();
+      if (key) out[key] = String(row2.v || "");
+    }
+    return out;
+  };
+  const saveDraft = async () => {
+    if (!selected || !draft) return;
+    setBusy(true);
+    setError("");
+    try {
+      const data = await post("/api/devices/" + encodeURIComponent(device) + "/fs/agents_save", {
+        id: selected.id,
+        name: draft.name,
+        command: draft.command,
+        args: draft.argsText.split(/\s+/).filter(Boolean),
+        kind: selected.kind,
+        color: selected.color,
+        enabled: draft.enabled,
+        cwd: draft.cwd,
+        env: envObject(draft.envRows)
+      });
+      applyCatalog(data, selected.id);
+    } catch (cause) {
+      setError(String(cause && cause.message || cause || "\u4FDD\u5B58\u5931\u8D25"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const test2 = async () => {
+    if (!selected || testing) return;
+    setTesting(true);
+    setTestOutput("");
+    try {
+      const result = await post("/api/devices/" + encodeURIComponent(device) + "/fs/agents_test", { id: selected.id });
+      setTestOutput(String(result && result.output || "").trim() || "(no output)");
+    } catch (cause) {
+      setTestOutput(String(cause && cause.message || cause || "\u6D4B\u8BD5\u5931\u8D25"));
+    } finally {
+      setTesting(false);
+    }
+  };
+  const remove = async (agent) => {
+    if (!agent) return;
+    setBusy(true);
+    setError("");
+    try {
+      const data = await post("/api/devices/" + encodeURIComponent(device) + "/fs/agents_delete", { id: agent.id });
+      applyCatalog(data, "");
+    } catch (cause) {
+      setError(String(cause && cause.message || cause || "\u5220\u9664\u5931\u8D25"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const openAdd = () => {
+    setEditor({ name: "", command: "", argsText: "" });
+    setError("");
+  };
+  const saveAdd = async (event) => {
+    if (event) event.preventDefault();
+    if (!editor2) return;
+    setBusy(true);
+    setError("");
+    try {
+      const data = await post("/api/devices/" + encodeURIComponent(device) + "/fs/agents_save", {
+        name: editor2.name,
+        command: editor2.command,
+        args: editor2.argsText.split(/\s+/).filter(Boolean),
+        kind: "cli",
+        enabled: true
+      });
+      setEditor(null);
+      applyCatalog(data, "");
+    } catch (cause) {
+      setError(String(cause && cause.message || cause || "\u4FDD\u5B58\u5931\u8D25"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const field = {
+    height: 30,
+    boxSizing: "border-box",
+    border: "1px solid var(--tether-dialog-border, rgba(9,30,66,.14))",
+    borderRadius: 6,
+    padding: "0 9px",
+    background: C2.bg,
+    color: C2.ink,
+    fontSize: 12,
+    outline: "none"
+  };
+  const primary = {
+    height: 30,
+    padding: "0 12px",
+    border: 0,
+    borderRadius: 6,
+    fontSize: 12,
+    cursor: "pointer",
+    color: "#fff",
+    background: C2.blue
+  };
+  const iconFor = (agent) => AGENT_ICONS[agent.icon] ? h3("img", { src: AGENT_ICONS[agent.icon], alt: "", "aria-hidden": true, style: { width: 18, height: 18, flex: "0 0 auto", objectFit: "contain" } }) : h3("span", { style: { width: 18, height: 18, flex: "0 0 auto", display: "grid", placeItems: "center", borderRadius: 5, background: C2.soft, color: C2.sub } }, h3(Glyph, { name: "bot", size: 12 }));
+  const badge = (agent) => h3(
+    "span",
+    { style: {
+      display: "inline-flex",
+      alignItems: "center",
+      height: 22,
+      padding: "0 8px",
+      borderRadius: 6,
+      fontSize: 10.5,
+      whiteSpace: "nowrap",
+      color: agent.available ? C2.blue || "#1570ef" : "#d97706",
+      background: agent.available ? "rgba(21,112,239,.08)" : "rgba(217,119,6,.10)"
+    } },
+    agent.available ? "\u53EF\u7528" : "\u672A\u5B89\u88C5"
+  );
+  const toggle = (checked, onChange, label) => h3("button", {
+    type: "button",
+    role: "switch",
+    "aria-checked": checked,
+    "aria-label": label,
+    title: label,
+    onClick: () => onChange(!checked),
+    style: {
+      width: 30,
+      height: 18,
+      flex: "0 0 auto",
+      border: 0,
+      borderRadius: 999,
+      padding: 2,
+      background: checked ? C2.blue : "rgba(9,30,66,.18)",
+      cursor: "pointer",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: checked ? "flex-end" : "flex-start",
+      transition: "background 140ms ease"
+    }
+  }, h3("span", { style: { width: 14, height: 14, borderRadius: 7, background: "#fff", boxShadow: "0 1px 2px rgba(16,24,40,.2)" } }));
+  const row = (agent) => h3(
+    "button",
+    {
+      key: agent.id,
+      type: "button",
+      onClick: () => selectAgent(agent),
+      className: "tether-hover",
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+        width: "100%",
+        minHeight: 40,
+        padding: "4px 8px",
+        borderRadius: 8,
+        border: 0,
+        cursor: "pointer",
+        textAlign: "left",
+        background: selectedId === agent.id ? C2.soft : "transparent",
+        color: C2.ink
+      }
+    },
+    h3("span", { style: { width: 22, flex: "0 0 auto", display: "grid", placeItems: "center" } }, iconFor(agent)),
+    h3(
+      "span",
+      { style: { minWidth: 0, display: "grid", gap: 1 } },
+      h3("span", { style: { fontSize: 12.5, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, agent.name),
+      agent.version ? h3("span", { style: { fontSize: 10, color: C2.mute, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, agent.version) : null
+    ),
+    h3("span", { style: { marginLeft: "auto", flex: "0 0 auto" } }, badge(agent))
+  );
+  const group = (title, children) => h3(
+    "div",
+    { style: { display: "grid", gap: 8 } },
+    h3("div", { style: { fontSize: 11, fontWeight: 600, color: C2.sub, letterSpacing: ".4px" } }, title),
+    h3("div", { style: { border: "1px solid rgba(9,30,66,.12)", borderRadius: 10, background: C2.panel || C2.bg, overflow: "hidden" } }, children)
+  );
+  const settingRow = (title, control) => h3(
+    "div",
+    {
+      style: { display: "flex", alignItems: "center", gap: 12, minHeight: 46, padding: "8px 12px", borderBottom: "1px solid rgba(9,30,66,.07)" }
+    },
+    h3("div", { style: { width: 120, flex: "0 0 auto", fontSize: 12, color: C2.sub } }, title),
+    h3("div", { style: { flex: "1 1 auto", minWidth: 0, display: "flex", justifyContent: "flex-end" } }, control)
+  );
+  const installable = selected && !selected.available && selected.install && selected.install.kind === "npm";
+  const envRows = draft && draft.envRows || [];
+  const detail = selected && draft ? h3(
+    "div",
+    { style: { display: "flex", flexDirection: "column", minHeight: 0, height: "100%" } },
+    h3(
+      "div",
+      { style: { display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderBottom: "1px solid rgba(9,30,66,.10)" } },
+      h3("span", { style: {
+        width: 44,
+        height: 44,
+        flex: "0 0 auto",
+        display: "grid",
+        placeItems: "center",
+        borderRadius: 12,
+        background: C2.bg,
+        boxShadow: "0 1px 4px rgba(16,24,40,.12)"
+      } }, AGENT_ICONS[selected.icon] ? h3("img", { src: AGENT_ICONS[selected.icon], alt: "", style: { width: 28, height: 28 } }) : h3(Glyph, { name: "bot", size: 24 })),
+      h3(
+        "div",
+        { style: { minWidth: 0, display: "grid", gap: 2 } },
+        h3("div", { style: { fontSize: 16, fontWeight: 600 } }, selected.name),
+        selected.version ? h3("div", { style: { fontSize: 10.5, color: C2.mute } }, selected.version) : null
+      ),
+      h3(
+        "span",
+        { style: { marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 } },
+        installable ? h3("button", {
+          type: "button",
+          disabled: installing === selected.id,
+          onClick: () => void install(selected),
+          style: { ...primary, opacity: installing === selected.id ? 0.5 : 1 }
+        }, installing === selected.id ? "\u5B89\u88C5\u4E2D\u2026" : "\u5B89\u88C5") : null,
+        badge(selected),
+        selected.available ? toggle(draft.enabled, (value) => setDraft({ ...draft, enabled: value }), "\u542F\u7528 " + selected.name) : null
+      )
+    ),
+    h3(
+      "div",
+      { className: "tether-scroll", style: { flex: "1 1 auto", minHeight: 0, overflow: "auto", padding: "14px 14px 18px", display: "grid", gap: 16, alignContent: "start" } },
+      group("\u542F\u52A8", h3(
+        "div",
+        null,
+        settingRow("\u547D\u4EE4", h3("input", {
+          value: draft.command,
+          onChange: (event) => setDraft({ ...draft, command: event.target.value }),
+          style: { ...field, width: "100%", fontFamily: "Consolas, monospace" }
+        })),
+        settingRow("\u53C2\u6570", h3("input", {
+          value: draft.argsText,
+          onChange: (event) => setDraft({ ...draft, argsText: event.target.value }),
+          style: { ...field, width: "100%", fontFamily: "Consolas, monospace" }
+        })),
+        settingRow("\u5DE5\u4F5C\u76EE\u5F55", h3("input", {
+          value: draft.cwd,
+          placeholder: "",
+          onChange: (event) => setDraft({ ...draft, cwd: event.target.value }),
+          style: { ...field, width: "100%", fontFamily: "Consolas, monospace" }
+        }))
+      )),
+      group("\u73AF\u5883\u53D8\u91CF", h3(
+        "div",
+        { style: { padding: "10px 12px", display: "grid", gap: 8 } },
+        ...envRows.map((entry, index) => h3(
+          "div",
+          { key: index, style: { display: "flex", gap: 8 } },
+          h3("input", { value: entry.k, placeholder: "KEY", onChange: (event) => {
+            const next2 = envRows.slice();
+            next2[index] = { ...entry, k: event.target.value };
+            setDraft({ ...draft, envRows: next2 });
+          }, style: { ...field, width: 160, fontFamily: "Consolas, monospace" } }),
+          h3("input", { value: entry.v, placeholder: "value", onChange: (event) => {
+            const next2 = envRows.slice();
+            next2[index] = { ...entry, v: event.target.value };
+            setDraft({ ...draft, envRows: next2 });
+          }, style: { ...field, flex: "1 1 auto", fontFamily: "Consolas, monospace" } }),
+          h3("button", { type: "button", title: "\u5220\u9664", onClick: () => {
+            setDraft({ ...draft, envRows: envRows.filter((_2, i) => i !== index) });
+          }, style: { ...field, width: 30, padding: 0, cursor: "pointer", background: "transparent", color: C2.mute } }, "\xD7")
+        )),
+        h3("button", {
+          type: "button",
+          onClick: () => setDraft({ ...draft, envRows: [...envRows, { k: "", v: "" }] }),
+          style: { ...field, width: "fit-content", padding: "0 10px", cursor: "pointer", background: "transparent" }
+        }, "+ \u53D8\u91CF")
+      )),
+      group("\u8D26\u53F7", h3(
+        "div",
+        { style: { padding: "10px 12px", display: "grid", gap: 8 } },
+        h3(AgentAccountsPanel, { React: React6, Glyph, post, C: C2, device, agent: selected })
+      )),
+      group("\u8BCA\u65AD", h3(
+        "div",
+        { style: { padding: "10px 12px", display: "grid", gap: 8 } },
+        h3("button", {
+          type: "button",
+          disabled: testing || !selected.available,
+          onClick: () => void test2(),
+          style: {
+            ...field,
+            width: "fit-content",
+            padding: "0 10px",
+            cursor: testing || !selected.available ? "default" : "pointer",
+            background: "transparent",
+            opacity: testing || !selected.available ? 0.5 : 1
+          }
+        }, testing ? "\u6D4B\u8BD5\u4E2D\u2026" : "\u6D4B\u8BD5\u542F\u52A8"),
+        testOutput ? h3("pre", { style: {
+          margin: 0,
+          padding: 10,
+          borderRadius: 8,
+          background: "rgba(9,30,66,.04)",
+          color: C2.sub,
+          fontSize: 11,
+          lineHeight: 1.5,
+          whiteSpace: "pre-wrap",
+          wordBreak: "break-word",
+          maxHeight: 160,
+          overflow: "auto"
+        } }, testOutput) : null
+      )),
+      error ? h3("div", { style: { color: C2.red, fontSize: 11.5 } }, error) : null
+    ),
+    h3(
+      "div",
+      { style: { display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", borderTop: "1px solid rgba(9,30,66,.10)" } },
+      selected.source === "manual" || selected.source === "overridden" ? h3("button", {
+        type: "button",
+        onClick: () => void remove(selected),
+        style: { ...field, border: 0, background: "transparent", color: C2.red, cursor: "pointer" }
+      }, "\u5220\u9664 Agent") : null,
+      h3(
+        "button",
+        {
+          type: "button",
+          onClick: () => void saveDraft(),
+          disabled: busy || !draft.name.trim() || !draft.command.trim(),
+          style: { ...primary, marginLeft: "auto", opacity: busy || !draft.name.trim() || !draft.command.trim() ? 0.5 : 1 }
+        },
+        busy ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58"
+      )
+    )
+  ) : h3("div", { style: { margin: "auto", color: C2.mute, fontSize: 12 } }, "");
+  const activeEditor = editor2 || editorSnapshotRef.current;
+  const modal = h3(ModalDialog, {
+    open: !!editor2,
+    onClose: () => setEditor(null),
+    onExited: () => {
+      editorSnapshotRef.current = null;
+    },
+    label: "\u6DFB\u52A0 Agent",
+    width: "min(520px, calc(100vw - 32px))",
+    maxHeight: "calc(100vh - 80px)",
+    panelStyle: { padding: 16 }
+  }, activeEditor ? h3(
+    "form",
+    { onSubmit: saveAdd, style: { display: "grid", gap: 12 } },
+    h3("div", { style: { fontSize: 15, fontWeight: 600, color: "var(--tether-dialog-ink, " + C2.ink + ")", textAlign: "left" } }, "\u6DFB\u52A0 Agent"),
+    h3(
+      "label",
+      { style: { display: "grid", gap: 4, fontSize: 11.5, color: C2.sub } },
+      "\u540D\u79F0",
+      h3("input", {
+        value: activeEditor.name,
+        autoFocus: true,
+        onChange: (event) => setEditor({ ...activeEditor, name: event.target.value }),
+        style: { ...field, height: 32, fontSize: 13 }
+      })
+    ),
+    h3(
+      "label",
+      { style: { display: "grid", gap: 4, fontSize: 11.5, color: C2.sub } },
+      "\u547D\u4EE4",
+      h3("input", {
+        value: activeEditor.command,
+        onChange: (event) => setEditor({ ...activeEditor, command: event.target.value }),
+        style: { ...field, height: 32, fontSize: 13, fontFamily: "Consolas, monospace" }
+      })
+    ),
+    h3(
+      "label",
+      { style: { display: "grid", gap: 4, fontSize: 11.5, color: C2.sub } },
+      "\u53C2\u6570",
+      h3("input", {
+        value: activeEditor.argsText,
+        onChange: (event) => setEditor({ ...activeEditor, argsText: event.target.value }),
+        style: { ...field, height: 32, fontSize: 12, fontFamily: "Consolas, monospace" }
+      })
+    ),
+    h3(
+      "div",
+      { style: { display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 } },
+      h3("button", { type: "button", onClick: () => setEditor(null), className: "tether-dialog-btn-cancel", style: { height: 30, borderRadius: 6, cursor: "pointer" } }, "\u53D6\u6D88"),
+      h3("button", {
+        type: "submit",
+        disabled: busy || !activeEditor.name.trim() || !activeEditor.command.trim(),
+        style: { ...primary, opacity: busy || !activeEditor.name.trim() || !activeEditor.command.trim() ? 0.5 : 1 }
+      }, busy ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58")
+    )
+  ) : null);
+  return h3(
+    "div",
+    { style: { flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column", gap: 10, background: C2.bg } },
+    h3(
+      "div",
+      { style: { display: "flex", alignItems: "center", gap: 8, flex: "0 0 auto" } },
+      h3("button", {
+        type: "button",
+        title: "\u8FD4\u56DE",
+        "aria-label": "\u8FD4\u56DE",
+        onClick: onClose,
+        style: { ...field, width: 28, padding: 0, display: "grid", placeItems: "center", cursor: "pointer" }
+      }, h3(Glyph, { name: "chevronLeft", size: 14 })),
+      h3("div", { style: { fontSize: 16, fontWeight: 600 } }, "CLI \u76EE\u5F55"),
+      h3("span", { style: { marginLeft: "auto" } }),
+      h3(
+        "button",
+        {
+          type: "button",
+          title: "\u5237\u65B0",
+          "aria-label": "\u5237\u65B0",
+          onClick: () => void load3(true, selectedId),
+          disabled: busy,
+          style: { ...field, width: 30, padding: 0, display: "grid", placeItems: "center", cursor: "pointer", opacity: busy ? 0.5 : 1 }
+        },
+        h3(Glyph, { name: "refresh", size: 13 })
+      ),
+      h3("button", {
+        type: "button",
+        onClick: openAdd,
+        style: { ...primary, display: "flex", alignItems: "center", gap: 5 }
+      }, h3(Glyph, { name: "plus", size: 13 }), "\u6DFB\u52A0 Agent")
+    ),
+    error && !editor2 ? h3("div", { style: { padding: "0 2px", color: C2.red, fontSize: 11.5 } }, error) : null,
+    h3(
+      "div",
+      { style: { flex: "1 1 auto", minHeight: 0, display: "grid", gap: 10, gridTemplateColumns: "minmax(210px, 250px) 1fr" } },
+      h3(
+        "div",
+        { style: { minHeight: 0, minWidth: 0, border: "1px solid rgba(9,30,66,.12)", borderRadius: 10, background: C2.panel || C2.bg, display: "flex", flexDirection: "column", overflow: "hidden" } },
+        h3(
+          "div",
+          { className: "tether-scroll", style: { flex: "1 1 auto", minHeight: 0, overflow: "auto", padding: 7, display: "flex", flexDirection: "column", gap: 2 } },
+          agents.map(row)
+        )
+      ),
+      h3("div", { style: { minHeight: 0, minWidth: 0, border: "1px solid rgba(9,30,66,.12)", borderRadius: 10, background: C2.panel || C2.bg, overflow: "hidden" } }, detail)
+    ),
+    modal
+  );
+}
+
 // src/agents-page.js
 var CODEG_EDITOR_PREFERENCES_KEY = "tether.codegEditorPreferences";
 var CODEG_EDITOR_FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20];
 var HERDR_TERMINAL_REQUEST = "tether:herdr-terminal";
 var HERDR_TERMINAL_REPLY = "tether:herdr-terminal-reply";
 var HERDR_TERMINAL_FIELDS = {
-  start: ["cwd", "cols", "rows", "herdr_agent_type", "herdr_session_id", "pending_pane_id", "herdr_theme"],
+  start: ["cwd", "cols", "rows", "herdr_agent_type", "herdr_session_id", "pending_pane_id", "herdr_theme", "herdr_work_mode"],
   poll: ["session_id", "since"],
   write: ["session_id", "data"],
   resize: ["session_id", "cols", "rows"],
   theme: ["session_id", "herdr_theme"],
-  stop: ["session_id", "pane_id", "cancel_pending"]
+  stop: ["session_id", "pane_id", "cancel_pending"],
+  project_index: ["action", "terminal_id", "folder_id", "title", "kind"]
 };
 var NATIVE_DSH_REQUEST = "tether:native-dsh";
 var NATIVE_DSH_REPLY = "tether:native-dsh-reply";
+var NODE_CLI_REQUEST = "tether:node-cli-catalog";
+var NODE_CLI_REPLY = "tether:node-cli-catalog-reply";
+var NODE_CLI_FIELDS = {
+  list: [],
+  open: ["agentId", "cwd", "folderId"],
+  reopen: ["terminalId", "folderId"],
+  bind_antigravity: ["path"]
+};
+function isAntigravityCliPath(path) {
+  return typeof path === "string" && path.length <= 4096 && !path.includes("\0") && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path) && /[\\/]agy(?:\.exe)?$/i.test(path);
+}
+var NODE_CLI_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 var NATIVE_DSH_FIELDS = {
+  native_work_mode_connect: ["agentType", "workingDir", "sessionId", "preferredModeId", "preferredConfigValues", "instructions", "superWorkers"],
   native_dsh_capabilities: [],
   native_dsh_create: ["folderId"],
   native_dsh_prepare: ["folderId"],
   native_dsh_history: ["conversationId", "afterSeq", "recheckArchive"],
   native_dsh_prompt: ["conversationId", "text", "requestId"],
+  native_dsh_fork: ["conversationId", "folderId", "turnId"],
   native_dsh_archive: ["conversationId"],
   native_dsh_settings: ["folderId", "conversationId", "selection", "planActive"]
 };
@@ -183147,22 +184155,16 @@ function readCodegAppearance() {
     herdrTheme = window.localStorage.getItem("tether.herdrTheme");
   } catch (_2) {
   }
-  return { type: "tether:sync-settings", theme, themeColor, zoomLevel, fontScale, herdrTheme };
+  return {
+    type: "tether:sync-settings",
+    theme,
+    themeColor,
+    zoomLevel,
+    fontScale,
+    herdrTheme,
+    ...readCodegPreferenceOverrides()
+  };
 }
-var RUNTIME_AGENT_TYPE_BY_ID = {
-  codex: "codex",
-  opencode: "open_code",
-  claude: "claude_code",
-  gemini: "gemini",
-  qoder: "qoder",
-  cursor: "cursor",
-  kimi: "kimi_code",
-  qwen: "qwen_code",
-  openclaw: "open_claw",
-  codebuddy: "code_buddy",
-  mcode: "minimax_code",
-  "command-code": "command_code"
-};
 function createAgentsPage(props) {
   const { React: React6, devices = [], localDevice = "", activeDevice = "", isActive = true } = props;
   const online = devices.filter((item) => item && item.online);
@@ -183216,7 +184218,7 @@ function syncDeviceSessionIndex(post, device) {
     { command: "native_dsh_sync", args: {} }
   );
 }
-function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, isActive = true, isCurrentTarget = true, devices = [], localDevice = "", activeDevice = "", initialDevice = "", onDeviceChange, onOpenWorkbench, onError, codegSettingsRequest, onCodegSettingsSettled }) {
+function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, isActive = true, isCurrentTarget = true, devices = [], localDevice = "", activeDevice = "", initialDevice = "", onDeviceChange, onOpenWorkbench, onOpenSystemSettings, onError, codegSettingsRequest, onCodegSettingsSettled }) {
   const h3 = React6.createElement;
   const online = devices.filter((item) => item && item.online);
   const initial = initialDevice || activeDevice || (localDevice && online.some((item) => item.device_id === localDevice) ? localDevice : "") || online[0] && online[0].device_id || "";
@@ -183251,6 +184253,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
   const [extensionsOverview, setExtensionsOverview] = React6.useState(null);
   const [panes, setPanes] = React6.useState([]);
   const [activePane, setActivePane] = React6.useState("");
+  const [browserSurface, setBrowserSurface] = React6.useState(null);
   const [workspaceOpen, setWorkspaceOpen] = React6.useState(false);
   const [homeOpen, setHomeOpen] = React6.useState(false);
   const [homeError, setHomeError] = React6.useState("");
@@ -183270,9 +184273,17 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
   const codegOpenRevisionValue = codegServiceView?.openRevision ?? 0;
   const codegEndpoint = codegPane?.service?.endpoint || codegPane?.url;
   const settingsRequestId = isActive && codegSettingsRequest?.targetId === device ? codegSettingsRequest.id : "";
-  const settingsMessageType = codegSettingsRequest?.kind === "editor" ? "tether:open-editor-settings" : "tether:open-delegation-settings";
+  const settingsMessageType = codegSettingsRequest?.kind === "editor" ? "tether:open-editor-settings" : codegSettingsRequest?.kind === "preferences" ? "tether:open-preferences-settings" : "tether:open-delegation-settings";
   const accountPaneVisible = !!(isActive && isCurrentTarget && workspaceOpen && codegPane && activePane === codegPane.key);
-  codegScopeRef.current = { pane: codegPane, isCurrentTarget, accountPaneVisible, settingsRequestId, settingsMessageType, post };
+  codegScopeRef.current = {
+    pane: codegPane,
+    isCurrentTarget,
+    accountPaneVisible,
+    settingsRequestId,
+    settingsMessageType,
+    post,
+    openSystemSettings: isActive && isCurrentTarget ? onOpenSystemSettings : null
+  };
   const matchesCodegGuest = (binding) => {
     if (!binding?.element || codegScopeRef.current.pane !== binding.pane) return false;
     const element = binding.pane.kind === "web" ? runtimeFrame.current : codegWebviewRef.current;
@@ -183327,14 +184338,22 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
   const handledAgentLaunchRequests = React6.useRef(/* @__PURE__ */ new Set());
   const handledAgentAccountRequests = React6.useRef(/* @__PURE__ */ new Set());
   const accountChallenge = React6.useRef(null);
+  const qoderChallenge = React6.useRef(null);
   const cancelAccountChallenge = (challenge) => {
     if (!challenge) return;
     if (accountChallenge.current === challenge) accountChallenge.current = null;
     void window.tetherApp?.cancelCodexAccountLogin?.(challenge.device, challenge.requestId)?.catch(() => {
     });
   };
+  const cancelQoderChallenge = (challenge) => {
+    if (!challenge) return;
+    if (qoderChallenge.current === challenge) qoderChallenge.current = null;
+    return window.tetherApp?.cancelQoderAccountLogin?.(challenge.device, challenge.requestId)?.catch(() => {
+    });
+  };
   React6.useEffect(() => () => {
     cancelAccountChallenge(accountChallenge.current);
+    void cancelQoderChallenge(qoderChallenge.current);
   }, [device, accountPaneVisible, codegPane]);
   const AGENT_ACCOUNT_BRIDGE_OPS = {
     list: "agents_accounts",
@@ -183345,7 +184364,12 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     login_status: "agents_account_login_status",
     login_cancel: "agents_account_login_cancel",
     logout: "agents_account_logout",
-    probe: "agents_account_probe"
+    probe: "agents_account_probe",
+    target_status: "agents_account_status",
+    qoder_auth_start: "agents_qoder_auth",
+    qoder_auth_probe: "agents_qoder_auth",
+    qoder_auth_status: "agents_qoder_auth",
+    qoder_auth_cancel: "agents_qoder_auth"
   };
   const runAgentAccountsBridge = async ({ id: id4, op, agent: agentName = "", args = {}, mode, source, guest }) => {
     const fsOp = AGENT_ACCOUNT_BRIDGE_OPS[String(op || "")];
@@ -183380,6 +184404,74 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       const fsBase = "/api/devices/" + encodeURIComponent(device) + "/fs/";
       if (body.login_id == null && typeof body.loginId === "string") body.login_id = body.loginId;
       delete body.loginId;
+      if (op === "target_status") {
+        if (typeof body.id !== "string" || body.id !== agentName) throw new Error("\u76EE\u6807 Agent \u65E0\u6548");
+        const data2 = await post(fsBase + fsOp, { id: body.id });
+        if (data2?.device_id !== device || data2?.agent_id !== body.id) throw new Error("\u76EE\u6807 Agent \u5DF2\u5207\u6362");
+        const { state, installed, login_mode, codeg_agent_type } = data2;
+        sendReply({
+          type: "tether:agent-accounts-result",
+          id: id4,
+          ok: true,
+          data: { state, installed, login_mode, codeg_agent_type }
+        });
+        return;
+      }
+      if (op.startsWith("qoder_auth_")) {
+        const action = op.slice("qoder_auth_".length);
+        const challenge2 = qoderChallenge.current;
+        let data2;
+        if (action === "start") {
+          const start3 = window.tetherApp?.startQoderAccountLogin;
+          if (!start3) throw new Error("\u8BF7\u5728 Tether APP \u5185\u767B\u5F55 Qoder");
+          await cancelQoderChallenge(challenge2);
+          if (!sameGuest()) return;
+          const binding = { element, device, requestId: id4 };
+          qoderChallenge.current = binding;
+          try {
+            data2 = await start3(device, id4);
+          } catch (error2) {
+            await cancelQoderChallenge(binding);
+            throw error2;
+          }
+          if (!sameGuest() || qoderChallenge.current !== binding) {
+            await cancelQoderChallenge(binding);
+            return;
+          }
+          binding.loginId = data2?.loginId;
+          if (data2?.status !== "pending") await cancelQoderChallenge(binding);
+        } else if (action === "probe") {
+          data2 = await post(fsBase + fsOp, { action });
+        } else {
+          const matches = challenge2 && challenge2.element === element && (body.login_id && body.login_id === challenge2.loginId || action === "cancel" && body.startRequestId === challenge2.requestId);
+          if (!matches) throw new Error("\u8BE5 Qoder \u767B\u5F55\u8BF7\u6C42\u5DF2\u7ED3\u675F");
+          if (action === "cancel") {
+            await cancelQoderChallenge(challenge2);
+            data2 = { device_id: device, loginId: challenge2.loginId || challenge2.requestId, status: "cancelled" };
+          } else {
+            data2 = await post(fsBase + fsOp, { action, login_id: challenge2.loginId });
+            if (qoderChallenge.current !== challenge2) return;
+            if (data2?.status !== "pending") await cancelQoderChallenge(challenge2);
+          }
+        }
+        if ((data2?.device_id || data2?.deviceId) !== device) throw new Error("Qoder \u767B\u5F55\u8BBE\u5907\u5DF2\u5207\u6362");
+        const { loginId, status: status2, region, installed, logged_in, version, error } = data2;
+        sendReply({
+          type: "tether:agent-accounts-result",
+          id: id4,
+          ok: true,
+          data: {
+            loginId,
+            status: status2,
+            region,
+            installed,
+            logged_in,
+            version: typeof version === "string" && /^v?\d+\.\d+\.\d+([\w.+-]+)?$/.test(version) ? version : void 0,
+            error: error ? "probe_failed" : void 0
+          }
+        });
+        return;
+      }
       const challenge = accountChallenge.current;
       const existingChallenge = op === "login_status" || op === "login_cancel";
       const matchesChallenge = !!challenge && challenge.element === element && (!!body.login_id && challenge.loginId === body.login_id || op === "login_cancel" && body.startRequestId === challenge.requestId);
@@ -183419,7 +184511,8 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       }
       sendReply({ type: "tether:agent-accounts-result", id: id4, ok: true, data });
     } catch (error) {
-      sendReply({ type: "tether:agent-accounts-result", id: id4, ok: false, error: String(error && error.message || error || "\u64CD\u4F5C\u5931\u8D25") });
+      const message = String(op).startsWith("qoder_auth_") ? "\u76EE\u6807 Qoder \u767B\u5F55\u64CD\u4F5C\u672A\u5B8C\u6210" : String(error && error.message || error || "\u64CD\u4F5C\u5931\u8D25");
+      sendReply({ type: "tether:agent-accounts-result", id: id4, ok: false, error: message });
     }
   };
   const MAGPIE_CONTROL_OPS = {
@@ -184000,27 +185093,19 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       return next2;
     });
   };
-  const openTerminal = (agent2) => {
+  const openTerminal = (agent2, cwd3, terminalId) => {
+    const project = (cwd3 || "").replace(/\\/g, "/").replace(/\/+$/, "");
     addPane({
-      key: "term:" + agent2.id,
+      key: terminalId ? "node-pty:" + device + ":" + terminalId : "term:" + device + ":" + agent2.id + ":" + project,
       kind: "terminal",
-      agentId: agent2.id,
+      agentId: terminalId ? "" : agent2.id,
+      targetId: device,
+      cwd: cwd3,
+      terminalId,
       title: agent2.name,
       icon: agent2.icon,
       color: agent2.color,
       dark: true
-    });
-  };
-  const openLogin = (agent2, command, argv) => {
-    if (!agent2 || !command && !(Array.isArray(argv) && argv.length)) return;
-    addPane({
-      key: "login:" + agent2.id,
-      kind: "terminal",
-      title: "\u767B\u5F55 " + agent2.name,
-      icon: agent2.icon,
-      dark: true,
-      initialCommand: command,
-      initialArgv: argv
     });
   };
   const openHerdr = () => {
@@ -184072,6 +185157,10 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       } catch (_2) {
       }
       if (!event || !frame2 || event.source !== frame2.contentWindow || !origin || event.origin !== origin) return;
+      if (data?.type === "tether:open-system-settings" && matchesCodegGuest({ pane, element: frame2 })) {
+        codegScopeRef.current.openSystemSettings?.();
+        return;
+      }
       if (data?.type === "tether:settings-ready") {
         const binding = data.editorBindingVersion === 1 ? bindCodegGuest(frame2, pane, origin) : null;
         frame2.contentWindow.postMessage({
@@ -184197,7 +185286,10 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     let verified;
     let capabilitiesRequest;
     const onNavigation = (event) => {
-      if (iframe || event.isMainFrame && !event.isInPlace) navigationRevision += 1;
+      if (iframe || event.isMainFrame && !event.isInPlace) {
+        navigationRevision += 1;
+        setBrowserSurface((current2) => current2?.paneKey === codegPane.key ? null : current2);
+      }
     };
     const guestHasOrigin = () => {
       try {
@@ -184208,11 +185300,19 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     };
     const capabilities = (pinnedBase) => {
       if (capabilitiesRequest?.base === pinnedBase) return capabilitiesRequest.promise;
+      if (verified?.base === pinnedBase && verified.data?.herdr_installed === true && Date.now() < verified.expires) return Promise.resolve(verified.data);
       const request = { base: pinnedBase };
       request.promise = codegScopeRef.current.post(fsPath + "shells", {}, pinnedBase).then((data) => {
         if (capabilitiesRequest === request) {
           const nativeAgentStart = data?.herdr_native_agent_start;
-          verified = nativeAgentStart === 1 || nativeAgentStart === 0 ? { base: pinnedBase, nativeAgentStart } : void 0;
+          verified = nativeAgentStart === 1 || nativeAgentStart === 0 ? {
+            base: pinnedBase,
+            nativeAgentStart,
+            hasWorkModes: Array.isArray(data?.herdr_work_mode_agents),
+            projectIndex: data?.project_terminal_index === 1,
+            data,
+            expires: Date.now() + 5e3
+          } : void 0;
         }
         return data;
       }).finally(() => {
@@ -184235,14 +185335,15 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       let reply2;
       try {
         if (action === "poll" && args?.capabilities === true) {
-          reply2 = { ok: true, data: await capabilities(pinnedBase) };
+          const data = await capabilities(pinnedBase);
+          reply2 = { ok: true, data: args.project_terminal_index === true ? { project_terminal_index_bridge: data?.project_terminal_index === 1 ? 1 : 0 } : data };
         } else {
           if (verified?.base !== pinnedBase) await capabilities(pinnedBase);
           if (!current2()) return;
-          if (verified?.base !== pinnedBase || action === "start" && args && Object.hasOwn(args, "herdr_agent_type") && verified.nativeAgentStart !== 1) {
+          if (verified?.base !== pinnedBase || action === "project_index" && !verified.projectIndex || action === "start" && args && (Object.hasOwn(args, "herdr_agent_type") && verified.nativeAgentStart !== 1 || Object.hasOwn(args, "herdr_work_mode") && !verified.hasWorkModes)) {
             throw Object.assign(new Error("Update the target Node to use Herdr."), { code: "upgrade_required" });
           }
-          const body = action === "start" ? { herdr_codeg: 1 } : { herdr_only: 1 };
+          const body = action === "project_index" ? {} : action === "start" ? { herdr_codeg: 1 } : { herdr_only: 1 };
           for (const field2 of HERDR_TERMINAL_FIELDS[action]) {
             if (args && Object.hasOwn(args, field2)) body[field2] = args[field2];
           }
@@ -184264,12 +185365,17 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       } catch (_2) {
       }
     };
-    const dispatchNativeDsh = async (payload, source) => {
+    let cliProjection = /* @__PURE__ */ new Map();
+    let cliProjectionRevision = -1;
+    let cliProjectionBase;
+    const dispatchNativeBridge = async (payload, source, nodeCli = false) => {
       const { id: id4, command, args } = payload || {};
-      if (typeof id4 !== "string" || !id4 || id4.length > 128 || typeof command !== "string" || !Object.hasOwn(NATIVE_DSH_FIELDS, command)) return;
+      const fields = nodeCli ? NODE_CLI_FIELDS : NATIVE_DSH_FIELDS;
+      const replyChannel = nodeCli ? NODE_CLI_REPLY : NATIVE_DSH_REPLY;
+      if (typeof id4 !== "string" || !id4 || id4.length > 128 || typeof command !== "string" || !Object.hasOwn(fields, command)) return;
       const safeArgs = {};
       if (args && typeof args === "object" && !Array.isArray(args)) {
-        for (const field2 of NATIVE_DSH_FIELDS[command]) {
+        for (const field2 of fields[command]) {
           if (Object.hasOwn(args, field2)) safeArgs[field2] = args[field2];
         }
       }
@@ -184283,38 +185389,182 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       if (!current2()) return;
       let reply2;
       try {
-        reply2 = { ok: true, data: await codegScopeRef.current.post(
-          "/api/devices/" + encodeURIComponent(device) + "/fs/agents_native_dsh",
-          { command, args: safeArgs },
-          pinnedBase
-        ) };
+        const base = "/api/devices/" + encodeURIComponent(device) + "/fs/";
+        const postToTarget = codegScopeRef.current.post;
+        let data;
+        if (nodeCli && command === "list") {
+          const catalog2 = await postToTarget(base + "agents_catalog", { fresh: false }, pinnedBase);
+          if (!current2()) return;
+          cliProjection = /* @__PURE__ */ new Map();
+          if (Array.isArray(catalog2?.agents)) {
+            for (const row of catalog2.agents) {
+              if (!row || typeof row.id !== "string" || !NODE_CLI_ID.test(row.id) || typeof row.name !== "string" || !row.name.trim()) continue;
+              const installation = row.id === "antigravity" && row.antigravity;
+              const details = installation ? Object.fromEntries(
+                ["cli_path", "ide_path", "legacy_acp_path", "install_dir"].map((key) => [
+                  key,
+                  typeof installation[key] === "string" ? installation[key].slice(0, 4096) : ""
+                ])
+              ) : row.id === "antigravity" && row.kind === "cli" && row.source === "overridden" && isAntigravityCliPath(row.command) && Array.isArray(row.args) && row.args.length === 0 ? { cli_path: row.command, ide_path: "", legacy_acp_path: "", install_dir: "", read_only: true } : null;
+              cliProjection.set(row.id, {
+                id: row.id,
+                name: row.name.slice(0, 128),
+                available: row.available === true && row.enabled !== false && (!details || !!details.cli_path),
+                ...details ? { antigravity: details } : {}
+              });
+            }
+          }
+          cliProjectionRevision = revision;
+          cliProjectionBase = pinnedBase;
+          data = [...cliProjection.values()];
+        } else if (nodeCli && command === "bind_antigravity") {
+          const { path } = safeArgs;
+          if (!isAntigravityCliPath(path)) {
+            throw new Error("\u8BF7\u9009\u62E9\u76EE\u6807\u8BBE\u5907\u4E0A\u7684 agy \u6216 agy.exe\u3002");
+          }
+          await postToTarget(base + "agents_antigravity_cli_path", { path }, pinnedBase);
+          if (!current2()) return;
+          data = { saved: true };
+        } else if (nodeCli && command === "open") {
+          const agent2 = cliProjectionRevision === revision && cliProjectionBase === pinnedBase ? cliProjection.get(safeArgs.agentId) : void 0;
+          const { cwd: cwd3, folderId } = safeArgs;
+          if (!agent2?.available || typeof cwd3 !== "string" || !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(cwd3) || cwd3.length > 4096 || cwd3.includes("\0") || !Number.isSafeInteger(folderId) || folderId <= 0) {
+            throw new Error("\u76EE\u6807 CLI \u4E0D\u53EF\u7528\uFF0C\u6216\u672A\u9009\u5B9A\u9879\u76EE\u3002");
+          }
+          const capabilities2 = await postToTarget(base + "terminal_shells", {}, pinnedBase);
+          if (!current2()) return;
+          if (capabilities2?.project_terminal_node_pty !== 1) {
+            throw new Error("\u8BF7\u66F4\u65B0\u76EE\u6807 Node\uFF0C\u6216\u4ECE\u539F\u751F CLI \u76EE\u5F55\u6253\u5F00\u3002");
+          }
+          const session2 = await postToTarget(base + "terminal_start", { agent: agent2.id, cwd: cwd3, cols: 100, rows: 30 }, pinnedBase);
+          const terminalId = session2?.session_id;
+          if (typeof terminalId !== "string" || !/^[0-9a-f]{24}$/.test(terminalId)) {
+            throw new Error("\u76EE\u6807 Node \u672A\u8FD4\u56DE\u6709\u6548\u7684 CLI \u4F1A\u8BDD\u3002");
+          }
+          try {
+            if (!current2() || session2.pty !== true) throw new Error("\u76EE\u6807 CLI \u672A\u63D0\u4F9B\u9879\u76EE\u4EA4\u4E92\u7EC8\u7AEF\u3002");
+            await postToTarget(base + "terminal_project_index", {
+              action: "put",
+              terminal_id: terminalId,
+              folder_id: folderId,
+              title: agent2.name,
+              kind: "node-pty"
+            }, pinnedBase);
+          } catch (error) {
+            await postToTarget(base + "terminal_stop", { session_id: terminalId }, pinnedBase).catch(() => {
+            });
+            throw error;
+          }
+          if (!current2()) return;
+          openTerminal(agent2, cwd3, terminalId);
+          data = { terminalId };
+        } else if (nodeCli) {
+          const { terminalId, folderId } = safeArgs;
+          if (typeof terminalId !== "string" || !/^[0-9a-f]{24}$/.test(terminalId) || !Number.isSafeInteger(folderId) || folderId <= 0) throw new Error("\u65E0\u6548\u7684\u9879\u76EE CLI \u4F1A\u8BDD\u3002");
+          const index = await postToTarget(base + "terminal_project_index", { action: "list" }, pinnedBase);
+          if (!current2()) return;
+          const entry = Array.isArray(index?.terminals) && index.terminals.find((row) => row.terminal_id === terminalId && row.folder_id === folderId && row.kind === "node-pty");
+          if (!entry) throw new Error("\u6B64\u9879\u76EE\u6CA1\u6709\u8BE5 CLI \u4F1A\u8BDD\u3002");
+          openTerminal({ name: entry.title }, "", terminalId);
+          data = { terminalId };
+        } else {
+          data = await codegScopeRef.current.post(base + "agents_native_dsh", { command, args: safeArgs }, pinnedBase);
+        }
+        reply2 = { ok: true, data };
       } catch (error) {
         if (error?.code === "authority_changed") return;
         const status2 = error?.status || 0;
         reply2 = { ok: false, error: {
           code: error?.code || (status2 && status2 < 500 ? "request_failed" : "network_error"),
-          message: String(error?.message || error || "Native DeepSeek request failed"),
+          message: String(error?.message || error || (nodeCli ? "Target CLI request failed" : "Native DeepSeek request failed")),
           status: status2
         } };
       }
       if (!current2()) return;
       try {
-        if (iframe) source.postMessage({ type: NATIVE_DSH_REPLY, id: id4, ...reply2 }, origin);
-        else await element.send(NATIVE_DSH_REPLY, { id: id4, ...reply2 });
+        if (iframe) source.postMessage({ type: replyChannel, id: id4, ...reply2 }, origin);
+        else await element.send(replyChannel, { id: id4, ...reply2 });
       } catch (_2) {
       }
+    };
+    const dispatchGeminiKey = async ({ id: id4, key } = {}) => {
+      if (typeof id4 !== "string" || !/^[\w-]{1,96}$/.test(id4) || typeof key !== "string" || !/^[A-Za-z0-9_-]{20,512}$/.test(key)) return;
+      const pinnedBase = activeBase();
+      const revision = navigationRevision;
+      const current2 = () => {
+        const scope = codegScopeRef.current;
+        return active2 && revision === navigationRevision && scope.isCurrentTarget && scope.pane?.targetId === device && scope.pane.key === codegPane.key && (scope.pane.service?.openRevision ?? 0) === codegOpenRevisionValue && activeBase() === pinnedBase && matchesCodegGuest({ pane: codegPane, element }) && guestHasOrigin();
+      };
+      if (!current2()) return;
+      let status2 = "gemini_profile_unavailable";
+      try {
+        const result = await codegScopeRef.current.post(
+          "/api/devices/" + encodeURIComponent(device) + "/fs/agents_gemini_key_save",
+          { key },
+          pinnedBase
+        );
+        if (result?.device_id === device && result?.state === "configured") status2 = "configured";
+      } catch (error) {
+        if (error?.code === "authority_changed") return;
+        if (["gemini_select_key_mode", "gemini_key_exists", "gemini_key_unverified"].includes(error?.code)) {
+          status2 = error.code;
+        }
+      }
+      if (!current2()) return;
+      try {
+        await element.send("tether:gemini-account-save-reply", { id: id4, status: status2 });
+      } catch (_2) {
+      }
+    };
+    const showBrowserSurface = ({ id: id4, url, rect } = {}) => {
+      const scope = codegScopeRef.current;
+      if (typeof id4 !== "string" || !/^[\w:-]{1,160}$/.test(id4) || !scope.isCurrentTarget || scope.pane?.targetId !== device || !matchesCodegGuest({ pane: codegPane, element }) || !guestHasOrigin()) return;
+      if (url === void 0) {
+        setBrowserSurface((current2) => current2?.id === id4 && current2.paneKey === codegPane.key ? null : current2);
+        return;
+      }
+      if (typeof url !== "string" || url.length > 8192 || !rect) return;
+      let parsed;
+      try {
+        parsed = new URL(url);
+      } catch (_2) {
+        return;
+      }
+      if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) return;
+      const { x, y, width: width2, height, viewportWidth: vw2, viewportHeight: vh2 } = rect;
+      if (![x, y, width2, height, vw2, vh2].every(Number.isFinite) || vw2 <= 0 || vh2 <= 0) return;
+      const left = Math.max(0, x), top = Math.max(0, y);
+      const right = Math.min(vw2, x + width2), bottom = Math.min(vh2, y + height);
+      if (left >= right || top >= bottom) return;
+      setBrowserSurface({
+        paneKey: codegPane.key,
+        id: id4,
+        url: parsed.href,
+        left: left / vw2 * 100 + "%",
+        top: top / vh2 * 100 + "%",
+        width: (right - left) / vw2 * 100 + "%",
+        height: (bottom - top) / vh2 * 100 + "%"
+      });
     };
     const onMessage = (event) => {
       if (iframe) {
         if (event.data?.type === HERDR_TERMINAL_REQUEST && event.origin === origin) {
           void dispatch(event.data, event.source);
         } else if (event.data?.type === NATIVE_DSH_REQUEST && event.origin === origin) {
-          void dispatchNativeDsh(event.data, event.source);
+          void dispatchNativeBridge(event.data, event.source);
+        } else if (event.data?.type === NODE_CLI_REQUEST && event.origin === origin) {
+          void dispatchNativeBridge(event.data, event.source, true);
         }
       } else if (event.channel === HERDR_TERMINAL_REQUEST) {
         void dispatch(event.args?.[0], null);
       } else if (event.channel === NATIVE_DSH_REQUEST) {
-        void dispatchNativeDsh(event.args?.[0], null);
+        void dispatchNativeBridge(event.args?.[0], null);
+      } else if (event.channel === NODE_CLI_REQUEST) {
+        void dispatchNativeBridge(event.args?.[0], null, true);
+      } else if (event.channel === "tether:gemini-account-save" && event.args?.[0]) {
+        void dispatchGeminiKey(event.args[0]);
+      } else if (event.channel === "tether:browser-surface") {
+        showBrowserSurface(event.args?.[0]);
       }
     };
     const sender = iframe ? window : element;
@@ -184324,6 +185574,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     sender.addEventListener(messageEvent, onMessage);
     return () => {
       active2 = false;
+      setBrowserSurface((current2) => current2?.paneKey === codegPane.key ? null : current2);
       element.removeEventListener(navigationEvent, onNavigation);
       sender.removeEventListener(messageEvent, onMessage);
     };
@@ -184364,28 +185615,58 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     return request;
   };
   React6.useEffect(() => {
-    if (!device || catalogOpen) return void 0;
+    if (!isActive || !device || catalogOpen || host?.kind !== "app" || !host.workbench) return void 0;
+    let alive = true;
+    let pending3 = false;
+    let timer;
+    let delay2 = 1e3;
+    const read = async () => {
+      if (!alive || pending3 || homeOpenedRef.current === device) return;
+      clearTimeout(timer);
+      pending3 = true;
+      try {
+        const catalog2 = await host.workbench.catalog(device);
+        if (!alive) return;
+        setServiceCatalog(catalog2);
+        setHomeError("");
+        setWorkbenchLoginRequired(false);
+        if (catalog2?.services?.some((item) => item.id === "codeg" && item.state === "starting")) {
+          timer = setTimeout(read, 2e3);
+        } else {
+          homeOpenedRef.current = device;
+          autoOpenAttemptedRef.current = "";
+        }
+      } catch (error) {
+        if (!alive) return;
+        const login = error?.status === 401 || error?.status === 403 || ["auth_required", "oidc_identity_unbound"].includes(error?.code);
+        const transient = !login && (error?.retryable || /fetch failed|ERR_CONNECTION|ECONNREFUSED|ETIMEDOUT/i.test(error?.message || ""));
+        if (login) setWorkbenchLoginRequired(true);
+        setHomeError(transient ? "\u6B63\u5728\u91CD\u65B0\u8FDE\u63A5\u76EE\u6807\u8282\u70B9\u2026" : login ? "\u8BF7\u767B\u5F55\u540E\u6253\u5F00\u5DE5\u4F5C\u533A\u3002" : "\u65E0\u6CD5\u8BFB\u53D6\u76EE\u6807\u8282\u70B9\u7684\u670D\u52A1\u76EE\u5F55\u3002");
+        if (transient) {
+          timer = setTimeout(read, delay2);
+          delay2 = Math.min(delay2 * 2, 15e3);
+        }
+      } finally {
+        pending3 = false;
+        if (alive) setServiceCatalogBusy(false);
+      }
+    };
+    if (homeOpenedRef.current !== device) setServiceCatalogBusy(true);
+    void read();
+    const off = host.workbench.onLocalNodeReady?.((target) => {
+      if (target === device) void read();
+    });
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      off?.();
+    };
+  }, [isActive, device, catalogOpen, homeRetry]);
+  React6.useEffect(() => {
+    if (!device || catalogOpen || host?.kind === "app" && host.workbench) return void 0;
     if (homeOpenedRef.current === device) return void 0;
     homeOpenedRef.current = device;
     let alive = true;
-    if (host && host.kind === "app" && host.workbench) {
-      setServiceCatalogBusy(true);
-      void host.workbench.catalog(device).then((result) => {
-        if (!alive) return;
-        setServiceCatalog(result);
-        setHomeError("");
-      }).catch((error) => {
-        if (alive) {
-          if (error && (error.status === 401 || error.status === 403 || error.code === "auth_required" || error.code === "oidc_identity_unbound")) setWorkbenchLoginRequired(true);
-          setHomeError(String(error && error.message || error || "\u670D\u52A1\u76EE\u5F55\u6682\u4E0D\u53EF\u7528\u3002"));
-        }
-      }).finally(() => {
-        if (alive) setServiceCatalogBusy(false);
-      });
-      return () => {
-        alive = false;
-      };
-    }
     const openHome = async () => {
       try {
         const result = await getAgentsRuntime(device, true);
@@ -184544,6 +185825,25 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       setServiceOpening(false);
     }
   };
+  const recoverCodegView = React6.useRef(null);
+  recoverCodegView.current = () => {
+    if (workspaceOpen && codegPane?.kind === "native-service" && activePane === codegPane.key && serviceFrameState === "error" && !workbenchLoginRequired && !serviceOpening) {
+      void openNativeCodeg({ preserveExisting: true });
+    }
+  };
+  React6.useEffect(() => {
+    if (!isActive || !device || !host?.workbench) return void 0;
+    const recover = () => recoverCodegView.current();
+    recover();
+    window.addEventListener("focus", recover);
+    const off = host.workbench.onLocalNodeReady?.((target) => {
+      if (target === device) recover();
+    });
+    return () => {
+      window.removeEventListener("focus", recover);
+      off?.();
+    };
+  }, [isActive, device]);
   const openNativeDesktop = async () => {
     if (!device || serviceOpening || !host || !host.workbench || !desktopService || !["ready", "stopped"].includes(desktopService.state)) return;
     setServiceOpening(true);
@@ -184726,6 +186026,11 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
           });
         }
       };
+      if (action === "open_system_settings" && actionUrl.hash === "#tether_action=open_system_settings") {
+        clearActionHash();
+        codegScopeRef.current.openSystemSettings?.();
+        return;
+      }
       if (action === "editor_preferences") {
         if (actionUrl.hash.length > 1600) return;
         try {
@@ -184959,10 +186264,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       return;
     }
     setHomeOpen(false);
-    const cwd3 = defaultAgentCwd();
-    const runtimeType = RUNTIME_AGENT_TYPE_BY_ID[String(agent2 && agent2.id || "")] || "";
-    if (cwd3 && runtimeType) openRuntimeCli(cwd3, runtimeType);
-    else openTerminal(agent2);
+    openTerminal(agent2, defaultAgentCwd());
   };
   const field = {
     height: 28,
@@ -185074,10 +186376,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
           let locale = "zh_cn";
           let chatAnimations = true;
           let chatContentWidth = 768;
-          let desktopNotifications = true;
           let closeBehavior = "minimize";
-          let defaultShell = null;
-          let colorizeCommandOutput = true;
           try {
             locale = window.localStorage.getItem("tether.locale") || "zh_cn";
           } catch (_2) {
@@ -185092,21 +186391,8 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
           } catch (_2) {
           }
           try {
-            desktopNotifications = window.localStorage.getItem("tether.notifications") !== "0";
-          } catch (_2) {
-          }
-          try {
             const cb = window.localStorage.getItem("tether.closeBehavior") || "minimize";
             closeBehavior = cb === "tray" ? "minimize" : cb === "quit" ? "exit" : cb;
-          } catch (_2) {
-          }
-          try {
-            const ds2 = window.localStorage.getItem("tether.defaultShell") || "system";
-            defaultShell = !ds2 || ds2 === "system" || ds2 === "auto" ? null : ds2;
-          } catch (_2) {
-          }
-          try {
-            colorizeCommandOutput = window.localStorage.getItem("tether.colorizeCommandOutput") !== "0";
           } catch (_2) {
           }
           frame2.contentWindow.postMessage({
@@ -185114,10 +186400,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
             locale,
             chatAnimations,
             chatContentWidth,
-            desktopNotifications,
-            closeBehavior,
-            defaultShell,
-            colorizeCommandOutput
+            closeBehavior
           }, origin);
         }
       } catch (_2) {
@@ -185140,6 +186423,21 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       partition: pane.service.partition,
       style: { flex: "1 1 auto", width: "100%", minHeight: 0, border: 0, background: "#fff" }
     }),
+    pane.key === browserSurface?.paneKey && pane.service.serviceId === "codeg" && workspaceOpen && activePane === pane.key ? h3("webview", {
+      key: "browser:" + browserSurface.id,
+      title: "\u6D4F\u89C8\u5668",
+      partition: "persist:tether-browser",
+      src: browserSurface.url,
+      style: {
+        position: "absolute",
+        left: browserSurface.left,
+        top: browserSurface.top,
+        width: browserSurface.width,
+        height: browserSurface.height,
+        border: 0,
+        background: "#fff"
+      }
+    }) : null,
     pane.service.serviceId === serviceView?.serviceId && serviceFrameState === "loading" ? h3("div", { role: "status", style: {
       position: "absolute",
       inset: 0,
@@ -185181,6 +186479,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     initialAgent: pane.agentId || "",
     initialShell: pane.shell || "",
     initialHerdrProject: pane.herdrProject || false,
+    initialSessionId: pane.terminalId || "",
     initialHerdrAgentType: pane.herdrAgentType || "",
     initialRuntimeAgentType: pane.runtimeAgentType || "",
     initialCommand: pane.initialCommand || "",
@@ -185261,6 +186560,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
         const paneActive = pane.key === activePane;
         return h3("div", {
           key: pane.key,
+          className: paneActive ? "tether-tab-reveal" : void 0,
           "aria-hidden": !paneActive ? "true" : void 0,
           style: {
             position: "absolute",
@@ -185288,7 +186588,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     fontSize: 11.5,
     cursor: "pointer"
   };
-  const agentHomeView = !panes.length && homeOpen ? h3(
+  const agentHomeView = !panes.length && homeOpen && !catalogOpen ? h3(
     "div",
     { key: "agent-home", style: { flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column", background: C2.bg } },
     h3(
@@ -185296,7 +186596,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       { style: { height: 42, flex: "0 0 42px", display: "flex", alignItems: "center", gap: 8, padding: "0 12px", borderBottom: "1px solid " + C2.line } },
       h3("button", { type: "button", onClick: () => setHomeOpen(false), style: homeButton }, "\u2190 \u8FD4\u56DE\u5DE5\u4F5C\u53F0"),
       h3("strong", { style: { fontSize: 13 } }, "Agent \u4E3B\u9875"),
-      h3("button", { type: "button", onClick: () => setCatalogOpen(true), style: { ...homeButton, marginLeft: "auto" } }, "Agent \u8BBE\u7F6E"),
+      h3("button", { type: "button", disabled: !device, onClick: () => setCatalogOpen(true), style: { ...homeButton, marginLeft: "auto" } }, "CLI \u76EE\u5F55"),
       h3("button", {
         type: "button",
         title: "\u5237\u65B0 Agent \u72B6\u6001",
@@ -185345,8 +186645,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
         setActivePane(key);
         setWorkspaceOpen(true);
       },
-      onClosePane: closePane,
-      onLoginTerminal: openLogin
+      onClosePane: closePane
     })
   ) : null;
   const sessionView = session ? h3(
@@ -185502,6 +186801,21 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     },
     sessionView,
     agentHomeView,
+    catalogOpen && homeOpen && device && !panes.length ? h3("div", {
+      style: { flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column", padding: 12 }
+    }, h3(AgentCatalogView, {
+      key: device,
+      React: React6,
+      Glyph,
+      post,
+      C: C2,
+      device,
+      onClose: () => {
+        setCatalogOpen(false);
+        const updated = readCatalog(device);
+        if (updated) setCatalog(updated);
+      }
+    })) : null,
     workspace,
     !panes.length && !homeOpen && !session && nativeWorkbench ? (() => {
       const codegReadyToAutoOpen = isActive && !!codegService && !legacyCodegBlocked && ["ready", "stopped"].includes(codegService.state) && !homeError && !workbenchLoginRequired;
@@ -201879,6 +203193,83 @@ var ReorderItem = /* @__PURE__ */ (0, import_react50.forwardRef)(ReorderItemComp
 var motion2 = motion;
 var m2 = m;
 
+// ../../third_party/codeg/src/lib/tether-explorer-style.mjs
+var EXPLORER_TREE_CSS = `.tether-explorer-tree, .tether-explorer-entry-name {
+  font-family: system-ui, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+}
+.tether-explorer-entry-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tether-explorer-tree {
+  --tether-tree-indent: 14px;
+  --tether-tree-inset: 6px;
+  --tether-tree-row-height: 26px;
+  color: var(--foreground, var(--dsw-alias-label-primary, #171717));
+}
+
+.tether-explorer-tree-row,
+.tether-explorer-tree-header {
+  width: 100%;
+  min-width: 0;
+  height: var(--tether-tree-row-height);
+  line-height: var(--tether-tree-row-height);
+  padding-block: 0;
+  gap: 7px;
+  border-radius: var(--tether-radius-control, 6px);
+  white-space: nowrap;
+  contain: layout style;
+}
+
+.tether-explorer-tree-row {
+  overflow: hidden;
+}
+
+.tether-explorer-tree-row[aria-selected="true"],
+[aria-selected="true"] > .tether-explorer-tree-row {
+  background: var(--accent, var(--tether-tree-selected, rgba(127,127,127,.14)));
+}
+
+.tether-explorer-tree-chevron {
+  width: 18px;
+  height: 14px;
+  flex: 0 0 18px;
+}
+
+.tether-explorer-tree-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--muted-foreground, var(--dsw-alias-label-secondary, #60656c));
+}
+
+.tether-explorer-tree [data-slot="file-tree-name"] {
+  font: inherit;
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tether-explorer-tree-button {
+  display: flex;
+  align-items: center;
+  padding-inline: calc(var(--tether-tree-depth, 0) * var(--tether-tree-indent) + var(--tether-tree-inset)) 6px;
+  border: 0;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.tether-explorer-tree-button [data-slot="file-tree-name"] { flex: 1; }
+.tether-explorer-tree-button .tether-tree-bytes { font-size: 11px; color: var(--dsw-alias-label-tertiary, #666); }
+.tether-explorer-tree-chevron { transition: transform var(--tether-motion-fast, 140ms) ease; }
+@media (prefers-reduced-motion: reduce) { .tether-explorer-tree-chevron { transition: none; } }`;
+
 // tether-dsh-flow:tether-dsh-flow-fn
 function tether_dsh_flow_fn_default(ctx, React6) {
   try {
@@ -204583,6 +205974,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       .tether-side-split:hover::after, .tether-side-split[data-active=true]::after { left: 3px; width: 3px; border-radius: 2px; background: var(--tether-focus); opacity: .55; }
       ${TAB_MOTION_CSS}
       ${MENU_SURFACE_CSS}
+      ${EXPLORER_TREE_CSS}
       .tether-tabbar { --tether-tab-surface: var(--tether-tab-bg); --tether-tab-close-hover: var(--tether-chrome-hover); flex: 0 0 auto; height: 2.5rem; user-select: none; background: var(--tether-tabstrip); }
       .tether-tabbar .tether-tab-strip-items { flex: 0 1 calc(var(--tether-tab-width) + 2 * var(--tether-tab-corner)); }
       .tether-tabbar .browser-tab-content { background: var(--tether-tab-surface); color: var(--tether-chrome-ink); }
@@ -204622,8 +206014,6 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       .tether-view-enter { animation: tether-view-enter 180ms var(--tether-ease) both; }
       @keyframes tether-pane-enter { from { opacity: 0; transform: translate3d(0, 4px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
       .tether-pane-enter { animation: tether-pane-enter 170ms var(--tether-ease) both; }
-      @keyframes tether-dock-enter { from { opacity: 0; transform: translate3d(0, 14px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
-      .tether-dock-enter { animation: tether-dock-enter 200ms var(--tether-ease) both; }
       @keyframes tether-pop-in { from { opacity: 0; transform: scale(0.97) translate3d(0, -4px, 0); } to { opacity: 1; transform: scale(1) translate3d(0, 0, 0); } }
       .tether-pop-in { animation: tether-pop-in 150ms var(--tether-ease) both; }
       @keyframes tether-swap-left { from { opacity: 0.45; transform: translate3d(18px, 0, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
@@ -204752,6 +206142,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     h3("circle", { cx: 21.4, cy: 22.7, r: 2.8, fill: "#0f172a", stroke: "#f59e0b", strokeWidth: 1.7 })
   );
   const Glyph = createGlyph(React6);
+  const EntryIcon = createEntryIcon(React6);
   const { NoticeBannerBar, NoticeToastCard, ServerNoticeModal, ReleaseNotesUpdateModal } = createClientNoticesComponents(React6, {
     C: C2,
     Glyph,
@@ -206076,36 +207467,22 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       const expanded = !isCycle && !!open[node.id];
       const cached = children[node.cacheKey];
       const kids = cached && cached.status === "loaded" ? cached.entries : void 0;
-      const parentPath = String(node.path || "").replace(/[\\/]+$/, "").replace(/[\\/][^\\/]+$/, "");
       const entryName = node.name || pathBasename(node.path);
-      const nativeRow = Native.FileEntryRow({
-        parent: parentPath,
-        entry: { name: entryName, type: isDir ? "directory" : "file" },
-        tree: {
-          state: { expanded: expanded ? [node.path, parentPath + "/" + entryName, parentPath + "\\" + entryName] : [] },
-          onToggle: () => onToggle(node),
-          onOpen: () => onOpenFile(node),
-          t: (key) => key
-        },
-        expanded
-      });
-      const row = React6.cloneElement(nativeRow, {
-        "data-tree-node-id": node.id,
-        "aria-expanded": isDir ? expanded : void 0,
-        className: nativeRow.props.className + " tether-press tether-hover",
-        style: {
-          ...nativeRow.props.style,
-          marginLeft: depth * 12,
-          borderRadius: "var(--dsw-radius-md)",
-          background: selected === node.id ? "var(--tether-tree-selected, " + C2.active + ")" : nativeRow.props.style && nativeRow.props.style.background,
-          color: C2.ink,
-          fontSize: 13
-        }
-      });
       rows.push(h3(
-        "div",
+        "button",
         {
           key: node.id,
+          type: "button",
+          "data-tree-node-id": node.id,
+          "aria-expanded": isDir ? expanded : void 0,
+          "aria-current": selected === node.id ? "true" : void 0,
+          title: node.path,
+          className: "tether-explorer-tree-row tether-explorer-tree-button tether-hover",
+          style: {
+            "--tether-tree-depth": depth,
+            background: selected === node.id ? "var(--tether-tree-selected, " + C2.active + ")" : void 0
+          },
+          onClick: () => isDir ? onToggle(node) : onOpenFile(node),
           onMouseEnter: (event) => {
             if (onHoverEntry) onHoverEntry(event, { ...node, dir: isDir });
           },
@@ -206114,11 +207491,17 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           },
           onContextMenu: (event) => {
             if (onContextMenuNode) onContextMenuNode(event, { ...node, isWorkspaceRoot: depth === 0 && node.groupId === "workspaces" });
-          },
-          style: { display: "flex", alignItems: "center", minWidth: 0 }
+          }
         },
-        row,
-        !isDir && node.size != null ? h3("span", { className: "tether-num", style: { flex: "0 0 auto", paddingRight: 10, fontSize: 10, color: C2.mute } }, formatBytes2(node.size)) : null
+        isDir ? h3(Glyph, {
+          name: "chevronRight",
+          size: 14,
+          className: "tether-explorer-tree-chevron",
+          style: { transform: expanded ? "rotate(90deg)" : void 0 }
+        }) : h3("span", { "aria-hidden": true, className: "tether-explorer-tree-chevron" }),
+        h3(EntryIcon, { name: entryName, directory: isDir, open: expanded, className: "tether-explorer-tree-icon" }),
+        h3("span", { "data-slot": "file-tree-name" }, entryName),
+        !isDir && node.size != null ? h3("span", { className: "tether-num tether-tree-bytes" }, formatBytes2(node.size)) : null
       ));
       if (isDir && expanded) {
         if (!cached || cached.status === "loading") rows.push(h3("div", { key: node.id + ":loading", style: { padding: "3px " + UI.pad + "px 3px " + (UI.pad + (depth + 2) * 12) + "px", fontSize: 11.5, color: C2.mute } }, "\u52A0\u8F7D\u4E2D\u2026"));
@@ -206181,7 +207564,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       });
       (group.nodes || []).forEach((node) => walk(node, 0, /* @__PURE__ */ new Set()));
     });
-    return h3("div", null, rows);
+    return h3("div", { className: "tether-explorer-tree" }, rows);
   }
   function SidePanel(props) {
     const {
@@ -206915,6 +208298,19 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         documentTimerRef.current = null;
       }
     }, []);
+    React6.useEffect(() => {
+      if (!visible || !isLocalAppHost) return void 0;
+      return host.workbench?.onLocalNodeReady?.((target) => {
+        const current2 = surfaceStateRef.current;
+        if (target !== deviceId || current2?.deviceId !== deviceId || !["error", "offline", "native-document-error"].includes(current2.status)) return;
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+        descriptorRetryCountRef.current = 0;
+        documentRetryCountRef.current = 0;
+        retryCountRef.current = 0;
+        setAttempt((value) => value + 1);
+      });
+    }, [deviceId, visible, isLocalAppHost]);
     React6.useEffect(() => {
       const bridge = typeof window !== "undefined" ? window.tetherApp : void 0;
       if (!deviceId || !online || !bridge || typeof bridge.onSurfaceBootFailed !== "function") return void 0;
@@ -208668,10 +210064,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         let herdrTheme = null;
         let chatAnimations = true;
         let chatContentWidth = 768;
-        let desktopNotifications = true;
         let closeBehavior = "minimize";
-        let defaultShell = null;
-        let colorizeCommandOutput = true;
         try {
           theme = window.localStorage.getItem("tether.theme") || "system";
         } catch (_2) {
@@ -208708,21 +210101,8 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         } catch (_2) {
         }
         try {
-          desktopNotifications = window.localStorage.getItem("tether.notifications") !== "0";
-        } catch (_2) {
-        }
-        try {
           const cb = window.localStorage.getItem("tether.closeBehavior") || "minimize";
           closeBehavior = cb === "tray" ? "minimize" : cb === "quit" ? "exit" : cb;
-        } catch (_2) {
-        }
-        try {
-          const ds2 = window.localStorage.getItem("tether.defaultShell") || "system";
-          defaultShell = !ds2 || ds2 === "system" || ds2 === "auto" ? null : ds2;
-        } catch (_2) {
-        }
-        try {
-          colorizeCommandOutput = window.localStorage.getItem("tether.colorizeCommandOutput") !== "0";
         } catch (_2) {
         }
         return {
@@ -208734,10 +210114,8 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           herdrTheme,
           chatAnimations,
           chatContentWidth,
-          desktopNotifications,
           closeBehavior,
-          defaultShell,
-          colorizeCommandOutput
+          ...readCodegPreferenceOverrides()
         };
       };
       const pushSettingsToFrames = (detail) => {
@@ -208807,8 +210185,8 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
             if (!msg) return;
             if (msg.type === "theme") applyThemeAndPreferences();
             if (msg.type === "settings-sync") applyThemeAndPreferences(msg.detail || null);
-            if (!standaloneWindowKind && (msg.type === "open-codeg-delegation" || msg.type === "open-codeg-editor-settings")) {
-              openTargetCodegSettings(msg.type === "open-codeg-editor-settings" ? "editor" : "delegation", msg.targetId);
+            if (!standaloneWindowKind && ["open-codeg-delegation", "open-codeg-editor-settings", "open-codeg-preferences"].includes(msg.type)) {
+              openTargetCodegSettings(msg.type === "open-codeg-editor-settings" ? "editor" : msg.type === "open-codeg-preferences" ? "preferences" : "delegation", msg.targetId);
             }
           };
         } catch (_2) {
@@ -210907,19 +212285,17 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         void loadProjects({ silent: true });
       };
       window.addEventListener("focus", onWinFocus);
-      if (view !== "files") {
-        return () => window.removeEventListener("focus", onWinFocus);
-      }
+      const offReady = host?.workbench?.onLocalNodeReady?.((target) => {
+        if (target === deviceId) void loadProjects({ silent: true });
+      });
       const isRemoteTarget = !!(appLocalDevice && deviceId !== appLocalDevice);
-      const timer = window.setInterval(() => {
-        if (typeof document !== "undefined" && document.hidden) return;
-        void loadProjects({ silent: true });
-      }, isRemoteTarget ? 15e3 : 4e3);
+      const timer = view === "files" ? window.setInterval(onWinFocus, isRemoteTarget ? 15e3 : 4e3) : null;
       return () => {
-        window.clearInterval(timer);
+        offReady?.();
+        if (timer) window.clearInterval(timer);
         window.removeEventListener("focus", onWinFocus);
       };
-    }, [view, deviceId, appLocalDevice, workbenchAuthReady, loadProjects]);
+    }, [view, deviceId, deviceOnline, appLocalDevice, workbenchAuthReady, loadProjects]);
     React6.useEffect(() => {
       if (view === "files") {
         loadNative();
@@ -213289,12 +214665,8 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
               h3(
                 "div",
                 { style: { display: "flex", alignItems: "center", gap: 7, minWidth: 0 } },
-                h3(
-                  "span",
-                  { style: { width: 16, height: 16, display: "grid", placeItems: "center", flex: "0 0 auto" } },
-                  h3(Native.FileTypeIcon, entry.dir ? { kind: "folder", size: 15 } : { path: entry.path, size: 15 })
-                ),
-                h3("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, entry.name)
+                h3(EntryIcon, { name: entry.name, directory: entry.dir }),
+                h3("span", { className: "tether-explorer-entry-name" }, entry.name)
               ),
               h3("span", { style: { color: C2.mute, fontSize: 11, whiteSpace: "nowrap" } }, formatMtime(entry.mtime)),
               h3("span", { style: { color: C2.mute, fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, entryTypeLabel(entry)),
@@ -213406,7 +214778,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           file ? h3("div", { key: "preview:" + file.path, className: "tether-pane-enter", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0 } }, fileTabBar, previewBody()) : h3("div", { key: "dir:" + (path || "root"), className: "tether-pane-enter", style: { display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0 } }, directoryBody()),
           terminalOpen && terminalAllowed ? h3(
             "div",
-            { className: "tether-dock-enter", style: { flex: "0 0 auto", display: "flex", flexDirection: "column" } },
+            { style: { flex: "0 0 auto", display: "flex", flexDirection: "column" } },
             h3(createTerminalDock, {
               key: "terminal-" + deviceId + "-" + terminalKey,
               React: React6,
@@ -213995,7 +215367,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       try {
         if (!syncChannelRef.current) throw new Error("\u4E3B\u7A97\u53E3\u6D88\u606F\u901A\u9053\u4E0D\u53EF\u7528");
         syncChannelRef.current.postMessage({
-          type: kind === "editor" ? "open-codeg-editor-settings" : "open-codeg-delegation",
+          type: kind === "editor" ? "open-codeg-editor-settings" : kind === "preferences" ? "open-codeg-preferences" : "open-codeg-delegation",
           targetId
         });
         setSettingsCloseRequested(true);
@@ -214008,6 +215380,9 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       onClose: closeSettingsPanel,
       onOpenDelegationSettings: () => openCodegSettings("delegation"),
       onOpenEditorSettings: () => openCodegSettings("editor"),
+      onOpenAgentPreferences: () => openCodegSettings("preferences"),
+      terminalPreferencesTarget: standaloneWindowKind === "settings" ? mainWindowTarget || standaloneDeviceId : deviceId,
+      terminalPreferencesPost: post,
       standalone: standaloneWindowKind === "settings",
       closeRequested: settingsCloseRequested,
       windowControls: host && host.windowControls,
@@ -214724,6 +216099,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
                 isActive: view === "agents",
                 codegSettingsRequest,
                 onCodegSettingsSettled,
+                onOpenSystemSettings: () => openIndependentPanel("settings", { section: "general" }),
                 devices: deviceSnapshot && deviceSnapshot.devices || [],
                 localDevice: appLocalDevice,
                 activeDevice: deviceId,
@@ -215015,141 +216391,10 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
 }
 
 // src/hosts/web.js
-var EXT_KIND = {
-  md: "md",
-  markdown: "md",
-  mdx: "md",
-  txt: "text",
-  log: "text",
-  ini: "text",
-  cfg: "text",
-  pdf: "pdf",
-  doc: "doc",
-  docx: "doc",
-  rtf: "doc",
-  odt: "doc",
-  wps: "doc",
-  ppt: "ppt",
-  pptx: "ppt",
-  odp: "ppt",
-  dps: "ppt",
-  xls: "xls",
-  xlsx: "xls",
-  csv: "xls",
-  ods: "xls",
-  et: "xls",
-  png: "image",
-  jpg: "image",
-  jpeg: "image",
-  gif: "image",
-  webp: "image",
-  bmp: "image",
-  svg: "image",
-  ico: "image",
-  tif: "image",
-  tiff: "image",
-  zip: "archive",
-  rar: "archive",
-  "7z": "archive",
-  gz: "archive",
-  tar: "archive",
-  js: "code",
-  mjs: "code",
-  cjs: "code",
-  ts: "code",
-  tsx: "code",
-  jsx: "code",
-  py: "code",
-  ps1: "code",
-  sh: "code",
-  bat: "code",
-  json: "code",
-  yml: "code",
-  yaml: "code",
-  toml: "code",
-  html: "code",
-  css: "code",
-  java: "code",
-  c: "code",
-  cpp: "code",
-  h: "code",
-  go: "code",
-  rs: "code",
-  exe: "binary",
-  dll: "binary",
-  bin: "binary",
-  msi: "binary"
-};
-var KIND_COLOR = {
-  pdf: "#d64545",
-  doc: "#2b6cb0",
-  ppt: "#dd6b20",
-  xls: "#2f855a",
-  image: "#6b46c1",
-  md: "#334155",
-  text: "#64748b",
-  code: "#0f766e",
-  archive: "#b7791f",
-  binary: "#475569",
-  unknown: "#94a3b8"
-};
-var GLYPHS = {
-  ppt: [["path", { d: "M4.6 5.2h6.8v4.6H4.6z" }], ["path", { d: "M6.2 11.8h3.6M8 9.8v2" }]],
-  doc: [["path", { d: "M4.8 5.4h6.4M4.8 8h6.4M4.8 10.6h4.2" }]],
-  pdf: [["path", { d: "M5.2 4.2h4.1l1.5 1.5v6.1H5.2z" }], ["path", { d: "M6.6 7.2h2.8M6.6 9.2h2.8" }]],
-  xls: [["path", { d: "M4.6 5.2h6.8v5.6H4.6zM4.6 8h6.8M8 5.2v5.6" }]],
-  image: [["circle", { cx: 6.4, cy: 6.6, r: 0.9 }], ["path", { d: "M4.4 11.4 7 8.6l1.6 1.6 1.2-1.1 1.8 2.3z" }]],
-  md: [["path", { d: "M4.4 10.6V5.9l2 2.1 2-2.1v4.7" }], ["path", { d: "M11.2 6v4.6M9.9 9.4l1.3 1.3 1.3-1.3" }]],
-  text: [["path", { d: "M4.8 5.4h6.4M4.8 8h6.4M4.8 10.6h3.4" }]],
-  code: [["path", { d: "M6.6 5.8 4.2 8l2.4 2.2M9.4 5.8 11.8 8l-2.4 2.2" }]],
-  archive: [["path", { d: "M8 3.9v1.1M8 6v1.1M8 8.1v1.1M8 10.2v1.1" }], ["path", { d: "M6.8 5h2.4M6.8 9.2h2.4" }]],
-  binary: [["path", { d: "M5.2 6 6.7 8l-1.5 2M8.4 10h2.4" }]],
-  unknown: [["path", { d: "M5.2 4.4h4l1.6 1.6v5.6H5.2z" }], ["path", { d: "M6.6 7.2h2.8M6.6 9.2h2.2" }]]
-};
-function fileKind(path) {
-  const name = String(path || "").split(/[\\/]/).pop();
-  if (!name || !name.includes(".")) return "unknown";
-  return EXT_KIND[name.split(".").pop().toLowerCase()] || "unknown";
-}
 function createWebFileTypeIcon(React6) {
-  const h3 = React6.createElement;
-  return function WebFileTypeIcon({ path, kind, size = 16 }) {
-    if (kind === "folder") {
-      return h3("svg", {
-        "aria-hidden": true,
-        width: size,
-        height: size,
-        viewBox: "0 0 16 16",
-        fill: "none",
-        style: { flex: "0 0 auto", color: "var(--dsw-alias-label-tertiary, #667085)" }
-      }, h3("path", {
-        d: "M2 4.6A1.6 1.6 0 0 1 3.6 3h2.5l1.3 1.4h5A1.6 1.6 0 0 1 14 6v5.4A1.6 1.6 0 0 1 12.4 13H3.6A1.6 1.6 0 0 1 2 11.4v-6.8Z",
-        stroke: "currentColor",
-        strokeWidth: 1.2
-      }));
-    }
-    const type = fileKind(path);
-    const shapes = GLYPHS[type] || GLYPHS.unknown;
-    return h3(
-      "svg",
-      {
-        "aria-hidden": true,
-        width: size,
-        height: size,
-        viewBox: "0 0 16 16",
-        fill: "none",
-        style: { flex: "0 0 auto" }
-      },
-      h3("rect", { x: 1.5, y: 1.5, width: 13, height: 13, rx: 3, fill: KIND_COLOR[type] || KIND_COLOR.unknown }),
-      ...shapes.map((shape, index) => h3(shape[0], {
-        key: index,
-        ...shape[1],
-        stroke: "#ffffff",
-        strokeWidth: 1.2,
-        strokeLinecap: "round",
-        strokeLinejoin: "round"
-      }))
-    );
+  const EntryIcon = createEntryIcon(React6);
+  return function WebFileTypeIcon({ path, kind, expanded, size = 16 }) {
+    return EntryIcon({ name: path, directory: kind === "folder", open: expanded, size });
   };
 }
 function createWebFileEntryRow(React6) {
@@ -215162,7 +216407,7 @@ function createWebFileEntryRow(React6) {
         if (tree && tree.onToggle) tree.onToggle();
       } else if (tree && tree.onOpen) tree.onOpen();
     };
-    const icon = h3(FileTypeIcon, { path: entry.name, kind: isDir ? "folder" : "file", size: 16 });
+    const icon = h3(FileTypeIcon, { path: entry.name, kind: isDir ? "folder" : "file", expanded, size: 16 });
     return h3(
       "button",
       {
@@ -215392,7 +216637,12 @@ function createElectronHost({ apiBase = "" } = {}) {
       enrollLocalDevice: () => window.tetherApp.workbenchEnrollLocalDevice(),
       logout: () => window.tetherApp.workbenchLogout(),
       onLoginResult: (callback) => window.tetherApp.onWorkbenchLoginResult(callback),
-      catalog: (targetId) => window.tetherApp.workbenchCatalog(targetId),
+      onLocalNodeReady: (callback) => window.tetherApp.onLocalNodeReady?.(callback),
+      catalog: async (targetId) => {
+        const result = await window.tetherApp.workbenchCatalog(targetId);
+        if (result?.ok === false) throw Object.assign(new Error("\u65E0\u6CD5\u8BFB\u53D6\u76EE\u6807\u8282\u70B9\u7684\u670D\u52A1\u76EE\u5F55\u3002"), result);
+        return result;
+      },
       open: (targetId, serviceId) => window.tetherApp.workbenchOpen(targetId, serviceId),
       accountStatus: (targetId, instance, grantId) => window.tetherApp.workbenchAccountStatus(targetId, instance, grantId),
       openLegacyCodeg: (targetId) => window.tetherApp.workbenchOpenLegacyCodeg(targetId),

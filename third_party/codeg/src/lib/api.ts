@@ -15,6 +15,12 @@ import {
 import { notifyWebUnauthorized } from "./transport/web-connection-store"
 import { getCurrentEffectiveAppLocale } from "./i18n"
 import {
+  isContextSettingsPanel,
+  requestAgentConfiguration,
+  requestContextSettings,
+  requestTetherSystemSettings,
+} from "./tether-settings-routing"
+import {
   DEFAULT_FORGE_COMMENT_PAGE_SIZE,
   DEFAULT_FORGE_FILES_PAGE_SIZE,
   DEFAULT_FORGE_PAGE_SIZE,
@@ -176,13 +182,11 @@ import type {
   WorkspaceSnapshotResponse,
   GitLogResult,
   GitLogFileChange,
-  AvailableTerminalShells,
   SystemLanguageSettings,
   SystemProxySettings,
   CloseRequestPayload,
   CloseWindowBehavior,
   SystemCloseBehaviorSettingsView,
-  SystemRenderingSettings,
   SystemAutostartSettings,
   SystemTerminalSettings,
   LogSettings,
@@ -2047,24 +2051,6 @@ export async function updateSystemTerminalSettings(
   return getTransport().call("update_system_terminal_settings", { settings })
 }
 
-export async function getAvailableTerminalShells(): Promise<AvailableTerminalShells> {
-  return getTransport().call("get_available_terminal_shells")
-}
-
-export async function probeTerminalShellPath(path: string): Promise<boolean> {
-  return getTransport().call("probe_terminal_shell_path", { path })
-}
-
-export async function getSystemRenderingSettings(): Promise<SystemRenderingSettings> {
-  return getTransport().call("get_system_rendering_settings")
-}
-
-export async function updateSystemRenderingSettings(
-  settings: SystemRenderingSettings
-): Promise<SystemRenderingSettings> {
-  return getTransport().call("update_system_rendering_settings", { settings })
-}
-
 export async function getSystemAutostartSettings(): Promise<SystemAutostartSettings> {
   return getTransport().call("get_system_autostart_settings")
 }
@@ -3797,6 +3783,16 @@ export async function openSettingsWindow(
   section?: SettingsSection,
   options?: OpenSettingsWindowOptions
 ): Promise<void> {
+  if (section === "agents" && typeof window !== "undefined") {
+    requestAgentConfiguration(options?.agentType)
+    return
+  }
+  if (isContextSettingsPanel(section) && typeof window !== "undefined") {
+    requestContextSettings(section)
+    return
+  }
+  if ((section === undefined || section === "general" || section === "appearance") &&
+      requestTetherSystemSettings()) return
   const locale = getCurrentEffectiveAppLocale()
   if (isDesktop()) {
     return getShellTransport().call("open_settings_window", {

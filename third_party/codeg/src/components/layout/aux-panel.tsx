@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { ReceiptText } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import {
   TETHER_NAV_ICON_CLASS,
   TetherFolderOpenIcon,
@@ -12,6 +12,8 @@ import {
   type AuxPanelTab,
 } from "@/contexts/aux-panel-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
+import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
+import { BLANK_PAGE_URL } from "@/lib/browser/browser-url"
 import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePlatform } from "@/hooks/use-platform"
@@ -66,6 +68,9 @@ export function resolveAuxTabView(
 export function AuxPanel() {
   const t = useTranslations("Folder.auxPanel.tabs")
   const tDetails = useTranslations("Folder.sessionDetails")
+  const locale = useLocale()
+  const openBrowserTab = useOptionalWorkspaceActions()?.openBrowserTab
+  const openBrowser = useCallback(() => { openBrowserTab?.(BLANK_PAGE_URL) }, [openBrowserTab])
   const { isOpen, activeTab, setActiveTab, setOpen } = useAuxPanelContext()
   const { activeFolderId } = useActiveFolder()
   const isChatMode = useIsActiveChatMode()
@@ -229,6 +234,8 @@ export function AuxPanel() {
                 labelOf={tabLabel}
                 activeTab={effectiveTab}
                 onReselect={closePanel}
+                browserLabel={locale.startsWith("zh") ? "浏览器" : "Browser"}
+                onOpenBrowser={openBrowserTab ? openBrowser : undefined}
               />
             </div>
           </>

@@ -13,8 +13,9 @@ import {
   type CSSProperties,
   type Ref,
 } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { reopenNodeCliTerminal } from "@/lib/tether-node-cli"
 import {
   Virtualizer,
   type CustomItemComponentProps,
@@ -41,9 +42,11 @@ import {
   MoreHorizontal,
   Palette,
   Settings,
+  Square,
   SquarePen,
   Tag,
   Tags,
+  Terminal,
   XCircle,
 } from "lucide-react"
 import { useActiveFolder } from "@/contexts/active-folder-context"
@@ -113,6 +116,7 @@ import {
   SubsessionAncestorRails,
   CONV_RAIL_DEPTH_STEP,
 } from "./sidebar-conversation-card"
+import { ConversationStatusDot } from "./conversation-status-dot"
 import {
   applyLayoutMove,
   buildDragSlots,
@@ -1033,6 +1037,11 @@ export function SidebarConversationList({
 
   const activeTabId = useTabStore((s) => s.activeTabId)
   const tabs = useTabStore((s) => s.tabs)
+  const projectTerminals = useTabStore((s) => s.projectTerminals)
+  const herdrStatus = useTabStore((s) => s.herdrTerminalStatus)
+  const chinese = useLocale().startsWith("zh")
+  const reopenProjectTerminal = useTabStore((s) => s.reopenProjectTerminal)
+  const stopProjectTerminal = useTabStore((s) => s.stopProjectTerminal)
   const {
     openTab,
     closeConversationTab,
@@ -1705,6 +1714,7 @@ export function SidebarConversationList({
         // each container's root sub-group + worktrees via `containerChildren`.
         orderedFolderIds: reorderableFolderIds,
         byFolder,
+        projectTerminals,
         folderExpanded,
         folderTotalCounts,
         foldersExpanded,
@@ -1729,6 +1739,7 @@ export function SidebarConversationList({
       pinnedExpanded,
       reorderableFolderIds,
       byFolder,
+      projectTerminals,
       folderExpanded,
       folderTotalCounts,
       foldersExpanded,
@@ -3198,6 +3209,77 @@ export function SidebarConversationList({
         rootGroup: true,
       })
     }
+    if (row.kind === "terminal") {
+      const { terminal, depth } = row
+      const selected = terminal.id === activeTabId
+      const open = tabs.some((tab) => tab.id === terminal.id)
+      const status = terminal.terminalHerdr ? herdrStatus[terminal.terminalId] : undefined
+      const busy = status === "connecting" || status === "stopping"
+      const statusLabel = status === "ready" && open ? (chinese ? "已连接" : "Connected")
+        : status === "stopping" ? (chinese ? "正在结束" : "Ending")
+        : status === "closed" ? (chinese ? "已退出" : "Exited")
+        : status === "disconnected" ? (chinese ? "连接中断" : "Disconnected")
+        : status === "connecting" ? (chinese ? "正在连接" : "Connecting")
+        : (chinese ? "可续接" : "Available to resume")
+      return (
+        <div
+          className="relative h-[2rem] bg-sidebar ws-transparent-bg"
+          style={depth ? ({
+            "--conv-rail-axis": `calc(0.875rem + ${depth} * ${CONV_RAIL_DEPTH_STEP})`,
+          } as CSSProperties) : undefined}
+        >
+          <SubsessionAncestorRails depth={depth} />
+          <ContextMenu>
+            <ContextMenuTrigger asChild>
+              <button
+                type="button"
+                aria-current={selected ? "true" : undefined}
+                aria-busy={busy || undefined}
+                disabled={status === "stopping"}
+                title={terminal.title}
+                className={cn(
+                  "relative flex h-[1.9375rem] w-full min-w-0 items-center rounded-full pr-1 text-left text-sidebar-foreground outline-none",
+                  "transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring",
+                  selected ? "bg-sidebar-primary/8" : "hover:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)]"
+                )}
+                style={{ paddingLeft: "calc(var(--conv-rail-axis, 0.875rem) + 0.875rem)" }}
+                onClick={() => {
+                  if (terminal.terminalNodePty) {
+                    void reopenNodeCliTerminal(terminal.terminalId, terminal.folderId)
+                      .catch((error: Error) => toast.error(error.message))
+                    return
+                  }
+                  openConversations()
+                  reopenProjectTerminal(terminal.id)
+                }}
+              >
+                <span aria-hidden className="pointer-events-none absolute -top-px -bottom-px w-0.5 -translate-x-1/2 bg-sidebar-border"
+                  style={{ left: "var(--conv-rail-axis, 0.875rem)" }} />
+                <span className="absolute top-1/2 flex size-3.5 -translate-x-1/2 -translate-y-1/2 items-center justify-center"
+                  style={{ left: "var(--conv-rail-axis, 0.875rem)" }}>
+                  <Terminal className="size-3" aria-hidden />
+                  {terminal.terminalHerdr && (
+                    <ConversationStatusDot
+                      size="sm"
+                      status={busy ? "in_progress" : status === "ready" && open ? "completed" : status === "disconnected" ? "cancelled" : undefined}
+                      title={statusLabel}
+                      className={cn("absolute -right-0.5 -bottom-0.5 ring-2 ring-sidebar", busy && "motion-safe:animate-pulse")}
+                    />
+                  )}
+                </span>
+                <span className={cn("relative truncate text-[0.875rem] font-normal", open && "text-primary")}>{terminal.title}</span>
+              </button>
+            </ContextMenuTrigger>
+            <ContextMenuContent>
+              <ContextMenuItem variant="destructive" disabled={status === "stopping"} onSelect={() => void stopProjectTerminal(terminal.id)}>
+                <Square className="size-4" />
+                {chinese ? "结束终端" : "End terminal"}
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
+        </div>
+      )
+    }
     if (row.kind === "empty") {
       // A worktree / root sub-group's empty hint is indented one level so its
       // text lines up under the (depth-1) sub-group's sessions, matching the
@@ -3413,6 +3495,7 @@ export function SidebarConversationList({
     if (row.kind === "group-empty") return `groupempty-${row.groupId}`
     if (row.kind === "folder") return `folder-${row.folderId}`
     if (row.kind === "root-group") return `rootgroup-${row.folderId}`
+    if (row.kind === "terminal") return `terminal-${row.terminal.id}`
     if (row.kind === "empty") return `empty-${row.folderId}`
     if (row.kind === "chats-empty") return "chats-empty"
     if (row.kind === "folders-empty") return "folders-empty"

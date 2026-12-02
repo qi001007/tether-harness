@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import test from 'node:test'
 import { createAgentsPage, readCodegEditorPreferences } from '../packages/tether-ui/src/agents-page.js'
+import { AgentCatalogView } from '../packages/tether-ui/src/agent-catalog.js'
+import { createTerminalDock } from '../packages/tether-ui/src/terminal-dock.js'
 
 function hookRenderer(executeGuest = () => undefined) {
   const instances = new Map()
@@ -174,6 +176,152 @@ const herdrCapabilities = {
 }
 const flushHerdr = () => new Promise((resolve) => setImmediate(resolve))
 
+test('native Agent home opens the target CLI catalog and uses its Node launch identity', async (t) => {
+  const previousWindow = globalThis.window
+  globalThis.window = Object.assign(new EventTarget(), { innerHeight: 900 })
+  const renderer = hookRenderer()
+  t.after(() => {
+    renderer.unmount()
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  })
+  const calls = { catalog: 0, open: 0, dsh: 0 }
+  const props = pageProps(renderer.React, async () => {
+    throw new Error('CodeG unavailable')
+  }, calls, {
+    catalog: { protocol: 1, services: [{ id: 'codeg', state: 'missing' }] },
+    post: async (url) => url.endsWith('/agents_catalog')
+      ? { agents: [{
+        id: 'codex', name: 'Native Codex', available: true, enabled: true, transports: ['terminal']
+      }] } : { harnesses: [], shells: [] }
+  })
+  props.devices[0].capabilities = { workspace: '/target-projects' }
+  let tree = await renderer.render(props)
+  findButton(tree, 'Agent 主页').props.onClick()
+  tree = await renderer.render(props)
+  findButton(tree, 'CLI 目录').props.onClick()
+  tree = await renderer.render(props)
+  const catalog = findElement(tree, AgentCatalogView)
+  assert.equal(catalog?.props.device, 'target-a')
+  catalog.props.onClose()
+  tree = await renderer.render(props)
+  assert.equal(findElement(tree, AgentCatalogView), null)
+  findButton(tree, '终端').props.onClick()
+  tree = await renderer.render(props)
+  const nativeTerminal = findElement(tree, createTerminalDock)
+  assert.ok(nativeTerminal)
+  assert.equal(nativeTerminal.props.initialAgent, 'codex')
+  assert.equal(nativeTerminal.props.initialRuntimeAgentType, '')
+  assert.equal(nativeTerminal.props.cwd, '/target-projects')
+})
+
+test('the embedded guest sees sanitized target CLI entries and only opens a projected available ID', async (t) => {
+  const previousWindow = globalThis.window
+  globalThis.window = Object.assign(new EventTarget(), { innerHeight: 900 })
+  const renderer = hookRenderer()
+  t.after(() => {
+    renderer.unmount()
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  })
+  const calls = { catalog: 0, open: 0, dsh: 0 }
+  const seen = []
+  const terminalId = 'abcdef123456abcdef123456'
+  const projectTerminals = []
+  let preboundAntigravity = false
+  const props = pageProps(renderer.React, async (targetId, serviceId) => ({
+    targetId, serviceId, endpoint: 'https://target-a.example.test/',
+    partition: 'persist:codeg-target-a', managedBootstrap: true,
+  }), calls, { post: async (url, body, base) => {
+    if (base) seen.push({ url, body, base })
+    if (url.endsWith('/terminal_shells')) return { project_terminal_node_pty: 1, shells: [] }
+    if (url.endsWith('/terminal_start')) return { session_id: terminalId, pty: true }
+    if (url.endsWith('/terminal_project_index')) {
+      if (body.action === 'put') {
+        const { terminal_id, folder_id, title, kind } = body
+        projectTerminals.push({ terminal_id, folder_id, title, kind })
+      }
+      return { terminals: projectTerminals }
+    }
+    if (!url.endsWith('/agents_catalog')) return { harnesses: [], shells: [] }
+    return { agents: [
+      { id: 'copilot', name: 'GitHub Copilot CLI', available: false, enabled: true },
+      { id: 'team-cli', name: 'Team CLI', available: true, enabled: true, command: 'private', env: { SECRET: 'private' } },
+      preboundAntigravity ? { id: 'antigravity', name: 'Google Antigravity', available: true,
+        kind: 'cli', source: 'overridden', command: 'C:\\Tools\\agy.exe', args: [] }
+        : { id: 'antigravity', name: 'Google Antigravity', available: true,
+        antigravity: { cli_path: '', ide_path: '/apps/antigravity',
+          legacy_acp_path: '/agents/agy_acp_server', install_dir: '/home/owner/.local/bin',
+          private_key: 'omitted' } },
+    ] }
+  } })
+  props.host.activeApiBase = () => 'https://controller.example.test'
+  const guest = findElement(await renderer.render(props), 'webview').props.ref.current
+  const send = (id, command, args) => guest.emit('ipc-message', {
+    channel: 'tether:node-cli-catalog', args: [{ id, command, args }],
+  })
+  send('list-cli', 'list', { targetId: 'other-target', fresh: true })
+  await flushHerdr()
+  assert.deepEqual(seen.at(-1), {
+    url: '/api/devices/target-a/fs/agents_catalog', body: { fresh: false }, base: 'https://controller.example.test',
+  })
+  assert.deepEqual(guest.sent.at(-1), ['tether:node-cli-catalog-reply', {
+    id: 'list-cli', ok: true, data: [
+      { id: 'copilot', name: 'GitHub Copilot CLI', available: false },
+      { id: 'team-cli', name: 'Team CLI', available: true },
+      { id: 'antigravity', name: 'Google Antigravity', available: false,
+        antigravity: { cli_path: '', ide_path: '/apps/antigravity',
+          legacy_acp_path: '/agents/agy_acp_server', install_dir: '/home/owner/.local/bin' } },
+    ],
+  }])
+  send('legacy-is-not-cli', 'open', { agentId: 'antigravity', cwd: '/project', folderId: 3 })
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  send('ide-is-not-cli', 'bind_antigravity', { path: '/apps/Antigravity.exe' })
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  send('choose-agy', 'bind_antigravity', { path: '/apps/Google/agy', targetId: 'other-target', env: { SECRET: 'ignored' } })
+  await flushHerdr()
+  assert.deepEqual(seen.at(-1), {
+    url: '/api/devices/target-a/fs/agents_antigravity_cli_path',
+    body: { path: '/apps/Google/agy' }, base: 'https://controller.example.test',
+  })
+  preboundAntigravity = true
+  send('legacy-bound-cli', 'list', {})
+  await flushHerdr()
+  assert.deepEqual(guest.sent.at(-1)[1].data.find(({ id }) => id === 'antigravity'), {
+    id: 'antigravity', name: 'Google Antigravity', available: true,
+    antigravity: { cli_path: 'C:\\Tools\\agy.exe', ide_path: '', legacy_acp_path: '', install_dir: '', read_only: true },
+  })
+  send('unavailable-cli', 'open', { agentId: 'copilot', cwd: '/project', folderId: 3 })
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  send('unlisted-cli', 'open', { agentId: 'other', cwd: '/project', folderId: 3 })
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  send('relative-cwd', 'open', { agentId: 'team-cli', cwd: 'not/a/project', folderId: 3 })
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  send('native-cli', 'open', { agentId: 'team-cli', cwd: '/project', folderId: 3, command: 'private', targetId: 'other-target' })
+  await flushHerdr()
+  assert.deepEqual(guest.sent.at(-1), ['tether:node-cli-catalog-reply', {
+    id: 'native-cli', ok: true, data: { terminalId },
+  }])
+  assert.deepEqual(seen.find((entry) => entry.url.endsWith('/terminal_start')).body,
+    { agent: 'team-cli', cwd: '/project', cols: 100, rows: 30 })
+  assert.deepEqual(projectTerminals, [{ terminal_id: terminalId, folder_id: 3, title: 'Team CLI', kind: 'node-pty' }])
+  send('wrong-project', 'reopen', { terminalId, folderId: 4 })
+  await flushHerdr()
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  send('reopen-cli', 'reopen', { terminalId, folderId: 3 })
+  await flushHerdr()
+  assert.deepEqual(guest.sent.at(-1), ['tether:node-cli-catalog-reply', {
+    id: 'reopen-cli', ok: true, data: { terminalId },
+  }])
+  assert.equal(seen.filter((entry) => entry.url.endsWith('/terminal_start')).length, 1)
+  const terminal = findElement(await renderer.render(props), createTerminalDock)
+  assert.equal(terminal?.props.initialSessionId, terminalId)
+  assert.equal(terminal.props.initialAgent, '')
+  assert.equal(terminal.props.initialCommand, '')
+  assert.equal(terminal.props.device, 'target-a')
+  assert.equal(terminal.props.cwd, '/project')
+})
+
 test('CodeG webview bridges Device FS operations and drops the old target reply', async () => {
   const previousWindow = globalThis.window
   const events = new EventTarget()
@@ -255,6 +403,7 @@ test('CodeG iframe checks source and origin and discards a pre-navigation Herdr 
       if (pinnedBase === undefined) return { harnesses: [], shells: [] }
       requests.push([url, body, pinnedBase])
       if (url.endsWith('/terminal_shells')) return capabilities
+      if (url.endsWith('/terminal_project_index')) return { terminals: [] }
       return new Promise((resolve) => { finishTheme = resolve })
     } })
     props.host = { kind: 'web', activeApiBase: () => base }
@@ -272,11 +421,17 @@ test('CodeG iframe checks source and origin and discards a pre-navigation Herdr 
     assert.equal(requests.length, 1)
     assert.equal(frame.sent.at(-1)[0].error.code, 'upgrade_required')
 
-    capabilities = herdrCapabilities
+    capabilities = { ...herdrCapabilities, project_terminal_index: 1 }
     send('capabilities', 'poll', { capabilities: true })
     await flushHerdr()
     assert.deepEqual(frame.sent.at(-1), [
-      { type: herdrReply, id: 'capabilities', ok: true, data: herdrCapabilities }, origin
+      { type: herdrReply, id: 'capabilities', ok: true, data: capabilities }, origin
+    ])
+    send('foreign-index', 'project_index', { action: 'list' }, {})
+    send('local-index', 'project_index', { action: 'list', device_id: 'target-b', env: { TOKEN: 'ignored' } })
+    await flushHerdr()
+    assert.deepEqual(requests.filter(([url]) => url.endsWith('/terminal_project_index')), [
+      ['/api/devices/target-a/fs/terminal_project_index', { action: 'list' }, base]
     ])
     send('stale-theme', 'theme', args)
     assert.deepEqual(requests.at(-1), ['/api/devices/target-a/fs/terminal_theme', { ...args, herdr_only: 1 }, base])
@@ -284,12 +439,48 @@ test('CodeG iframe checks source and origin and discards a pre-navigation Herdr 
     finishTheme(args)
     await flushHerdr()
     const replies = frame.sent.filter((entry) => entry[0]?.type === herdrReply)
-    assert.equal(replies.at(-1)[0].id, 'capabilities')
+    assert.equal(replies.at(-1)[0].id, 'local-index')
   } finally {
     renderer.unmount()
     if (previousWindow === undefined) delete globalThis.window
     else globalThis.window = previousWindow
   }
+})
+
+test('an open Agents page recovers from a failed first catalog read when its node returns', async (t) => {
+  const previousWindow = globalThis.window
+  globalThis.window = Object.assign(new EventTarget(), { innerHeight: 900 })
+  const renderer = hookRenderer()
+  t.after(() => {
+    renderer.unmount()
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  })
+  const calls = { catalog: 0, open: 0, dsh: 0 }
+  const props = pageProps(renderer.React, async (targetId, serviceId) => ({
+    targetId, serviceId, endpoint: 'https://codeg.example.test', partition: 'persist:codeg', bootstrapRevision: 1
+  }), calls)
+  const listeners = new Set()
+  props.host.workbench.onLocalNodeReady = (listener) => {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  const wake = (device) => { for (const listener of listeners) listener(device) }
+  const read = props.host.workbench.catalog
+  let available = false
+  props.host.workbench.catalog = () => {
+    if (!available) throw new TypeError('fetch failed')
+    return read()
+  }
+  let tree = await renderer.render(props)
+  assert.match(textContent(tree), /正在重新连接目标节点/)
+  available = true
+  wake('other-target')
+  assert.equal(calls.catalog, 0)
+  wake('target-a')
+  tree = await renderer.render(props)
+  assert.equal(calls.open, 1)
+  assert.equal(findElement(tree, 'webview').props.src, 'https://codeg.example.test/workspace?tether_home=1')
 })
 
 test('native Agents keeps hidden tabs dormant and auto-opens Codeg directly once visible', async () => {

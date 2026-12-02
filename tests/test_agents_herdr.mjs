@@ -6,7 +6,7 @@ const endpoint = 'https://target-a.example.test/'
 const authority = 'https://controller.example.test'
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 
-async function mountCodeg(t, nativeAgentStart) {
+async function mountCodeg(t, nativeAgentStart, workModeAgents) {
   const requests = []
   const replies = []
   const guest = new EventTarget()
@@ -77,7 +77,9 @@ async function mountCodeg(t, nativeAgentStart) {
     post: async (path, body, pinnedBase) => {
       if (pinnedBase === undefined) return { harnesses: [], shells: [] }
       requests.push({ path, body, pinnedBase })
-      if (path.endsWith('/terminal_shells')) return { herdr_native_agent_start: nativeAgentStart }
+      if (path.endsWith('/terminal_shells')) {
+        return { herdr_native_agent_start: nativeAgentStart, herdr_work_mode_agents: workModeAgents }
+      }
       return { session_id: body.herdr_agent_type + '-session' }
     }
   }
@@ -137,4 +139,19 @@ test('the Codeg Herdr bridge rejects Agent starts on a Node without native Agent
       code: 'upgrade_required', message: 'Update the target Node to use Herdr.', status: 0
     } }]
   ])
+})
+
+test('the bridge forwards work-mode rules only when the target advertises work-mode support', async (t) => {
+  const args = { cwd: 'D:/project', herdr_agent_type: 'codex', herdr_work_mode: 'Project workers: qoder' }
+  await t.test('upgraded target', async (subtest) => {
+    const { requests, start } = await mountCodeg(subtest, 1, ['codex', 'qoder'])
+    await start('work-mode', args)
+    assert.deepEqual(requests[1].body, { herdr_codeg: 1, ...args })
+  })
+  await t.test('legacy target', async (subtest) => {
+    const { requests, replies, start } = await mountCodeg(subtest, 1)
+    await start('work-mode', args)
+    assert.equal(requests.length, 1)
+    assert.equal(replies[0][1].error.code, 'upgrade_required')
+  })
 })

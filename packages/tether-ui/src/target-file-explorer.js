@@ -1,3 +1,5 @@
+import { createGlyph } from './tether-glyph.js'
+import { createEntryIcon } from '../../../third_party/codeg/src/lib/tether-entry-icon.mjs'
 import { FEEDBACK_DURATIONS, MOTION_TOKENS } from './design-tokens.js'
 import { createUiOverlays, UI_OVERLAY_MOTION_CSS } from './ui-overlays.js'
 
@@ -91,7 +93,7 @@ export function TargetFileExplorer({
   loading = false, error = '', selectedPath = '', disabled = false,
   onRoot, onPath, onSelect, onOpen, onRefresh,
   singleClickOpens = false, editablePath = false, pathLabel = '路径',
-  fileIcon, formatTime = () => '', formatSize = () => '',
+  formatTime = () => '', formatSize = () => '',
   emptyText = '空文件夹', placeholder = '从左侧选择工作区或磁盘',
   searchPlaceholder = '搜索当前目录',
   sort = { key: 'name', dir: 'asc' }, onSort, search = '', onSearch = () => {},
@@ -101,6 +103,8 @@ export function TargetFileExplorer({
 }) {
   const ReactRuntime = React
   const h = ReactRuntime.createElement
+  const TreeGlyph = ReactRuntime.useMemo(() => createGlyph(ReactRuntime), [ReactRuntime])
+  const EntryIcon = ReactRuntime.useMemo(() => createEntryIcon(ReactRuntime), [ReactRuntime])
   const { TetherMenu } = ReactRuntime.useMemo(() => createUiOverlays(ReactRuntime, {
     createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
       ? globalThis.__tetherCreatePortal
@@ -227,11 +231,6 @@ export function TargetFileExplorer({
     }
   }, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, label),
     sort.key === key ? h('span', { 'aria-hidden': true, style: { fontSize: 9 } }, sort.dir === 'asc' ? '▲' : '▼') : null)
-  const chevron = (open) => h('svg', {
-    width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-    strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
-    className: 'tether-tree-chevron', style: { transform: open ? 'rotate(90deg)' : 'rotate(0deg)' }
-  }, h('path', { d: 'm9 18 6-6-6-6' }))
   const treeRow = (item, group, depth = 0, parentPath = '') => {
     const key = group + ':' + item.path
     const children = treeChildren && treeChildren[item.path]
@@ -244,7 +243,7 @@ export function TargetFileExplorer({
       else if (onPath) onPath(item.path, { fromTree: true })
     }
     return h(ReactRuntime.Fragment, { key },
-      h('div', { style: { display: 'flex', alignItems: 'center', minWidth: 0, paddingLeft: depth * 14, whiteSpace: 'nowrap', overflow: 'hidden', contain: 'layout style' } },
+      h('div', { style: { minWidth: 0 } },
         h('button', {
           type: 'button', title: item.path, disabled,
           'aria-expanded': item.dir ? isOpen : undefined,
@@ -255,21 +254,15 @@ export function TargetFileExplorer({
             event.stopPropagation()
             onTreeContextMenu(item, event, parentPath)
           }),
-          className: 'tether-hover',
-          style: {
-            display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: '1 1 auto',
-            height: 26, lineHeight: '26px', padding: '0 6px', border: 0, borderRadius: 6,
-            background: path === item.path ? (C.hover || C.soft) : 'transparent', color: C.ink,
-            font: 'inherit', fontSize: 13, textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden',
-            contain: 'layout style', cursor: disabled ? 'default' : 'pointer'
-          }
+          className: 'tether-explorer-tree-row tether-explorer-tree-button tether-hover',
+          'aria-current': path === item.path ? 'true' : undefined,
+          style: { '--tether-tree-depth': depth, background: path === item.path ? C.active || C.soft : undefined }
         },
-          h('span', {
-            'aria-hidden': true,
-            style: { width: 18, height: 18, flex: '0 0 auto', display: 'grid', placeItems: 'center', color: C.mute }
-          }, item.dir ? chevron(isOpen) : null),
-          fileIcon ? fileIcon(item) : null,
-          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } },
+          item.dir ? h(TreeGlyph, { name: 'chevronRight', size: 14, className: 'tether-explorer-tree-chevron',
+            style: { transform: isOpen ? 'rotate(90deg)' : undefined } })
+            : h('span', { 'aria-hidden': true, className: 'tether-explorer-tree-chevron' }),
+          h(EntryIcon, { name: item.name, directory: item.dir, open: isOpen, className: 'tether-explorer-tree-icon' }),
+          h('span', { 'data-slot': 'file-tree-name' },
             item.name))),
       isOpen && children ? children.map((child) => treeRow(child, group, depth + 1, item.path)) : null)
   }
@@ -367,9 +360,8 @@ export function TargetFileExplorer({
       }
     },
       h('span', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
-        h('span', { style: { width: 16, height: 16, display: 'grid', placeItems: 'center', flex: '0 0 auto' } },
-          fileIcon ? fileIcon(item) : null),
-        h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+        h(EntryIcon, { name: item.name, directory: item.dir }),
+        h('span', { className: 'tether-explorer-entry-name' },
           item.name)),
       compact ? null : h('span', { style: { color: C.mute, fontSize: 11, whiteSpace: 'nowrap' } }, formatTime(item.mtime)),
       h('span', { style: { color: C.mute, fontSize: 11, textAlign: 'right' } }, item.dir ? '' : formatSize(Number(item.size))))
@@ -576,7 +568,7 @@ export function TargetFileExplorer({
       }
     },
       h('div', {
-        className: 'tether-scroll',
+        className: 'tether-scroll tether-explorer-tree',
         style: {
           position: 'absolute', inset: 0, overflowX: 'hidden', overflowY: 'auto', padding: '6px 8px'
         }

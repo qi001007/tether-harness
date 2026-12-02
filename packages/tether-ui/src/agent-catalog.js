@@ -9,7 +9,7 @@ const toDraft = (agent) => ({
   enabled: agent.enabled !== false
 })
 
-export function AgentCatalogView({ React, Glyph, post, C, device, onClose, onLoginTerminal }) {
+export function AgentCatalogView({ React, Glyph, post, C, device, onClose }) {
   const h = React.createElement
   const [catalog, setCatalog] = React.useState(() => readCatalog(device))
   const [busy, setBusy] = React.useState(false)
@@ -266,8 +266,8 @@ export function AgentCatalogView({ React, Glyph, post, C, device, onClose, onLog
           }, style: { ...field, width: 30, padding: 0, cursor: 'pointer', background: 'transparent', color: C.mute } }, '×'))),
         h('button', { type: 'button', onClick: () => setDraft({ ...draft, envRows: [...envRows, { k: '', v: '' }] }),
           style: { ...field, width: 'fit-content', padding: '0 10px', cursor: 'pointer', background: 'transparent' } }, '+ 变量'))),
-      selected.accounts ? group('账号', h('div', { style: { padding: '10px 12px', display: 'grid', gap: 8 } },
-        h(AgentAccountsPanel, { React, Glyph, post, C, device, agent: selected, onLoginTerminal }))) : null,
+      group('账号', h('div', { style: { padding: '10px 12px', display: 'grid', gap: 8 } },
+        h(AgentAccountsPanel, { React, Glyph, post, C, device, agent: selected }))),
       group('诊断', h('div', { style: { padding: '10px 12px', display: 'grid', gap: 8 } },
         h('button', { type: 'button', disabled: testing || !selected.available, onClick: () => void test(),
           style: { ...field, width: 'fit-content', padding: '0 10px', cursor: testing || !selected.available ? 'default' : 'pointer',
@@ -313,7 +313,7 @@ export function AgentCatalogView({ React, Glyph, post, C, device, onClose, onLog
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto' } },
       h('button', { type: 'button', title: '返回', 'aria-label': '返回', onClick: onClose,
         style: { ...field, width: 28, padding: 0, display: 'grid', placeItems: 'center', cursor: 'pointer' } }, h(Glyph, { name: 'chevronLeft', size: 14 })),
-      h('div', { style: { fontSize: 16, fontWeight: 600 } }, 'Agent 目录'),
+      h('div', { style: { fontSize: 16, fontWeight: 600 } }, 'CLI 目录'),
       h('span', { style: { marginLeft: 'auto' } }),
       h('button', { type: 'button', title: '刷新', 'aria-label': '刷新', onClick: () => void load(true, selectedId), disabled: busy,
         style: { ...field, width: 30, padding: 0, display: 'grid', placeItems: 'center', cursor: 'pointer', opacity: busy ? 0.5 : 1 } },

@@ -1267,6 +1267,13 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     return { managed: true, serviceId: record.serviceId }
   }
 
+  function allowCodegBrowserAuth(contents) {
+    const record = managedGuestRecord(contents)
+    if (record?.serviceId !== 'codeg'
+        || !allowCodegPreload({ partition: record.partition, src: contents.getURL() })) return null
+    return record
+  }
+
   async function prepareGuest(contents) {
     const record = managedGuestRecord(contents)
     if (!record) return { managed: false, prepared: false }
@@ -1635,6 +1642,9 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     for (const attempt of codexLogins.values()) {
       if (!attempt.actorId || attempt.actorId === actorId) void attempt.cancel()
     }
+    for (const attempt of qoderLogins.values()) {
+      if (!attempt.actorId || attempt.actorId === actorId) void attempt.cancel()
+    }
     for (const record of active.values()) {
       if (record.actorId === actorId && record.grantId) cancelDshAccountLogin(record.grantId)
     }
@@ -1684,18 +1694,22 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
 
   const codexLogins = new Map()
 
-  async function startCodexAccountLogin(targetId, profile, mode, requestId, openExternal) {
+  async function startCodexAccountLogin(targetId, profile, mode, requestId, openAuthorization) {
     if (typeof targetId !== 'string' || !targetId || targetId.length > 200) throw new Error('invalid target')
     if (typeof profile !== 'string' || profile.length > 128 || !['device', 'loopback'].includes(mode)) throw new Error('invalid login')
     if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId) || codexLogins.has(requestId)) throw new Error('invalid request')
-    const attempt = { targetId, actorId: '', loginId: '', server: null, timer: null, state: '', callback: null, consumed: false }
-    const call = (action, args) => postJson(loginSession.fetch.bind(loginSession), apiUrl(base, targetId, 'agents_account_login_' + action),
+    const attempt = { targetId, actorId: '', loginId: '', server: null, authorization: null,
+      timer: null, state: '', callback: null, consumed: false }
+    const call = (action, args) => nodeCall(targetId, 'agents_account_login_' + action,
       args, { signal: AbortSignal.timeout(24_000) })
     const isCurrent = () => codexLogins.get(requestId) === attempt
     const stop = async () => {
       if (isCurrent()) codexLogins.delete(requestId)
       clearTimeout(attempt.timer)
       attempt.server?.close()
+      const authorization = attempt.authorization
+      attempt.authorization = null
+      authorization?.close()
       if (attempt.loginId) {
         const loginId = attempt.loginId
         attempt.loginId = ''
@@ -1711,6 +1725,12 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       if (!attempt.actorId || !isCurrent()) throw new Error('cancelled')
       const remoteLoopback = mode === 'loopback' && targetId !== await getLocalDeviceId()
       if (!isCurrent()) throw new Error('cancelled')
+      // The target must have a working Codex CLI before the operator opens a
+      // browser or reserves its own callback port.
+      const result = await call('start', { id: 'codex', profile, mode })
+      if (result?.device_id !== targetId || typeof result.loginId !== 'string' || !result.loginId) throw new Error('invalid target')
+      attempt.loginId = result.loginId
+      if (!isCurrent() || result.mode !== mode) throw new Error('cancelled')
       if (remoteLoopback) {
         attempt.server = http.createServer(async (req, res) => {
           const end = (status, text) => res.writeHead(status, {
@@ -1748,10 +1768,6 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         })
       }
       if (!isCurrent()) throw new Error('cancelled')
-      const result = await call('start', { id: 'codex', profile, mode })
-      if (result?.device_id !== targetId || typeof result.loginId !== 'string' || !result.loginId) throw new Error('invalid target')
-      attempt.loginId = result.loginId
-      if (!isCurrent() || result.mode !== mode) throw new Error('cancelled')
       const url = new URL(result.url)
       if (mode === 'loopback') {
         attempt.state = url.searchParams.get('state')
@@ -1765,7 +1781,11 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       } else if (result.url !== 'https://auth.openai.com/codex/device' || !result.code) {
         throw new Error('invalid device challenge')
       }
-      await openExternal(url.href)
+      attempt.authorization = await openAuthorization(url.href, {
+        agentId: 'codex',
+        callbackUrl: mode === 'loopback' ? url.searchParams.get('redirect_uri') : undefined,
+        onCancel: () => { if (isCurrent()) void stop() }
+      })
       if (!isCurrent()) throw new Error('cancelled')
       clearTimeout(attempt.timer)
       attempt.timer = setTimeout(() => void stop(), 300_000)
@@ -1774,15 +1794,98 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     } catch (error) {
       void stop()
       if (error.code === 'EADDRINUSE') throw new Error('主控设备的 1455 端口正在使用，请完成该登录后重试或改用设备码。')
+      if (error.code === 'codex_cli_missing') throw new Error('目标设备未安装 Codex CLI，请按安装指南在该设备上安装。')
       if (error.code === 'codex_callback_busy') throw new Error('目标 Codex 的 1455 端口正在使用，请完成目标设备上已有的登录后重试或改用设备码。')
-      if (mode === 'loopback') throw new Error('未完成 Codex 浏览器登录，请重新发起或在目标设备使用官方登录。')
-      throw new Error('未完成 Codex 设备码登录，请检查目标 Codex 或改用浏览器登录。')
+      if (mode === 'loopback') throw new Error('未能发起 Codex 授权，请检查目标设备的 Codex 或尝试设备码。')
+      throw new Error('未能取得 Codex 设备码，请改用添加账号，或检查目标 Codex 与账户的设备码登录设置。')
     }
   }
 
   async function cancelCodexAccountLogin(targetId, requestId) {
     const attempt = codexLogins.get(requestId)
     if (attempt?.targetId === targetId) await attempt.cancel()
+  }
+
+  const qoderLogins = new Map()
+  const qoderLoginOrigins = {
+    cn: 'https://qoder.cn',
+    international: 'https://qoder.com'
+  }
+
+  async function startQoderAccountLogin(targetId, requestId, openAuthorization) {
+    if (typeof targetId !== 'string' || !targetId || targetId.length > 200) throw new Error('invalid target')
+    if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(requestId)
+        || qoderLogins.has(requestId) || typeof openAuthorization !== 'function') {
+      throw new Error('invalid login request')
+    }
+    const attempt = { targetId, actorId: '', dispatched: false, authorization: null, timer: null }
+    const isCurrent = () => qoderLogins.get(requestId) === attempt
+    const call = (action) => nodeCall(targetId, 'agents_qoder_auth', { action, login_id: requestId }, {
+      signal: AbortSignal.timeout(18_000)
+    })
+    const finish = async (cancelTarget) => {
+      if (!isCurrent()) return
+      qoderLogins.delete(requestId)
+      clearTimeout(attempt.timer)
+      try { attempt.authorization?.close() } catch (_) { /* still cancel the target login */ }
+      if (cancelTarget && attempt.dispatched) await call('cancel').catch(() => {})
+    }
+    attempt.cancel = () => finish(true)
+    qoderLogins.set(requestId, attempt)
+    attempt.timer = setTimeout(() => void attempt.cancel(), 28_000)
+    attempt.timer.unref?.()
+    try {
+      attempt.actorId = await getActorId(targetId)
+      if (!isCurrent() || !attempt.actorId || clearingActors.has(attempt.actorId)) throw new Error('stale actor')
+      attempt.dispatched = true
+      const result = await call('start')
+      if (!isCurrent()) throw new Error('cancelled')
+      if (result?.device_id !== targetId || result.loginId !== requestId
+          || !['pending', 'success', 'cancelled', 'error'].includes(result.status)) {
+        throw new Error('invalid target receipt')
+      }
+      const { status, region } = result
+      const knownRegion = Object.hasOwn(qoderLoginOrigins, region)
+      if ((status === 'pending' || status === 'success' || region !== undefined) && !knownRegion) {
+        throw new Error('invalid region')
+      }
+      const receipt = { device_id: targetId, loginId: requestId, status, ...(knownRegion ? { region } : {}) }
+      if (status !== 'pending') {
+        await finish(false)
+        return receipt
+      }
+      if (typeof result.url !== 'string' || result.url.length > 4096) throw new Error('invalid authorization URL')
+      const url = new URL(result.url)
+      if (url.origin !== qoderLoginOrigins[region] || url.pathname !== '/device/selectAccounts'
+          || url.username || url.password || url.hash) {
+        throw new Error('invalid authorization URL')
+      }
+      const authorization = await openAuthorization(url.href, {
+        agentId: 'qoder',
+        onCancel: () => { if (isCurrent()) void attempt.cancel() }
+      })
+      if (!isCurrent()) {
+        authorization?.close()
+        throw new Error('cancelled')
+      }
+      attempt.authorization = authorization
+      clearTimeout(attempt.timer)
+      attempt.timer = setTimeout(() => void attempt.cancel(), 300_000)
+      attempt.timer.unref?.()
+      return receipt
+    } catch (_) {
+      void attempt.cancel()
+      throw new Error('未能发起 Qoder 授权，请检查目标设备后重试。')
+    }
+  }
+
+  async function cancelQoderAccountLogin(targetId, requestId) {
+    const attempt = qoderLogins.get(requestId)
+    if (attempt?.targetId === targetId) await attempt.cancel()
+  }
+
+  async function cancelQoderAccountLogins() {
+    await Promise.all([...qoderLogins.values()].map((attempt) => attempt.cancel()))
   }
 
   const dshAccountLogins = new Map()
@@ -1849,7 +1952,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     return instance?.profile && Number.isInteger(instance?.pid) && Number.isInteger(instance?.port) ? instance : null
   }
 
-  async function startDshAccountLogin(targetId, grantId, instance, openExternal) {
+  async function startDshAccountLogin(targetId, grantId, instance, openAuthorization) {
     if (!grantId) return { ok: false, code: 'account_login_unavailable' }
     if (dshAccountLogins.has(grantId)) return { ok: false, code: 'account_login_busy' }
     const requestId = crypto.randomBytes(16).toString('hex')
@@ -1865,6 +1968,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     let open = false
     let started = false
     let expectedState
+    let authorizationWindow
     let callbackPending = false
     let timer
     let outcome = { ok: false, code: 'account_cancelled' }
@@ -1879,6 +1983,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       dshAccountLogins.delete(grantId)
       clearTimeout(timer)
       server.close()
+      authorizationWindow?.close()
       if (cancelTarget && started && (actorGenerations.get(actorId) || 0) === generation) void call('cancel').catch(() => {})
       resolve(outcome)
     }
@@ -1955,7 +2060,9 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
           // case the target's native callback checks its private OAuth state.
           expectedState = url.searchParams.get('state')
           open = true
-          await openExternal(url.href)
+          authorizationWindow = await openAuthorization(url.href, { agentId: 'dsh',
+            callbackUrl: 'http://127.0.0.1:' + port + '/oauth/callback', onCancel: cancel })
+          if (!valid()) authorizationWindow?.close()
           return finished
         }
         if (challenge.phase !== 'initializing') break
@@ -2021,7 +2128,8 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
 
   return {
     catalog, open, accountStatus, startCodexAccountLogin, cancelCodexAccountLogin, startDshAccountLogin, cancelDshAccountLogin,
-    openLegacyCodeg, openDshSurface, guestPolicy, prepareGuest, recoverGuestAuth, close, view, requestFiles, allowGuest, allowCodegPreload, clearActor,
+    startQoderAccountLogin, cancelQoderAccountLogin, cancelQoderAccountLogins,
+    openLegacyCodeg, openDshSurface, guestPolicy, prepareGuest, recoverGuestAuth, close, view, requestFiles, allowGuest, allowCodegPreload, clearActor, allowCodegBrowserAuth,
     activeServicePartitions: () => [...active.values()].map((record) => record.partition).filter(Boolean),
     activeDshInstances: () => [...active.values()].filter((record) => record.serviceId === 'dsh').map((record) => ({
       partition: record.partition, targetId: record.targetId, endpoint: record.endpoint,

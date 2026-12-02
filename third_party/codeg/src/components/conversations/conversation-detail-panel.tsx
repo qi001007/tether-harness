@@ -1,5 +1,6 @@
 "use client"
 
+import { conversationMode, rememberWorkMode, workModeText } from "@/lib/tether-work-modes"
 import { useFolderTabsStore } from "@/stores/folder-tabs-store"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
@@ -19,7 +20,7 @@ import {
   X,
 } from "lucide-react"
 import { TerminalView } from "@/components/terminal/terminal-view"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   extractPermissionToolCallId,
@@ -110,6 +111,7 @@ import {
 import { TurnBusyError } from "@/lib/turn-busy"
 import { deliverQueuedSteer } from "@/lib/queued-steer"
 import { toErrorMessage } from "@/lib/app-error"
+import { forkNativeDshConversation, hasNativeDshBridge, nativeDshError } from "@/lib/native-dsh"
 import { blockingPrompts } from "@/lib/blocking-prompts"
 import { notify } from "@/lib/notify"
 import {
@@ -277,6 +279,7 @@ const ConversationTabView = memo(function ConversationTabView({
   groupId,
   isVisible,
 }: ConversationTabViewProps) {
+  const locale = useLocale()
   const t = useTranslations("Folder.conversation")
   // Composer-namespace copy for the queue row's click-to-insert outcomes
   // (same keys the composer's own mid-turn send reports).
@@ -316,6 +319,7 @@ const ConversationTabView = memo(function ConversationTabView({
     setChatDraftWorkingDir,
     setTabRuntimeConversationId,
     pinTab,
+    openTab,
     openNewConversationTab,
     closeTab,
   } = useTabActions()
@@ -356,6 +360,7 @@ const ConversationTabView = memo(function ConversationTabView({
     number | null
   >(null)
   const dbConversationId = conversationId ?? createdConversationId
+  const workMode = useMemo(() => conversationMode(tabId, dbConversationId), [tabId, dbConversationId])
   const [draftAgentType, setDraftAgentType] = useState<AgentType>(agentType)
   const selectedAgent = conversationId != null ? agentType : draftAgentType
   // Seed from localStorage so the React state reflects the user's saved
@@ -1310,13 +1315,17 @@ const ConversationTabView = memo(function ConversationTabView({
               effectiveConversationId
             )
           }
+          if (workMode) rememberWorkMode(newConversationId, workMode)
           clearMessageInputDraft(buildNewConversationDraftStorageKey(tabId))
           refreshConversations()
 
           // Now that the row exists, kick off the actual prompt with the
           // conversation_id pinned so the backend adopts our row instead of
           // creating a duplicate one.
-          lifecycleSend(draft, selectedModeIdArg, {
+          const contextDraft: PromptDraft = workMode && selectedAgent !== "codex" && selectedAgent !== "deepseek"
+            ? { ...draft, blocks: [...draft.blocks, {type: "resource", uri: "tether-mode://rules/" + encodeURIComponent(workMode.name) + ".md", mime_type: "text/markdown", text: workModeText(workMode)}] }
+            : draft
+          lifecycleSend(contextDraft, selectedModeIdArg, {
             folderId: sendFolderId,
             conversationId: newConversationId,
             clientMessageId: optimisticTurn.id,
@@ -1353,6 +1362,7 @@ const ConversationTabView = memo(function ConversationTabView({
       })()
     },
     [
+      workMode,
       appendOptimisticTurn,
       removeOptimisticTurn,
       mqEnqueue,
@@ -1402,8 +1412,29 @@ const ConversationTabView = memo(function ConversationTabView({
   // would swap its identity at both ends of every turn and re-render the whole
   // mounted transcript window for nothing. The ref is also the fresher answer
   // at click time.
+  const nativeFork = selectedAgent === "deepseek" && folderId > 0 && hasNativeDshBridge()
+  const nativeForkPending = useRef(false)
   const handleForkFromTurn = useCallback(
     async (turnId: string) => {
+      if (nativeFork) {
+        const conversation = dbConvIdRef.current
+        if (conversation == null || nativeForkPending.current) return
+        nativeForkPending.current = true
+        try {
+          const forked = await forkNativeDshConversation(conversation, folderId, turnId)
+          void refreshConversations()
+          openTab(folderId, forked.conversationId, "deepseek", true)
+        } catch (error) {
+          notify({
+            level: "error",
+            key: `native-dsh-fork-failed:${conversation}`,
+            title: t("forkSessionFailed", { error: nativeDshError(error, locale) }),
+          })
+        } finally {
+          nativeForkPending.current = false
+        }
+        return
+      }
       const connectionId = conn.connectionId
       if (!connectionId || connStatusRef.current !== "connected") return
       // Snapshot which live turns belong to the PRE-fork session, before the
@@ -1479,6 +1510,9 @@ const ConversationTabView = memo(function ConversationTabView({
       conn.connectionId,
       effectiveConversationId,
       folderId,
+      locale,
+      nativeFork,
+      openTab,
       refetchDetail,
       refreshConversations,
       setExternalId,
@@ -1729,18 +1763,6 @@ const ConversationTabView = memo(function ConversationTabView({
 
   const showDraftHeader = !hasPersistedConversation && !hasSentMessage
   const isWelcomeMode = showDraftHeader
-
-  useEffect(() => {
-    if (!showDraftHeader || !isActive) return
-    try {
-      const preset = window.sessionStorage.getItem("tether:launch_preset")
-      if (!preset) return
-      window.sessionStorage.removeItem("tether:launch_preset")
-      setComposerInject({ text: preset, mode: "replace" })
-    } catch {
-      // sessionStorage unavailable
-    }
-  }, [showDraftHeader, isActive])
 
   const handleComposerInjectConsumed = useCallback(() => {
     setComposerInject(null)
@@ -2157,9 +2179,8 @@ const ConversationTabView = memo(function ConversationTabView({
           // every reply's fork icon disappear for the length of each reply.
           // `handleForkFromTurn` re-checks liveness at click time.
           onForkFromTurn={
-            (connStatus === "connected" || connStatus === "prompting") &&
             hasPersistedConversation &&
-            conn.supportsFork
+            (nativeFork || ((connStatus === "connected" || connStatus === "prompting") && conn.supportsFork))
               ? handleForkFromTurn
               : undefined
           }
@@ -2267,6 +2288,12 @@ const ConversationTabView = memo(function ConversationTabView({
       getSentHistory={getSentHistory}
       topBanner={
         <>
+          {workMode && <details className="mx-3 my-1 text-xs text-muted-foreground">
+            <summary className="w-fit cursor-pointer rounded-md border bg-muted/40 px-2 py-1">
+              {workMode.name}.md · {selectedAgent === "codex" || selectedAgent === "deepseek" ? (locale.startsWith("zh") ? "系统规则" : "System rules") : (locale.startsWith("zh") ? "模式上下文" : "Mode context")}
+            </summary>
+            <div className="my-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-muted/40 p-3 text-foreground">{workModeText(workMode)}</div>
+          </details>}
           <SessionConfigStaleBanner contextKey={tabId} />
           <PiProjectTrustBanner
             contextKey={tabId}
@@ -2573,37 +2600,29 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
 }
 
 const TerminalTabView = memo(function TerminalTabView({
-  terminalId: initialTerminalId,
+  terminalId,
   workingDir,
   herdr,
   shell,
   initialCommand,
+  attachOnly,
   isActive,
   isVisible,
   onActivate,
-  onRestartHerdr,
+  onRestart,
 }: {
   terminalId: string
   workingDir: string
   herdr?: boolean
   shell?: string
   initialCommand?: string
+  attachOnly?: boolean
   isActive: boolean
   isVisible: boolean
   onActivate?: () => void
-  onRestartHerdr?: () => void
+  onRestart: () => void
 }) {
-  const [restartNonce, setRestartNonce] = useState(0)
   const [exited, setExited] = useState(false)
-  const activeTerminalId =
-    restartNonce === 0
-      ? initialTerminalId
-      : `${initialTerminalId}-r${restartNonce}`
-
-  const handleRestart = useCallback(() => {
-    setExited(false)
-    setRestartNonce((n) => n + 1)
-  }, [])
 
   return (
     <div
@@ -2612,34 +2631,36 @@ const TerminalTabView = memo(function TerminalTabView({
         if (!isActive) onActivate?.()
       }}
     >
-      {exited && (!herdr || onRestartHerdr) && (
+      {exited && (
         <div className="flex shrink-0 items-center justify-between gap-2 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
           <span>{herdr ? "Herdr 会话已退出" : "终端进程已退出"}</span>
           <button
             type="button"
-            onClick={herdr && onRestartHerdr ? onRestartHerdr : handleRestart}
+            onClick={onRestart}
             className="inline-flex items-center gap-1 rounded-md bg-background px-2 py-0.5 font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
           >
             <RotateCw className="size-3" />
-            {herdr ? "重启" : "重连"}
+            重启
           </button>
         </div>
       )}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <TerminalView
-          terminalId={activeTerminalId}
+          terminalId={terminalId}
           workingDir={workingDir}
           herdr={herdr}
           shell={shell}
           initialCommand={initialCommand}
           attach
-          spawnOnMissing={!herdr}
+          spawnOnMissing={!herdr && !attachOnly}
           reuseCompleted
           isActive={isVisible}
           autoFocus={isActive}
           isVisible={isVisible}
+          onSpawned={(id) => useTabStore.getState().registerProjectTerminal(id)}
           onProcessRestored={() => setExited(false)}
           onProcessExited={() => setExited(true)}
+          onHerdrStatus={herdr ? useTabStore.getState().setHerdrTerminalStatus : undefined}
         />
       </div>
     </div>
@@ -3004,26 +3025,23 @@ export function ConversationDetailPanel() {
     const view =
       tab.kind === "terminal" ? (
         <TerminalTabView
+          key={tab.terminalId ?? tab.id}
           terminalId={tab.terminalId ?? tab.id}
           workingDir={tab.workingDir ?? folderPath ?? ""}
           herdr={tab.terminalHerdr}
           shell={tab.terminalShell}
           initialCommand={tab.terminalInitialCommand}
+          attachOnly={tab.terminalAttachOnly}
           isActive={active}
           isVisible={visible}
           onActivate={() => switchTab(tab.id)}
-          onRestartHerdr={
-            tab.terminalHerdr
-              ? () => {
-                  void openHerdrTab(
-                    tab.folderId,
-                    tab.workingDir ?? folderPath ?? "",
-                    tab.agentType,
-                    groupId
-                  )
-                }
-              : undefined
-          }
+          onRestart={() => {
+            if (tab.terminalHerdr) {
+              void openHerdrTab(tab.folderId, tab.workingDir ?? folderPath ?? "", tab.agentType, groupId)
+            } else {
+              useTabStore.getState().restartTerminalTab(tab.id)
+            }
+          }}
         />
       ) : (
         <ConversationTabView
@@ -3062,7 +3080,7 @@ export function ConversationDetailPanel() {
                   indexInGroup > 0 && "border-l border-border/50"
                 )
               : visible
-                ? "h-full"
+                ? "h-full tether-tab-reveal"
                 : "conversation-tab-hidden absolute inset-0 invisible pointer-events-none"
         )}
         onPointerDownCapture={

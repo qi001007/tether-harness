@@ -8,11 +8,12 @@ import {
   useRef,
   useState,
 } from "react"
-import { useTranslations } from "next-intl"
-import { MoreHorizontal } from "lucide-react"
+import { useLocale, useTranslations } from "next-intl"
+import { MoreHorizontal, Terminal } from "lucide-react"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import type { AgentType, AcpAgentInfo } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { supplementalNodeCliAgents, type NodeCliAgent } from "@/lib/tether-node-cli"
 import { AgentIcon } from "@/components/agent-icon"
 import { SelectorTooltip } from "@/components/chat/selector-tooltip"
 import {
@@ -39,8 +40,14 @@ const SELECTED_PADDING_EXTRA = 8
 
 interface AgentSelectorProps {
   defaultAgentType?: AgentType
+  nodeCliAgents?: NodeCliAgent[]
+  selectedNodeCliId?: string
+  onSelectNodeCli?: (agent: NodeCliAgent) => void
   requireSelection?: boolean
   filterAgent?: (agent: AcpAgentInfo) => boolean
+  /** Launch surfaces can show catalog entries for inspection even when they cannot be started. */
+  showUnavailable?: boolean
+  getAgentIssue?: (agent: AcpAgentInfo) => string | undefined
   /** Fires on user click. The caller should treat this as confirmation. */
   onSelect: (agentType: AgentType) => void
   /**
@@ -64,6 +71,11 @@ interface AgentSelectorProps {
   align?: "start" | "center"
 }
 
+type PickerOption = {
+  agent_type: AgentType
+  name: string
+} & ({ acp: AcpAgentInfo; cli?: never } | { acp?: never; cli: NodeCliAgent })
+
 /** `parseFloat` for computed styles, with a 0 for `""` / `auto` / NaN. */
 function px(value: string): number {
   const n = Number.parseFloat(value)
@@ -72,8 +84,13 @@ function px(value: string): number {
 
 export function AgentSelector({
   defaultAgentType,
+  nodeCliAgents,
+  selectedNodeCliId,
+  onSelectNodeCli,
   requireSelection = false,
   filterAgent,
+  showUnavailable = false,
+  getAgentIssue,
   onSelect,
   onFallback,
   onAgentsLoaded,
@@ -82,11 +99,19 @@ export function AgentSelector({
   align = "start",
 }: AgentSelectorProps) {
   const t = useTranslations("Folder.chat.agentSelector")
+  const zh = useLocale().toLowerCase().startsWith("zh")
   const { agents: rawAgents } = useAcpAgents()
   const agents = useMemo<AcpAgentInfo[]>(
-    () => rawAgents.filter((a) => a.enabled && a.available && (!filterAgent || filterAgent(a))),
-    [rawAgents, filterAgent]
+    () => rawAgents.filter((a) => (showUnavailable || (a.enabled && a.available))
+      && (!filterAgent || filterAgent(a))),
+    [rawAgents, filterAgent, showUnavailable]
   )
+  const options = useMemo<PickerOption[]>(() => [
+    ...agents.map((entry) => ({ agent_type: entry.agent_type, name: entry.name, acp: entry })),
+    ...supplementalNodeCliAgents(rawAgents, nodeCliAgents ?? []).map((entry) => ({
+      agent_type: "node-cli:" + entry.id, name: entry.name, cli: entry,
+    })),
+  ], [agents, rawAgents, nodeCliAgents])
   const onSelectRef = useRef(onSelect)
   const onFallbackRef = useRef(onFallback)
   const onAgentsLoadedRef = useRef(onAgentsLoaded)
@@ -96,14 +121,17 @@ export function AgentSelector({
   // effect. Click handling lives on the parent — `handleSelect` just
   // forwards via `onSelect`, which patches `defaultAgentType` upstream.
   const selected = useMemo<AgentType | null>(() => {
+    if (selectedNodeCliId && options.some((option) => option.cli?.id === selectedNodeCliId)) {
+      return "node-cli:" + selectedNodeCliId
+    }
     const found = defaultAgentType
-      ? agents.find((a) => a.agent_type === defaultAgentType && a.available)
+      ? agents.find((a) => a.agent_type === defaultAgentType)
       : null
     if (found) return found.agent_type
     if (requireSelection) return null
-    const first = agents.find((a) => a.available)
+    const first = agents.find((a) => a.enabled && a.available)
     return first?.agent_type ?? null
-  }, [agents, defaultAgentType, requireSelection])
+  }, [agents, defaultAgentType, requireSelection, options, selectedNodeCliId])
 
   // Sliding indicator state
   const wrapperRef = useRef<HTMLDivElement>(null)
@@ -135,12 +163,12 @@ export function AgentSelector({
   // it visible, named, and wearing the droplet.
   const { visible, hidden } = useMemo(() => {
     if (visibleOtherCount === null) {
-      return { visible: agents, hidden: [] as AcpAgentInfo[] }
+      return { visible: options, hidden: [] as PickerOption[] }
     }
-    const visible: AcpAgentInfo[] = []
-    const hidden: AcpAgentInfo[] = []
+    const visible: PickerOption[] = []
+    const hidden: PickerOption[] = []
     let taken = 0
-    for (const agent of agents) {
+    for (const agent of options) {
       if (agent.agent_type === selected) {
         visible.push(agent)
       } else if (taken < visibleOtherCount) {
@@ -151,7 +179,7 @@ export function AgentSelector({
       }
     }
     return { visible, hidden }
-  }, [agents, selected, visibleOtherCount])
+  }, [options, selected, visibleOtherCount])
 
   // One pass, two answers: how many pills fit, and where the droplet goes.
   // Both read the same boxes, and the fit result changes those boxes, so
@@ -214,8 +242,8 @@ export function AgentSelector({
     // `scrollWidth` is the label's natural text width — unaffected by the
     // `grid-cols-[0fr→1fr]` reveal animation wrapping it.
     const labelWidth = selectedLabelRef.current?.scrollWidth ?? 0
-    const selectedWidth = unit + SELECTED_PADDING_EXTRA + labelWidth
-    const others = agents.length - (selected ? 1 : 0)
+    const selectedWidth = selected ? unit + SELECTED_PADDING_EXTRA + labelWidth : 0
+    const others = options.length - (selected ? 1 : 0)
 
     // Nothing measurable (jsdom, a display:none ancestor, first paint before
     // layout): show every agent rather than guess a cut. Collapsing on a bad
@@ -249,7 +277,7 @@ export function AgentSelector({
       left: btn.offsetLeft,
       width: btn.offsetWidth,
     })
-  }, [agents.length, selected])
+  }, [options.length, selected])
 
   // Measure before the first paint so the row is never shown mid-collapse.
   useIsomorphicLayoutEffect(() => {
@@ -303,10 +331,10 @@ export function AgentSelector({
     onAgentsLoadedRef.current?.(agents)
     if (requireSelection) return
     const found = defaultAgentType
-      ? agents.find((a) => a.agent_type === defaultAgentType && a.available)
+      ? agents.find((a) => a.agent_type === defaultAgentType)
       : null
     if (found) return
-    const first = agents.find((a) => a.available)
+    const first = agents.find((a) => a.enabled && a.available)
     if (!first) return
     const fallback = onFallbackRef.current
     if (fallback) {
@@ -316,8 +344,18 @@ export function AgentSelector({
     }
   }, [agents, defaultAgentType, requireSelection])
 
-  const handleSelect = (agentType: AgentType) => {
-    onSelect(agentType)
+  const handleSelect = (option: PickerOption) => {
+    if (option.cli) onSelectNodeCli?.(option.cli)
+    else onSelect(option.agent_type)
+  }
+
+  const optionIssue = (option: PickerOption) => {
+    if (option.cli) {
+      return option.cli.available ? (zh ? "仅 CLI" : "CLI only")
+        : (zh ? "仅 CLI · 目标不可用" : "CLI only · unavailable on target")
+    }
+    return getAgentIssue ? getAgentIssue(option.acp)
+      : (!option.acp.installed_version ? t("notInstalled") : undefined)
   }
 
   const setItemRef = useCallback(
@@ -331,7 +369,7 @@ export function AgentSelector({
     []
   )
 
-  if (agents.length === 0) {
+  if (options.length === 0) {
     return (
       <div className="rounded-lg border border-dashed bg-muted/30 px-4 py-3 text-center text-sm text-muted-foreground">
         <div>{t("noEnabledAgents")}</div>
@@ -381,31 +419,24 @@ export function AgentSelector({
         )}
         {visible.map((agent) => {
           const isSelected = selected === agent.agent_type
-          // Enabled + platform-available, but the CLI/SDK isn't installed. Kept
-          // clickable (selecting it surfaces a persistent install prompt in the
-          // composer) but flagged with a marker + tooltip so it reads as "needs
-          // install" instead of looking identical to a ready agent.
-          const notInstalled = agent.available && !agent.installed_version
-          const label = getAgentLabel(agent.agent_type)
+          // Keep entries with a status selectable so their launch surface can explain it.
+          const issue = optionIssue(agent)
+          const label = agent.name || getAgentLabel(agent.agent_type)
           return (
-            // A collapsed pill is icon-only, so the hint names it; the selected
-            // one already spells its name out and only gets a hint when there
-            // is something extra to say. `disabled` (a platform-unavailable
-            // agent) falls back to a native `title`: those pills are the
-            // icon-only ones that most need naming, and a disabled element
-            // takes no pointer events.
+            // A collapsed pill is icon-only, so the hint names it.
             <SelectorTooltip
               key={agent.agent_type}
-              label={notInstalled || !isSelected ? label : null}
-              description={notInstalled ? t("notInstalled") : null}
-              disabled={disabled || !agent.available}
+              label={issue || !isSelected ? label : null}
+              description={issue ?? null}
+              disabled={disabled}
             >
               <button
                 ref={setItemRef(agent.agent_type)}
                 data-slot="agent-pill"
+                aria-label={label}
                 aria-pressed={isSelected}
-                disabled={disabled || !agent.available}
-                onClick={() => handleSelect(agent.agent_type)}
+                disabled={disabled}
+                onClick={() => handleSelect(agent)}
                 className={cn(
                   // `shrink-0` keeps every pill at its natural width. Without it
                   // a row that briefly overflows (the frame before the first
@@ -416,7 +447,7 @@ export function AgentSelector({
                   // exists to show.
                   "relative z-10 inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full text-xs font-medium transition-all duration-300",
                   isSelected ? "px-3 py-2" : "px-2 py-2",
-                  disabled || !agent.available
+                  disabled
                     ? "cursor-not-allowed opacity-40"
                     : "cursor-pointer",
                   isSelected
@@ -435,8 +466,9 @@ export function AgentSelector({
                     the icon's, so icon and label share one centerline. Keep it a
                     flex box if this markup is ever touched. */}
                 <span className="relative inline-flex shrink-0 items-center">
-                  <AgentIcon agentType={agent.agent_type} className="h-4 w-4" />
-                  {notInstalled ? (
+                  {agent.cli ? <Terminal aria-hidden className="h-4 w-4" />
+                    : <AgentIcon agentType={agent.agent_type} className="h-4 w-4" />}
+                  {issue ? (
                     <span
                       aria-hidden
                       className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-amber-500 ring-1 ring-background"
@@ -493,47 +525,49 @@ export function AgentSelector({
             </SelectorTooltip>
             <PopoverContent
               align="end"
-              className="w-56 gap-0.5 p-1"
+              className="w-64 max-w-[var(--radix-popover-content-available-width)] max-h-[var(--radix-popover-content-available-height)] gap-0.5 overflow-y-auto p-1"
               aria-label={t("moreAgents", { count: hidden.length })}
             >
               {hidden.map((agent) => {
-                const notInstalled = agent.available && !agent.installed_version
-                const label = getAgentLabel(agent.agent_type)
+                const issue = optionIssue(agent)
+                const label = agent.name || getAgentLabel(agent.agent_type)
                 return (
                   <button
                     key={agent.agent_type}
                     type="button"
                     data-slot="agent-option"
-                    disabled={disabled || !agent.available}
-                    title={
-                      notInstalled
-                        ? `${label} · ${t("notInstalled")}`
-                        : undefined
-                    }
+                    aria-label={label}
+                    disabled={disabled}
+                    title={issue ? `${label} · ${issue}` : undefined}
                     onClick={() => {
                       setMoreOpen(false)
-                      handleSelect(agent.agent_type)
+                      handleSelect(agent)
                     }}
                     className={cn(
-                      "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-                      disabled || !agent.available
+                      "flex w-full shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                      disabled
                         ? "cursor-not-allowed opacity-40"
                         : "cursor-pointer hover:bg-accent hover:text-accent-foreground"
                     )}
                   >
                     <span className="relative flex shrink-0 items-center">
-                      <AgentIcon
+                      {agent.cli ? <Terminal aria-hidden className="h-4 w-4" /> : <AgentIcon
                         agentType={agent.agent_type}
                         className="h-4 w-4"
-                      />
-                      {notInstalled ? (
+                      />}
+                      {issue ? (
                         <span
                           aria-hidden
                           className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-amber-500 ring-1 ring-background"
                         />
                       ) : null}
                     </span>
-                    <span className="min-w-0 flex-1 truncate">{label}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{label}</span>
+                      {(getAgentIssue || agent.cli) && issue ? (
+                        <span className="block truncate text-xs text-muted-foreground">{issue}</span>
+                      ) : null}
+                    </span>
                   </button>
                 )
               })}

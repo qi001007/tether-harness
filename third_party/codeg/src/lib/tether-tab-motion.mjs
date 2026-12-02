@@ -135,8 +135,13 @@ export const TAB_MOTION_CSS = `
     --tab-seat-origin: top right;
   }
   @media (prefers-reduced-motion: no-preference) {
+    .tether-tab-reveal { animation: tether-tab-reveal ${TAB_MOTION_MS}ms ${TAB_MOTION_EASING}; }
+    .tether-dock-enter { animation: tether-dock-reveal ${TAB_MOTION_MS}ms ${TAB_MOTION_EASING}; }
+    .tether-dock-grip > span { transition: opacity ${TAB_MOTION_MS}ms ${TAB_MOTION_EASING}; }
     .browser-tab-seat {
       transition: opacity var(--tether-tab-duration) ease;
     }
   }
+  @keyframes tether-tab-reveal { from { opacity: 0; } }
+  @keyframes tether-dock-reveal { from { opacity: 0; transform: translateY(6px); } }
 `

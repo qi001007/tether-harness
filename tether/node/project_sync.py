@@ -107,7 +107,7 @@ def _read_json(path: Path) -> dict[str, Any]:
         return {}
 
 
-def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+def _write_json_atomic(path: Path, data: dict[str, Any] | str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -641,6 +641,45 @@ class ProjectSyncCoordinator:
         port, token = self._codeg_endpoint()
         if not port:
             raise ValueError("CodeG is offline")
+        if command == "native_work_mode_connect":
+            rule = args.get("instructions")
+            if args.get("agentType") not in {"codex", "deepseek"} or not isinstance(rule, str) or len(rule) > 65536:
+                raise ValueError("Invalid session work mode")
+            workers = args.get("superWorkers", [])
+            if not isinstance(workers, list) or len(workers) > 100 or any(
+                not isinstance(worker, str) or not worker or len(worker) > 128 for worker in workers
+            ):
+                raise ValueError("Invalid Super worker selection")
+            store = Path(self.runtime.data_dir) / "work-modes"
+            store.mkdir(exist_ok=True)
+            params = {k: args[k] for k in ("agentType", "workingDir", "sessionId", "preferredModeId",
+                                           "preferredConfigValues") if k in args}
+            bound = rule
+            if "superWorkers" in args:
+                bound = {"instructions": rule, "super": {
+                    "agent": args["agentType"], "workers": workers,
+                    "config": params.get("preferredConfigValues") or {},
+                }}
+            with self._session_lock:
+                pending = store / "connecting"
+                pending.touch()
+                resume = None
+                try:
+                    session = params.get("sessionId")
+                    if isinstance(session, str) and session:
+                        digest = hashlib.sha256(session.encode("utf-8")).hexdigest()
+                        resume = store / f"resume-{args['agentType']}-{digest}.json"
+                        _write_json_atomic(resume, bound)
+                    connection = _post_codeg(port, token, "acp_connect", params)
+                    from uuid import UUID
+                    binding = store / (str(UUID(connection)) + ".json")
+                    if resume is None or resume.exists():
+                        _write_json_atomic(binding, bound)
+                finally:
+                    pending.unlink(missing_ok=True)
+                    if resume is not None:
+                        resume.unlink(missing_ok=True)
+            return connection
         rpc = getattr(self._fs_service, "dsh_rpc", None) or self.dsh_rpc
         creating = command in {"native_dsh_create", "native_dsh_prepare"}
         if creating and not self.session_state_path.exists():

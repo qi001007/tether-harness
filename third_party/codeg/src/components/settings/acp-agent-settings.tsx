@@ -4,6 +4,7 @@ import { isOpenCodeV1Release, SEMVER_PATTERN } from "@/lib/agent-version"
 import { tetherPickMode } from "@/lib/tether-folder-pick"
 import { hasTetherAccountsBridge } from "@/lib/tether-agent-accounts"
 import { TetherAgentAccountsPanel } from "@/components/workspace/tether-agent-accounts-panel"
+import { GeminiAccountKey, geminiAccountKeyBridge } from "./gemini-account-key"
 import {
   useCallback,
   useEffect,
@@ -1664,7 +1665,7 @@ function geminiAuthModeHint(mode: GeminiAuthMode): string {
   if (mode === "login_google") {
     return acpText(
       "gemini.hint.loginGoogle",
-      "Run gemini in terminal and complete Google login first; API key is not required."
+      "On the target, start Gemini with NO_BROWSER=true. Authorize in your own browser and enter the code back in the target terminal."
     )
   }
   if (mode === "gemini_api_key") {
@@ -4861,8 +4862,10 @@ function AgentReorderItem({
 
 export function AcpAgentSettings({
   initialAgentType,
+  embedded = false,
 }: {
   initialAgentType?: AgentType | null
+  embedded?: boolean
 } = {}) {
   const ime = useImeGuard()
   const locale = useLocale()
@@ -5235,11 +5238,13 @@ export function AcpAgentSettings({
 
   useEffect(() => {
     if (loadingAgents || !agentTypesKey) return
-    const agentTypes = agentTypesKey.split(",") as AgentType[]
+    const agentTypes = embedded && initialAgentType
+      ? [initialAgentType]
+      : agentTypesKey.split(",") as AgentType[]
     runAllPreflight(agentTypes).catch((err) => {
       console.error("[Settings] run all preflight failed:", err)
     })
-  }, [agentTypesKey, loadingAgents, runAllPreflight])
+  }, [agentTypesKey, embedded, initialAgentType, loadingAgents, runAllPreflight])
 
   useEffect(() => {
     if (!requestedAgentType) {
@@ -5297,7 +5302,7 @@ export function AcpAgentSettings({
   // Every visit starts empty and shows nothing but its own answer: while the
   // lookup runs, or after it fails, there is no offer.
   const latestLookupTarget =
-    selectedAgent && canCheckLatestRelease(selectedAgent)
+    selectedAgent && !(embedded && selectedAgent.agent_type === "antigravity") && canCheckLatestRelease(selectedAgent)
       ? selectedAgent.agent_type
       : null
   useEffect(() => {
@@ -6291,7 +6296,10 @@ export function AcpAgentSettings({
   const renderCheck = (agent: AcpAgentInfo, check: UiCheckItem) => {
     const checkKey = `${agent.agent_type}:${check.check_id}`
     const expanded = expandedChecks[checkKey] ?? check.status !== "pass"
-    const footerFixes = check.footerFixes ?? []
+    const nodeManaged = embedded && agent.agent_type === "antigravity"
+    const availableFix = (fix: UiFixAction) => !nodeManaged || !PACKAGE_ACTION_FIX_KINDS.includes(fix.kind)
+    const fixes = check.fixes.filter(availableFix)
+    const footerFixes = (check.footerFixes ?? []).filter(availableFix)
 
     return (
       <div
@@ -6329,9 +6337,9 @@ export function AcpAgentSettings({
             <div className="min-w-0 text-2xs text-muted-foreground break-words">
               {check.message}
             </div>
-            {check.fixes.length > 0 && (
+            {fixes.length > 0 && (
               <div className="flex flex-wrap gap-1.5 justify-end max-w-[13.75rem] shrink-0">
-                {check.fixes.map((fix, index) =>
+                {fixes.map((fix, index) =>
                   renderFixButton(agent, fix, index)
                 )}
               </div>
@@ -8539,8 +8547,8 @@ export function AcpAgentSettings({
 
   if (loadingAgents) {
     return (
-      <div className="h-full flex flex-col p-3 md:p-4">
-        {heading}
+      <div className="h-full flex flex-col">
+        {!embedded && heading}
         <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
           {t("loadingAgents")}
@@ -8550,8 +8558,8 @@ export function AcpAgentSettings({
   }
 
   return (
-    <div className="h-full flex flex-col p-3 md:p-4">
-      {heading}
+    <div className={cn("h-full flex flex-col", !embedded && "p-3 md:p-4")}>
+      {!embedded && heading}
 
       <AddCustomAgentDialog
         open={addCustomOpen}
@@ -8578,7 +8586,8 @@ export function AcpAgentSettings({
         </div>
       )}
 
-      <div className="flex-1 min-h-0 grid gap-3 lg:grid-cols-[minmax(15rem,20rem)_1fr]">
+      <div className={cn("flex-1 min-h-0 grid gap-3", !embedded && "lg:grid-cols-[minmax(15rem,20rem)_1fr]")}>
+        {!embedded && (
         <div className="min-h-0 min-w-0 rounded-lg border bg-card flex flex-col overflow-hidden">
           <div className="border-b px-3 py-2 text-xs font-medium text-muted-foreground">
             {t("agentList")}
@@ -8721,11 +8730,12 @@ export function AcpAgentSettings({
             })}
           </Reorder.Group>
         </div>
+        )}
 
-        <div className="min-h-0 min-w-0 rounded-lg border bg-card">
+        <div className={cn("min-h-0 min-w-0 rounded-lg border bg-card", embedded && "tether-agent-detail-card")}>
           {selectedAgent && selectedDraft ? (
             <div className="h-full flex flex-col">
-              <div className="border-b px-4 py-3">
+              {!embedded && <div className="border-b px-4 py-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0 flex items-center gap-2">
                     <AgentIcon
@@ -8826,7 +8836,7 @@ export function AcpAgentSettings({
                 <p className="mt-2 text-xs text-muted-foreground">
                   {selectedAgent.description}
                 </p>
-              </div>
+              </div>}
 
               <AgentDiagnosticsDialog
                 open={diagnosticsOpen}
@@ -9015,7 +9025,7 @@ export function AcpAgentSettings({
                       selectedDraft.systemInstructionsText !==
                       selectedDraft.systemInstructionsBaseline
                     return (
-                      <div className="space-y-3 rounded-md border bg-muted/10 p-3">
+                      <div className="space-y-3 rounded-md border tether-agent-detail-inset bg-muted/10 p-3">
                         <div className="space-y-1">
                           <label
                             htmlFor="agent-system-instructions"
@@ -9136,7 +9146,7 @@ export function AcpAgentSettings({
                   })()}
 
                 {selectedAgent.agent_type === "codex" ? (
-                  <div className="space-y-3 rounded-md border bg-muted/10 p-3">
+                  <div className="space-y-3 rounded-md border tether-agent-detail-inset bg-muted/10 p-3">
                     <div>
                       <label className="text-xs font-medium">
                         {t("configManagement")}
@@ -9861,7 +9871,7 @@ base_url = "https://api.openai.com/v1"`}
                     </div>
                   </div>
                 ) : selectedAgent.agent_type === "gemini" ? (
-                  <div className="space-y-3 rounded-md border bg-muted/10 p-3">
+                  <div className="space-y-3 rounded-md border tether-agent-detail-inset bg-muted/10 p-3">
                     <div>
                       <label className="text-xs font-medium">
                         {t("gemini.authConfig")}
@@ -9983,8 +9993,12 @@ base_url = "https://api.openai.com/v1"`}
                       </div>
                     )}
 
+                    {selectedDraft.geminiAuthMode === "gemini_api_key" &&
+                      geminiAccountKeyBridge() && <GeminiAccountKey />}
+
                     {(selectedDraft.geminiAuthMode === "custom" ||
-                      selectedDraft.geminiAuthMode === "gemini_api_key" ||
+                      (selectedDraft.geminiAuthMode === "gemini_api_key" &&
+                        !geminiAccountKeyBridge()) ||
                       selectedDraft.geminiAuthMode === "model_provider" ||
                       selectedDraft.geminiAuthMode === "vertex_api_key") && (
                       <div className="space-y-1.5">
@@ -10180,7 +10194,7 @@ base_url = "https://api.openai.com/v1"`}
                     </div>
                   </div>
                 ) : selectedAgent.agent_type === "open_code" ? (
-                  <div className="space-y-3 rounded-md border bg-muted/10 p-3">
+                  <div className="space-y-3 rounded-md border tether-agent-detail-inset bg-muted/10 p-3">
                     <div>
                       <label className="text-xs font-medium">
                         {t("openCode.configManagement")}
@@ -11088,7 +11102,7 @@ base_url = "https://api.openai.com/v1"`}
                     </div>
                   </div>
                 ) : selectedAgent.agent_type === "cline" ? (
-                  <div className="space-y-3 rounded-md border bg-muted/10 p-3">
+                  <div className="space-y-3 rounded-md border tether-agent-detail-inset bg-muted/10 p-3">
                     <div>
                       <label className="text-xs font-medium">Cline</label>
                       <p className="mt-1 text-2xs text-muted-foreground">
@@ -11343,7 +11357,7 @@ base_url = "https://api.openai.com/v1"`}
                     </div>
                   </div>
                 ) : selectedAgent.agent_type === "open_claw" ? (
-                  <div className="space-y-3 rounded-md border bg-muted/10 p-3">
+                  <div className="space-y-3 rounded-md border tether-agent-detail-inset bg-muted/10 p-3">
                     <div>
                       <label className="text-xs font-medium">
                         {t("openClaw.gatewayConfig")}
@@ -11489,7 +11503,7 @@ base_url = "https://api.openai.com/v1"`}
                     </div>
                   </div>
                 ) : selectedAgent.agent_type === "hermes" ? (
-                  <div className="space-y-3 rounded-md border bg-muted/10 p-3">
+                  <div className="space-y-3 rounded-md border tether-agent-detail-inset bg-muted/10 p-3">
                     <div>
                       <label className="text-xs font-medium">
                         {t("hermes.configManagement")}
@@ -11951,7 +11965,9 @@ base_url = "https://api.openai.com/v1"`}
                       }}
                     />
                   </>
-                ) : selectedAgent.agent_type === "qoder" ? (
+                ) : selectedAgent.agent_type === "qoder" ? tetherAccountsReady ? (
+                  <TetherAgentAccountsPanel agentType="qoder" hostBridgeReady />
+                ) : (
                   <QoderConfigPanel
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
@@ -12003,7 +12019,7 @@ base_url = "https://api.openai.com/v1"`}
                     onSaved={refreshAgents}
                   />
                 ) : selectedAgent.agent_type === "grok" ? (
-                  <div className="space-y-3 rounded-md border bg-muted/10 p-3">
+                  <div className="space-y-3 rounded-md border tether-agent-detail-inset bg-muted/10 p-3">
                     <div>
                       <label className="text-xs font-medium">
                         {t("configManagement")}
@@ -12735,7 +12751,7 @@ base_url = "https://api.openai.com/v1"`}
                     </SettingCard>
                   </>
                 ) : (
-                  <div className="space-y-3 rounded-md border bg-muted/10 p-3">
+                  <div className="space-y-3 rounded-md border tether-agent-detail-inset bg-muted/10 p-3">
                     <div>
                       <label className="text-xs font-medium">
                         {t("configManagement")}

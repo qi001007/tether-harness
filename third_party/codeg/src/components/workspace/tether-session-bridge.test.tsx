@@ -119,6 +119,20 @@ describe("TetherSessionBridge", () => {
     vi.unstubAllGlobals()
   })
 
+  it("leaves target shell, ANSI and notifications alone when the host has never set them", () => {
+    const beforeNotifications = loadDesktopNotificationPrefs()
+    render(<TetherSessionBridge />)
+    window.dispatchEvent(new MessageEvent("message", {
+      source: window,
+      origin: window.location.origin,
+      data: { type: "tether:sync-settings", theme: "dark" },
+    }))
+    expect(mocks.setTheme).toHaveBeenCalledWith("dark")
+    expect(mocks.getSystemTerminalSettings).not.toHaveBeenCalled()
+    expect(mocks.updateSystemTerminalSettings).not.toHaveBeenCalled()
+    expect(loadDesktopNotificationPrefs()).toEqual(beforeNotifications)
+  })
+
   it("syncs general preferences without reading or overwriting target delegation settings", async () => {
     mocks.isDesktop.mockReturnValue(true)
     render(<TetherSessionBridge />)

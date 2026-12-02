@@ -20,6 +20,7 @@ import {
   useWorkspaceView,
 } from "@/contexts/workspace-context"
 import { AGENT_MARK } from "@/components/browser/browser-agent-access"
+import { TetherEntryIcon } from "@/components/icons/tether-entry-icon"
 import { browserListServices } from "@/lib/browser/browser-api"
 import { useBrowserTabState } from "@/lib/browser/browser-tab-store"
 import {
@@ -549,7 +550,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
                 ) : isDiff ? (
                   <GitCompare className="h-3.5 w-3.5" />
                 ) : (
-                  <FileText className="h-3.5 w-3.5" />
+                  <TetherEntryIcon name={tab.path?.split(/[/\\]/).pop() || tab.title} size={14} className="shrink-0" />
                 )}
                 <span
                   className={cn(

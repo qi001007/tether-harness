@@ -2,12 +2,23 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tether.node.agent_accounts import AgentAccounts
+from tether.node.codex_accounts import CodexCliMissing
 
 
 def _write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def test_codex_login_requires_its_target_executable_before_creating_a_profile(tmp_path, monkeypatch) -> None:
+    accounts = AgentAccounts(tmp_path / "data", home=tmp_path / "home")
+    monkeypatch.delenv("TETHER_CODEX_COMMAND", raising=False)
+    with pytest.raises(CodexCliMissing):
+        accounts.login_start("codex", executable=str(tmp_path / "not-installed.exe"))
+    assert not (accounts.root / "codex").exists()
 
 
 def test_save_and_switch_restores_files(tmp_path) -> None:

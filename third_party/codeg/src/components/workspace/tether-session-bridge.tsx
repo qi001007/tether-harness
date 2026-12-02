@@ -1,11 +1,15 @@
 "use client"
 
 import { useEffect, useEffectEvent, useRef, useState } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { useTheme } from "next-themes"
 import { useAppI18n } from "@/components/i18n-provider"
 import { DelegationSettingsSection } from "@/components/settings/delegation-settings"
 import { FontSettingsSection } from "@/components/settings/font-settings-section"
+import { DesktopNotificationSettingsSection } from "@/components/settings/desktop-notification-settings"
+import { MentionPanelSettingsSection } from "@/components/settings/mention-panel-settings"
+import { NotificationSoundSettingsSection } from "@/components/settings/notification-sound-settings"
+import { WorkspaceContextSettings } from "@/components/settings/workspace-context-settings"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useAppearance } from "@/hooks/use-appearance"
@@ -24,6 +28,7 @@ import {
 import { isValidFontId, isValidFontSize, sanitizeFontFamily } from "@/lib/font-presets"
 import { isDesktop } from "@/lib/platform"
 import { tetherPickMode } from "@/lib/tether-folder-pick"
+import { requestTetherSystemSettings } from "@/lib/tether-settings-routing"
 import { setHostHerdrTheme } from "@/lib/terminal/herdr"
 import {
   THEME_COLORS,
@@ -146,25 +151,36 @@ async function syncCloseBehavior(raw: unknown) {
   }
 }
 
+type TetherSettingsKind = "delegation" | "editor" | "preferences"
+
 function TetherNativeSettings({ kind, open, onOpenChange }: {
-  kind: "delegation" | "editor"
+  kind: TetherSettingsKind
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const t = useTranslations("AcpAgentSettings.multiAgent")
   const appearance = useTranslations("AppearanceSettings")
+  const preferencesTitle = useLocale().toLowerCase().startsWith("zh") ? "多 Agent 提及与提醒" : "Agent mentions and notifications"
 
   return (
     <Dialog modal={false} open={open} onOpenChange={onOpenChange}>
       <DialogContent
         aria-describedby={undefined}
-        className={kind === "editor" ? "max-h-[90dvh] max-w-2xl overflow-y-auto pt-12" : "max-w-2xl pt-12"}
+        className={kind === "delegation" ? "max-w-2xl pt-12" : "max-h-[90dvh] max-w-2xl overflow-y-auto pt-12"}
         onInteractOutside={(event) => event.preventDefault()}
       >
         <DialogTitle className="sr-only">
-          {kind === "editor" ? appearance("fonts.sectionTitle") : t("title")}
+          {kind === "editor" ? appearance("fonts.sectionTitle") : kind === "preferences" ? preferencesTitle : t("title")}
         </DialogTitle>
-        {kind === "editor" ? <FontSettingsSection includeInterface={false} /> : <DelegationSettingsSection />}
+        {kind === "editor" && <FontSettingsSection includeInterface={false} />}
+        {kind === "delegation" && <DelegationSettingsSection />}
+        {kind === "preferences" && (
+          <div className="space-y-4">
+            <MentionPanelSettingsSection />
+            <DesktopNotificationSettingsSection hostManaged />
+            <NotificationSoundSettingsSection />
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )
@@ -179,7 +195,7 @@ function TetherNativeSettings({ kind, open, onOpenChange }: {
  * - The native settings requests open the corresponding section in the same dialog.
  */
 export function TetherSessionBridge() {
-  const [settings, setSettings] = useState<{ kind: "delegation" | "editor"; open: boolean } | null>(null)
+  const [settings, setSettings] = useState<{ kind: TetherSettingsKind; open: boolean } | null>(null)
   const settingsRequests = useRef(new Set<string>())
   const editorBaseline = useRef<string | null>(null)
   const editorBinding = useRef("")
@@ -324,7 +340,8 @@ export function TetherSessionBridge() {
       if (!data || typeof data !== "object") return
       const payload = data as Record<string, unknown>
 
-      if (payload.type === "tether:open-delegation-settings" || payload.type === "tether:open-editor-settings") {
+      if (payload.type === "tether:open-delegation-settings" || payload.type === "tether:open-editor-settings" ||
+          payload.type === "tether:open-preferences-settings") {
         const mode = tetherPickMode()
         const fromParent = mode === "iframe" && event.source === window.parent
         const fromGuestHost = mode === "hash" &&
@@ -335,7 +352,8 @@ export function TetherSessionBridge() {
         if (!settingsRequests.current.has(payload.id)) {
           settingsRequests.current.add(payload.id)
           setSettings({
-            kind: payload.type === "tether:open-editor-settings" ? "editor" : "delegation",
+            kind: payload.type === "tether:open-editor-settings" ? "editor"
+              : payload.type === "tether:open-preferences-settings" ? "preferences" : "delegation",
             open: true,
           })
         }
@@ -411,12 +429,26 @@ export function TetherSessionBridge() {
       // Keep the first hash compatible with hosts that only sync appearance.
       replaceSettingsHash("#tether_action=settings_ready")
     }
+    const url = new URL(window.location.href)
+    if (url.searchParams.get("tether_system_settings") === "1") {
+      url.searchParams.delete("tether_system_settings")
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash)
+      requestTetherSystemSettings()
+    }
   }, [])
 
-  return settings === null ? null : (
-    <TetherNativeSettings
-      {...settings}
-      onOpenChange={(open) => setSettings((current) => current && { ...current, open })}
-    />
+  return (
+    <>
+      <WorkspaceContextSettings />
+      {settings && (
+        <TetherNativeSettings
+          {...settings}
+          onOpenChange={(open) => {
+            if (!open && settings.kind === "preferences") requestTetherSystemSettings()
+            setSettings((current) => current && { ...current, open })
+          }}
+        />
+      )}
+    </>
   )
 }

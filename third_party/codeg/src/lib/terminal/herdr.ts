@@ -22,12 +22,14 @@ export interface HerdrPoll {
   pending_panes?: HerdrPendingPane[]
 }
 
+export type HerdrTerminalStatus = "connecting" | "ready" | "disconnected" | "closed" | "stopping"
+
 type HerdrThemeSession = {
   applied?: string
   pending: Promise<void>
 }
 
-type HerdrAction = "start" | "poll" | "write" | "resize" | "theme" | "stop"
+type HerdrAction = "start" | "poll" | "write" | "resize" | "theme" | "stop" | "project_index"
 type HerdrRequest = { id: string; action: HerdrAction; args: Record<string, unknown> }
 type HerdrReply = { id: string } & (
   | { ok: true; data: unknown }
@@ -48,6 +50,7 @@ type HerdrCapabilities = {
   herdr_empty_workspace?: number
   herdr_theme_reload?: number
   herdr_native_agent_start?: number
+  herdr_work_mode_agents?: string[]
 }
 
 const themeSessions = new Map<string, HerdrThemeSession>()
@@ -75,7 +78,8 @@ function iframeHerdrBridge(): HerdrBridge | undefined {
   }
 }
 
-async function requestHerdr<T>(action: HerdrAction, args: Record<string, unknown>): Promise<T> {
+async function requestHerdr<T>(action: HerdrAction, args: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted()
   const bridge = typeof window === "undefined" ? undefined : window.__tetherHerdrBridge ?? iframeHerdrBridge()
   if (!bridge) throw { code: "network_error", message: "Herdr connection unavailable", status: 0 }
   const id = randomUUID()
@@ -84,12 +88,18 @@ async function requestHerdr<T>(action: HerdrAction, args: Record<string, unknown
     const cleanup = () => {
       clearTimeout(timeout)
       unsubscribe?.()
+      signal?.removeEventListener("abort", cancel)
+    }
+    const cancel = () => {
+      cleanup()
+      reject(signal?.reason)
     }
     const timeout = setTimeout(() => {
       cleanup()
       reject(new Error("Request timed out"))
     }, 30_000)
     try {
+      signal?.addEventListener("abort", cancel, { once: true })
       unsubscribe = bridge.onReply((reply) => {
         if (reply?.id !== id) return
         cleanup()
@@ -102,6 +112,37 @@ async function requestHerdr<T>(action: HerdrAction, args: Record<string, unknown
       reject(error)
     }
   })
+}
+
+export interface ProjectTerminalReference {
+  terminal_id: string
+  folder_id: number
+  title: string
+  kind: "pty" | "herdr" | "node-pty"
+}
+
+export function canSyncProjectTerminals(): boolean {
+  return typeof window !== "undefined" &&
+    (window.__tetherHerdrBridge != null || tetherPickMode() === "iframe")
+}
+
+let projectTerminalIndexSupported: Promise<boolean> | undefined
+
+export async function callProjectTerminalIndex(args:
+  | { action: "list" }
+  | ({ action: "put" } & ProjectTerminalReference)
+  | { action: "remove" | "stop"; terminal_id: string }
+) {
+  projectTerminalIndexSupported ??= requestHerdr<{ project_terminal_index_bridge?: number }>(
+    "poll", { capabilities: true, project_terminal_index: true }
+  ).then((capability) => capability.project_terminal_index_bridge === 1).catch((error: unknown) => {
+    projectTerminalIndexSupported = undefined
+    throw error
+  })
+  if (!await projectTerminalIndexSupported) {
+    throw { code: "upgrade_required", message: "Update Tether to share project terminals." }
+  }
+  return requestHerdr<{ terminals?: ProjectTerminalReference[] }>("project_index", { ...args })
 }
 
 function getHerdrCapabilities() {
@@ -168,7 +209,8 @@ export function trackHerdrThemeSession(sessionId: string, applied?: string) {
 
 export async function herdrCall<T>(
   action: "start" | "poll" | "write" | "resize" | "stop",
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<T> {
   const newWorkspace = action === "start" && !args.herdr_session_id
   const theme = hostHerdrTheme
@@ -179,11 +221,19 @@ export async function herdrCall<T>(
     if (capabilities?.herdr_native_agent_start !== 1) {
       throw { code: "upgrade_required", message: "Update the target Node to use Herdr.", status: 0 }
     }
+    if (typeof args.herdr_work_mode === "string") {
+      if (!Array.isArray(capabilities.herdr_work_mode_agents)) {
+        throw { code: "upgrade_required", message: "Update the target Node to use Herdr work modes.", status: 0 }
+      }
+      if (!capabilities.herdr_work_mode_agents.includes(String(args.herdr_agent_type))) {
+        throw new Error("所选 Agent 暂不支持 Herdr 工作模式。")
+      }
+    }
     includeTheme = newWorkspace && capabilities.herdr_theme_reload === 1
   } else if (newWorkspace && theme) {
     includeTheme = await nodeSupportsHerdrTheme().catch(() => false)
   }
-  const result = await requestHerdr<T>(action, includeTheme && theme ? { ...args, herdr_theme: theme } : args)
+  const result = await requestHerdr<T>(action, includeTheme && theme ? { ...args, herdr_theme: theme } : args, signal)
   if (newWorkspace) {
     const receipt = result as { session_id?: string; herdr_theme?: string }
     if (receipt?.session_id) {
@@ -198,25 +248,30 @@ export async function herdrCall<T>(
 }
 
 type HerdrCapability = "checking" | "ready" | "upgrade" | "missing" | "unavailable"
-let capabilityRequest: Promise<HerdrCapability> | undefined
+type HerdrAvailability = { status: HerdrCapability; workModeAgents?: string[] }
+let capabilityRequest: Promise<HerdrAvailability> | undefined
 
-function probeHerdr(): Promise<HerdrCapability> {
+function probeHerdr(): Promise<HerdrAvailability> {
   if (capabilityRequest) return capabilityRequest
-  capabilityRequest = getHerdrCapabilities().then<HerdrCapability>((result) => {
-    if (result?.herdr_installed === false) return "missing"
-    return result?.herdr_pending_panes === 1 && result.herdr_empty_workspace === 1
-      && result.herdr_native_agent_start === 1 ? "ready" : "upgrade"
-  }).catch((error): HerdrCapability => {
+  capabilityRequest = getHerdrCapabilities().then<HerdrAvailability>((result) => {
+    if (result?.herdr_installed === false) return { status: "missing" }
+    if (result?.herdr_pending_panes !== 1 || result.herdr_empty_workspace !== 1
+      || result.herdr_native_agent_start !== 1) {
+      return { status: "upgrade" }
+    }
+    const workModeAgents = Array.isArray(result.herdr_work_mode_agents) ? result.herdr_work_mode_agents : undefined
+    return { status: "ready", workModeAgents }
+  }).catch((error): HerdrAvailability => {
     const appError = extractAppCommandError(error)
-    return appError?.code === "not_found" || appError?.code === "upgrade_required" ||
+    const needsUpgrade = appError?.code === "not_found" || appError?.code === "upgrade_required" ||
       appError?.code === "not_implemented" || appError?.code === "bad_op" || isMissingHerdrRoute(appError?.message)
-      ? "upgrade" : "unavailable"
+    return { status: needsUpgrade ? "upgrade" : "unavailable" }
   }).finally(() => { capabilityRequest = undefined })
   return capabilityRequest
 }
 
-export function useHerdrCapability(embedded: boolean): HerdrCapability {
-  const [capability, setCapability] = useState<HerdrCapability>("checking")
+export function useHerdrCapability(embedded: boolean): HerdrAvailability {
+  const [capability, setCapability] = useState<HerdrAvailability>({ status: "checking" })
   useEffect(() => {
     if (!embedded) return
     let mounted = true

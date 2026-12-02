@@ -164,7 +164,7 @@ export function ModelProviderSettings({
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
         ) : filteredProviders.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-[10px] bg-muted/45 py-7 text-muted-foreground">
+          <div className="flex flex-col items-center justify-center rounded-[10px] tether-agent-detail-inset bg-muted/45 py-7 text-muted-foreground">
             <Server className="h-7 w-7 mb-2 opacity-40" />
             <span className="text-xs">{t("noProviders")}</span>
           </div>
@@ -173,7 +173,7 @@ export function ModelProviderSettings({
             {filteredProviders.map((p) => (
               <div
                 key={p.id}
-                className="flex items-center justify-between gap-3 rounded-[10px] bg-muted/55 px-3.5 py-2.5"
+                className="flex items-center justify-between gap-3 rounded-[10px] tether-agent-detail-inset bg-muted/55 px-3.5 py-2.5"
               >
                 <div className="min-w-0 flex-1 flex items-center gap-3">
                   <div className="min-w-0 space-y-0.5">

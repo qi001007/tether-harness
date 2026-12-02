@@ -17,6 +17,7 @@ vi.mock("@/lib/tether-agent-accounts", async (importOriginal) => {
 })
 
 import enMessages from "@/i18n/messages/en.json"
+import { TETHER_AGENT_CONFIGURATION } from "@/lib/tether-settings-routing"
 import { TetherAgentAccountsPanel } from "./tether-agent-accounts-panel"
 
 describe("TetherAgentAccountsPanel", () => {
@@ -47,6 +48,65 @@ describe("TetherAgentAccountsPanel", () => {
         },
       ],
     })
+  })
+
+  it("defaults Codex to the browser authorization bridge and keeps device code explicit", async () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TetherAgentAccountsPanel agentType="codex" hostBridgeReady />
+      </NextIntlClientProvider>
+    )
+    await screen.findByText("alice@example.com")
+    mocks.requestTetherAgentAccounts.mockResolvedValueOnce({
+      mode: "loopback", loginId: "browser-attempt",
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Add Account" }))
+    await screen.findByText("Waiting for authorization")
+    expect(mocks.requestTetherAgentAccounts).toHaveBeenCalledWith("login_start", {
+      agent: "codex", profile: "", mode: "loopback", startRequestId: expect.any(String),
+    })
+    expect(screen.getByRole("button", { name: "Device code" })).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "Cancel login" }))
+    mocks.requestTetherAgentAccounts.mockResolvedValueOnce({
+      mode: "device", loginId: "device-attempt", code: "TEST-1234",
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Device code" }))
+    expect(await screen.findByText("TEST-1234")).toBeInTheDocument()
+    expect(mocks.requestTetherAgentAccounts).toHaveBeenCalledWith("login_start", {
+      agent: "codex", profile: "", mode: "device", startRequestId: expect.any(String),
+    })
+  })
+
+  it("shows the selected custom provider's status and opens its own CodeG settings", async () => {
+    mocks.requestTetherAgentAccounts.mockResolvedValueOnce({
+      state: "configured", installed: true, login_mode: "provider_settings", codeg_agent_type: "custom:workshop",
+    })
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TetherAgentAccountsPanel agentType="custom:workshop" hostBridgeReady />
+      </NextIntlClientProvider>
+    )
+    expect(await screen.findByText("Configured, sign-in unverified")).toBeInTheDocument()
+    expect(mocks.requestTetherAgentAccounts).toHaveBeenCalledWith("target_status", { agent: "custom:workshop" })
+    const configure = vi.fn((event: Event) => event.preventDefault())
+    window.addEventListener(TETHER_AGENT_CONFIGURATION, configure, { once: true })
+    fireEvent.click(screen.getByRole("button", { name: "Account settings" }))
+    expect(configure).toHaveBeenCalledWith(expect.objectContaining({ detail: "custom:workshop" }))
+  })
+
+  it("routes a missing target Codex CLI to setup without starting login", async () => {
+    mocks.requestTetherAgentAccounts.mockResolvedValue({
+      agent: "codex", title: "Codex", loginMode: "device", loginAvailable: false, profiles: [],
+    })
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TetherAgentAccountsPanel agentType="codex" hostBridgeReady />
+      </NextIntlClientProvider>
+    )
+    expect(screen.queryByRole("button", { name: "Add Account" })).not.toBeInTheDocument()
+    expect(await screen.findByRole("link", { name: "Codex install guide" }))
+      .toHaveAttribute("href", "https://learn.chatgpt.com/docs/codex/cli")
+    expect(mocks.requestTetherAgentAccounts.mock.calls.some(([op]) => op === "login_start")).toBe(false)
   })
 
   it("renders multi-account profiles with quota bars and switches accounts", async () => {

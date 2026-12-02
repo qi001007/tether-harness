@@ -1,14 +1,5 @@
-"use client"
-
-import { useEffect } from "react"
-import { useRouter } from "next/navigation"
+import { LegacySettingsRoute } from "@/components/settings/legacy-settings-route"
 
 export default function SettingsPage() {
-  const router = useRouter()
-
-  useEffect(() => {
-    router.replace("/settings/agents")
-  }, [router])
-
-  return null
+  return <LegacySettingsRoute section="general" />
 }

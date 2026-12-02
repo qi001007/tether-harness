@@ -251,10 +251,6 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
       if (treeScopeRef.current === treeScope) setTreeChildren((current) => ({ ...current, [key]: list }))
     } catch (_) { /* the right pane shows the directory error */ }
   }
-  const fileIcon = (item) => h('span', {
-    'aria-hidden': true,
-    style: { width: 15, height: 15, display: 'grid', placeItems: 'center', color: item.dir ? '#d99a2b' : C.mute, flex: '0 0 auto' }
-  }, h(Glyph, { name: item.dir ? 'folderClose' : 'file', size: 14 }))
   const refresh = () => {
     if (deviceId && path) invalidateDirectory(deviceId, path)
     setLocalRefresh((value) => value + 1)
@@ -346,7 +342,6 @@ function TetherTransferFilePane({ React, Glyph, api, postFs, C, StyledSelect, ic
         onContextItem(item, event, { device: treeScope.deviceId, parentPath, isCurrent: () => treeScopeRef.current === treeScope })
       },
       onBlankContextMenu: (event) => { if (onBlankContextItem) onBlankContextItem(null, event) },
-      fileIcon,
       formatTime: (value) => value ? new Date(value * 1000).toLocaleString('zh-CN', { hour12: false }) : '',
       formatSize: (value) => formatBytes(Number(value)),
       limit: Number.MAX_SAFE_INTEGER,

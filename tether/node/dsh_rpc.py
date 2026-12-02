@@ -46,7 +46,8 @@ INSPECT_ATTACHMENT_ENDPOINT = "tether-dsh-workspace/inspect"
 ALLOWED_ENDPOINTS = READ_ENDPOINTS | {"session/prompt", "session/create", "workspace/create",
                                     "workspace/delete", "workspace/rename", "workspace/unarchiveSession",
                                     "session/selectModel", "commands/execute",
-                                    "session/rename", "workspace/archiveSession", ATTACH_ENDPOINT, INSPECT_ATTACHMENT_ENDPOINT}
+                                    "session/rename", "session/fork", "workspace/archiveSession",
+                                    ATTACH_ENDPOINT, INSPECT_ATTACHMENT_ENDPOINT}
 MISSING_ENDPOINT = {"endpoint_not_found", "gateway/definition-unavailable",
                     "gateway/invocation-unavailable", "gateway/method-unavailable", "gateway/service-unavailable"}
 AUTH_COOKIE_PREFIX = "dsh-auth"
@@ -697,6 +698,43 @@ class DshRpcClient:
             if exc.code != "session/archived":
                 raise
             return {"cursor": after_seq, "records": [], "archived": True}
+
+    def fork_at_message(self, session_id: str, project_path: str, message_id: str) -> dict[str, Any]:
+        if not isinstance(message_id, str) or not message_id.strip() or len(message_id) > 256:
+            raise DshRpcError("A persisted assistant message is required", "bad_args")
+        with self.project_session(session_id, project_path, start_host=False):
+            history = self._read_changes(session_id, -1, None)
+            ends: dict[int, int] = {}
+            newer_messages: set[int] = set()
+            for record in reversed(history["records"]):
+                event = record["event"]
+                data = event.get("data") or {}
+                turn = data.get("turn")
+                if type(turn) is not int:
+                    continue
+                if event.get("type") == "turn/end":
+                    ends[turn] = event["seq"]
+                elif event.get("type") == "assistant/message":
+                    if (data.get("message") or {}).get("id") == message_id:
+                        if turn not in ends or turn in newer_messages:
+                            break
+                        return self._fork_at_seq(session_id, project_path, ends[turn])
+                    newer_messages.add(turn)
+        raise DshRpcError("The selected reply has no completed native DSH fork point", "session/fork-unavailable")
+
+    def _fork_at_seq(self, session_id: str, project_path: str, seq: int) -> dict[str, Any]:
+        result = self.rpc("session/fork", {"request": {
+            "sessionId": session_id, "atSeq": seq, "allowMigration": False,
+        }})
+        child = result.get("sessionId") if isinstance(result, dict) else None
+        if not isinstance(child, str) or not child or child == session_id:
+            raise DshRpcError("Native DSH fork receipt malformed", "bad_response")
+        self._session_address(child)
+        registry = self._workspace_registry()
+        workspaces = self._memberships(registry).get(child, [])
+        if len(workspaces) != 1 or self._project_key(workspaces[0]["path"]) != self._project_key(project_path):
+            raise DshRpcError("Forked DSH session was not attached to the source project", "session/workspace-attach-failed")
+        return {"sessionId": child, "projectPath": project_path, "workspaceId": workspaces[0]["workspaceId"]}
 
     def _optional_session_control(self, endpoint: str, arguments: dict[str, Any]) -> Any:
         try:

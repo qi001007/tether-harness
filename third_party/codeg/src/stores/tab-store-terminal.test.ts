@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mockTerminalKill = vi.hoisted(() => vi.fn(async () => {}))
+const remoteConnection = vi.hoisted(() => ({ id: null as number | null }))
+const projectIndex = vi.hoisted(() => ({ enabled: false, call: vi.fn() }))
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/transport")>(),
+  getActiveRemoteConnectionId: () => remoteConnection.id,
+}))
 const mockTerminalSnapshot = vi.hoisted(() =>
   vi.fn(async (terminalId: string) => ({
     terminal_id: terminalId,
@@ -22,6 +28,8 @@ const mockHerdrCall = vi.hoisted(() =>
 vi.mock("@/lib/terminal/herdr", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/terminal/herdr")>(),
   herdrCall: mockHerdrCall,
+  canSyncProjectTerminals: () => projectIndex.enabled,
+  callProjectTerminalIndex: projectIndex.call,
 }))
 
 vi.mock("@/lib/api", () => ({
@@ -77,6 +85,9 @@ async function hydrateTabs() {
 }
 
 beforeEach(() => {
+  remoteConnection.id = null
+  projectIndex.enabled = false
+  projectIndex.call.mockReset()
   mockTerminalKill.mockClear()
   mockTerminalSnapshot.mockReset().mockImplementation(async (terminalId: string) => ({
     terminal_id: terminalId,
@@ -100,6 +111,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  remoteConnection.id = null
+  projectIndex.enabled = false
   localStorage.clear()
   resetTabStore()
   resetAppWorkspaceStore()
@@ -125,7 +138,20 @@ describe("tab-store first-class terminal tabs", () => {
     })
   })
 
-  it("opens a pinned terminal tab without colliding with conversation drafts and kills PTY on close", () => {
+  it("starts the selected Herdr agent with the project's selected work mode", async () => {
+    const store = useTabStore.getState()
+    const mode = {
+      id: "super", name: "Super Agent", instructions: "Coordinate this project",
+      workers: ["claude_code", "gemini"],
+    }
+    await expect(store.openHerdrTab(1, "/repo", "codex", undefined, mode)).resolves.toBe(true)
+    expect(mockHerdrCall).toHaveBeenCalledWith("start", {
+      cwd: "/repo", cols: 100, rows: 30, herdr_agent_type: "codex",
+      herdr_work_mode: "Coordinate this project\n\nProject workers: claude_code, gemini",
+    })
+  })
+
+  it("detaches a project terminal and reopens the same PTY without rerunning its command", () => {
     const store = useTabStore.getState()
 
     const draft = store.openNewConversationTab(1, "/repo", { forceAgent: "codex" })
@@ -156,14 +182,18 @@ describe("tab-store first-class terminal tabs", () => {
     expect(draft2.tabId).toBe(draft.tabId)
     expect(useTabStore.getState().rawTabs).toHaveLength(2)
 
-    // Closing the terminal tab kills the PTY and does not push to closed-conversation reopen stack.
+    // The project keeps its terminal while the conversation reopen stack is unchanged.
     useTabStore.getState().closeTab(term.tabId)
-    expect(mockTerminalKill).toHaveBeenCalledWith(term.terminalId)
+    expect(mockTerminalKill).not.toHaveBeenCalled()
     expect(peekClosedTab()).toBeNull()
     expect(useTabStore.getState().rawTabs.map((t) => t.id)).toEqual([draft.tabId])
+    useTabStore.getState().reopenProjectTerminal(term.tabId)
+    const reopened = useTabStore.getState().rawTabs.find((tab) => tab.id === term.tabId)
+    expect(reopened).toMatchObject({ terminalId: term.terminalId, terminalAttachOnly: true })
+    expect(reopened?.terminalInitialCommand).toBeUndefined()
   })
 
-  it("opens native split terminals left/right in the active group, keeps left focus, and closes right PTY independently", () => {
+  it("opens split terminals and explicitly stops the right PTY independently", async () => {
     const store = useTabStore.getState()
     const split = store.openSplitTerminals(1, "/repo", {
       primary: {
@@ -197,8 +227,9 @@ describe("tab-store first-class terminal tabs", () => {
     useTabStore.getState().moveTabToGroup(third.tabId, rightGroup)
     expect(useTabStore.getState().groupOf[third.tabId]).toBe(rightGroup)
 
-    // Closing the right pane kills only the right PTYs and keeps the left Agent CLI alive.
     useTabStore.getState().closeTab(split.secondary.tabId)
+    expect(mockTerminalKill).not.toHaveBeenCalled()
+    await useTabStore.getState().stopProjectTerminal(split.secondary.tabId)
     expect(mockTerminalKill).toHaveBeenCalledWith(split.secondary.terminalId)
     expect(mockTerminalKill).not.toHaveBeenCalledWith(split.primary.terminalId)
     expect(useTabStore.getState().rawTabs.some((t) => t.id === split.primary.tabId)).toBe(
@@ -292,7 +323,17 @@ describe("tab-store first-class terminal tabs", () => {
       terminalId: "herdr-live-1",
     })
 
-    // Simulate the Herdr session closing on the backend while the tab is still open.
+    await expect(restored.openHerdrTab(1, "/repo", "codex")).resolves.toBe(true)
+    expect(mockHerdrCall).toHaveBeenCalledWith("poll", {
+      session_id: "herdr-live-1",
+      since: Number.MAX_SAFE_INTEGER,
+    })
+    mockHerdrCall.mockClear()
+    await expect(restored.openHerdrTab(1, "/repo", "codex")).resolves.toBe(true)
+    expect(mockHerdrCall).not.toHaveBeenCalled()
+
+    // The mounted terminal receives the exit directly from its own poll.
+    restored.setHerdrTerminalStatus("herdr-live-1", "closed")
     mockHerdrCall.mockClear()
     mockHerdrCall.mockImplementation(async (action: string) => {
       if (action === "poll") {
@@ -481,7 +522,7 @@ describe("tab-store first-class terminal tabs", () => {
     clearMessageInputDraftV2(buildNewConversationDraftStorageKey(draft.tabId))
   })
 
-  it("closes restored live split terminals using their PTY ids and stays empty on reload", async () => {
+  it("keeps restored terminal sessions in project history after bulk close and reload", async () => {
     mockTerminalSnapshot.mockImplementation(async (terminalId: string) => ({
       terminal_id: terminalId,
       alive: true,
@@ -501,14 +542,117 @@ describe("tab-store first-class terminal tabs", () => {
     expect(restored.rawTabs).toHaveLength(2)
     const terminalIds = restored.rawTabs.map((tab) => tab.terminalId)
     restored.closeAllTabs()
-    expect(mockTerminalKill.mock.calls).toEqual(terminalIds.map((id) => [id]))
+    expect(mockTerminalKill).not.toHaveBeenCalled()
     expect(useTabStore.getState()).toMatchObject({
       rawTabs: [],
       activeTabId: null,
     })
 
     resetTabStore()
-    expect(await hydrateTabs()).toMatchObject({ rawTabs: [], activeTabId: null })
+    const reloaded = await hydrateTabs()
+    expect(reloaded).toMatchObject({ rawTabs: [], activeTabId: null })
+    expect(reloaded.projectTerminals.map((terminal) => terminal.terminalId)).toEqual(expect.arrayContaining(terminalIds))
+  })
+
+  it("reuses the same detached Herdr session and stops it only on explicit action", async () => {
+    const store = await hydrateTabs()
+    expect(await store.openHerdrTab(1, "/repo")).toBe(true)
+    const entry = useTabStore.getState().projectTerminals[0]
+    store.closeTab(entry.id)
+    resetTabStore()
+    const reloaded = await hydrateTabs()
+    expect(await reloaded.openHerdrTab(1, "/repo")).toBe(true)
+    expect(mockHerdrCall.mock.calls.filter(([action]) => action === "start")).toHaveLength(1)
+    expect(useTabStore.getState().rawTabs).toEqual([
+      expect.objectContaining({ id: entry.id, terminalId: entry.terminalId, terminalAttachOnly: true }),
+    ])
+    await reloaded.stopProjectTerminal(entry.id)
+    expect(mockHerdrCall).toHaveBeenCalledWith("stop", { session_id: entry.terminalId })
+    expect(useTabStore.getState().projectTerminals).toEqual([])
+  })
+
+  it("separates terminal entries by target and removes only the deleted project's PTYs", async () => {
+    const store = await hydrateTabs()
+    const first = store.openTerminalTab(1, "/repo")
+    const second = store.openTerminalTab(2, "/other")
+    store.closeAllTabs()
+
+    remoteConnection.id = 17
+    const remote = await hydrateTabs()
+    expect(remote.projectTerminals).toEqual([])
+    remote.reopenProjectTerminal(first.tabId)
+    expect(useTabStore.getState().rawTabs).toEqual([])
+
+    remoteConnection.id = null
+    resetTabStore()
+    const local = await hydrateTabs()
+    local.closeTabsByFolder(1)
+    expect(mockTerminalKill.mock.calls).toEqual([[first.terminalId]])
+    expect(useTabStore.getState().projectTerminals).toEqual([
+      expect.objectContaining({ id: second.tabId, folderId: 2 }),
+    ])
+  })
+
+  it("reopens the current PTY after explicitly restarting a terminal", () => {
+    const store = useTabStore.getState()
+    const original = store.openTerminalTab(1, "/repo")
+    store.restartTerminalTab(original.tabId)
+    const [current] = useTabStore.getState().projectTerminals
+    expect(current.terminalId).not.toBe(original.terminalId)
+    store.closeTab(original.tabId)
+    store.reopenProjectTerminal(original.tabId)
+    expect(useTabStore.getState().rawTabs[0]).toMatchObject({
+      terminalId: current.terminalId,
+      terminalAttachOnly: true,
+    })
+  })
+
+  it("publishes individual terminal references and projects them into another controller", async () => {
+    projectIndex.enabled = true
+    const records = new Map<string, Record<string, unknown>>()
+    projectIndex.call.mockImplementation(async ({ action, terminal_id, ...record }) => {
+      if (action === "put") records.set(terminal_id, { terminal_id, ...record })
+      if (action === "remove") records.delete(terminal_id)
+      return { terminals: [...records.values()] }
+    })
+    const first = await hydrateTabs()
+    const shell = first.openTerminalTab(1, "/repo", { title: "Shell", initialCommand: "opaque command" })
+    first.registerProjectTerminal(shell.terminalId)
+    await first.syncProjectTerminals()
+    expect(records.get(shell.terminalId)).toEqual({
+      terminal_id: shell.terminalId, folder_id: 1, title: "Shell", kind: "pty",
+    })
+
+    localStorage.clear()
+    resetTabStore()
+    const second = await hydrateTabs()
+    await second.syncProjectTerminals()
+    const projected = useTabStore.getState().projectTerminals[0]
+    expect(projected).toMatchObject({ folderId: 1, workingDir: "/repo", terminalId: shell.terminalId })
+    second.reopenProjectTerminal(projected.id)
+    expect(useTabStore.getState().rawTabs[0]).toMatchObject({ terminalId: shell.terminalId, terminalAttachOnly: true })
+
+    await second.stopProjectTerminal(projected.id)
+    expect(records.size).toBe(0)
+    expect(useTabStore.getState().projectTerminals).toEqual([])
+  })
+
+  it("keeps projected Node CLI terminals out of the CodeG and Herdr session controls", async () => {
+    projectIndex.enabled = true
+    const terminalId = "0123456789abcdef01234567"
+    projectIndex.call.mockResolvedValue({
+      terminals: [{ terminal_id: terminalId, folder_id: 1, title: "Node CLI", kind: "node-pty" }],
+    })
+    const tabs = await hydrateTabs()
+    await tabs.syncProjectTerminals()
+    const [terminal] = useTabStore.getState().projectTerminals
+    expect(terminal).toMatchObject({ terminalNodePty: true, terminalHerdr: false })
+    tabs.reopenProjectTerminal(terminal.id)
+    expect(useTabStore.getState().rawTabs).toEqual([])
+    await tabs.stopProjectTerminal(terminal.id)
+    expect(projectIndex.call).toHaveBeenCalledWith({ action: "stop", terminal_id: terminalId })
+    expect(mockTerminalKill).not.toHaveBeenCalled()
+    expect(mockHerdrCall).not.toHaveBeenCalled()
   })
 
   it("restores local live split focus when the conversation snapshot fails", async () => {

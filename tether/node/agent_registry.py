@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .acp import resolve_executable
+from .antigravity import INSTALL_GUIDE, detect_antigravity, is_antigravity_cli
 
 NO_WINDOW = 0x08000000
 VERSION_TIMEOUT = 1.5
@@ -74,7 +75,7 @@ BUILTINS: tuple[dict[str, Any], ...] = (
      "install": {"kind": "npm", "package": "@qoder-ai/qodercli"}},
     {"id": "antigravity", "name": "Google Antigravity", "commands": ("agy_acp_server",), "kind": "acp",
      "transports": ("acp", "terminal"), "icon": "antigravity", "color": "#4285f4",
-     "install": {"kind": "system", "url": "https://antigravity.google"}},
+     "install": {"kind": "system", "url": INSTALL_GUIDE}},
     {"id": "kiro", "name": "Kiro CLI", "commands": ("kiro-cli",), "kind": "acp",
      "transports": ("acp", "terminal"), "icon": "kiro", "color": "#6d28d9",
      "install": {"kind": "system", "url": "https://kiro.dev"}},
@@ -211,6 +212,27 @@ class AgentRegistry:
                 return record
         return None
 
+    def _antigravity_record(self, spec: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+        configured = str(entry.get("command") or "")
+        cli_override = str(entry.get("antigravity_cli_path") or (
+            configured if Path(configured).is_absolute() and is_antigravity_cli(configured) else ""))
+        legacy = configured if Path(configured).stem.casefold() == "agy_acp_server" else ""
+        detail = detect_antigravity(cli_override, legacy or resolve_agent_executable("agy_acp_server"))
+        cli = detail["cli_path"]
+        command = cli or detail["legacy_acp_path"]
+        return {
+            **self._manual_record(spec["id"], {
+                **entry, "command": command, "name": spec["name"], "kind": "acp",
+                "icon": spec["icon"], "color": spec["color"]
+            }),
+            "args": ["acp"] if cli else [],
+            "terminal_args": [],
+            "transports": ["acp", "terminal"] if cli else ["acp"],
+            "source": "overridden" if cli_override else "detected" if command else "builtin",
+            "install": self._install_info(spec),
+            "antigravity": detail,
+        }
+
     def _manual_record(self, agent_id: str, entry: dict[str, Any]) -> dict[str, Any]:
         command = str(entry.get("command") or "").strip()
         resolved = command
@@ -247,7 +269,9 @@ class AgentRegistry:
             seen: set[str] = set()
             for spec in BUILTINS:
                 entry = configured.get(spec["id"]) if isinstance(configured.get(spec["id"]), dict) else None
-                if entry is not None:
+                if spec["id"] == "antigravity":
+                    record = self._antigravity_record(spec, entry or {})
+                elif entry is not None:
                     record = self._manual_record(spec["id"], entry)
                     record["name"] = str(entry.get("name") or spec["name"])
                     record["source"] = "overridden"
@@ -293,6 +317,10 @@ class AgentRegistry:
         info = self._install_info(spec)
         kind = str(info.get("kind") or "")
         if kind == "system":
+            if spec["id"] == "antigravity":
+                detail = (self.get("antigravity") or {}).get("antigravity", {})
+                if detail.get("cli_path"):
+                    return {"ok": True, "installed": True, "action": "reuse", "path": detail["cli_path"]}
             return {"ok": True, "installed": False, "action": "manual",
                     "url": str(info.get("url") or ""),
                     "message": "该 Agent 需要官方安装器，请使用官网安装后刷新"}
@@ -337,7 +365,8 @@ class AgentRegistry:
         record = self.get(agent_id)
         if not record or not record.get("available") or not record.get("command"):
             raise ValueError("agent is not installed on this node")
-        argv = [str(record["command"])] + [str(item) for item in (record.get("args") or [])] + ["--version"]
+        args = record.get("terminal_args", record.get("args")) or []
+        argv = [str(record["command"])] + [str(item) for item in args] + ["--version"]
         if os.name == "nt" and argv[0].lower().endswith((".cmd", ".bat")):
             argv = ["cmd.exe", "/d", "/s", "/c", subprocess.list2cmdline(argv)]
         kwargs: dict[str, Any] = {
@@ -393,6 +422,7 @@ class AgentRegistry:
         cwd = str(args.get("cwd") or "").strip()
         with self.lock:
             configured = self._load()
+            previous = configured.get(agent_id)
             configured[agent_id] = {
                 "name": name, "command": command, "args": raw_args, "kind": kind,
                 "enabled": args.get("enabled") is not False,
@@ -401,6 +431,23 @@ class AgentRegistry:
                 "color": str(args.get("color") or COLORS[0]),
                 "source": "manual",
             }
+            if agent_id == "antigravity" and isinstance(previous, dict) and previous.get("antigravity_cli_path"):
+                configured[agent_id]["antigravity_cli_path"] = previous["antigravity_cli_path"]
+            self._save(configured)
+            self._cache = None
+        return self.catalog(force=True)
+
+    def bind_antigravity_cli(self, path: Path) -> dict[str, Any]:
+        candidate = str(path)
+        if (not path.is_absolute() or not is_antigravity_cli(candidate)
+                or not path.is_file() or (os.name != "nt" and not os.access(path, os.X_OK))
+                or not re.fullmatch(r"(?:agy\s+)?v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?", self._version(candidate))):
+            raise ValueError("Select a working Antigravity CLI executable (agy or agy.exe)")
+        with self.lock:
+            configured = self._load()
+            record = configured.get("antigravity")
+            entry = dict(record) if isinstance(record, dict) else {}
+            configured["antigravity"] = {**entry, "antigravity_cli_path": candidate}
             self._save(configured)
             self._cache = None
         return self.catalog(force=True)

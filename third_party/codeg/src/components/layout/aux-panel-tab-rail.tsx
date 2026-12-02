@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
 } from "react"
 import { Reorder } from "motion/react"
+import { Globe } from "lucide-react"
 import { Tabs as TabsPrimitive } from "radix-ui"
 import { TETHER_NAV_ICON_CLASS } from "@/components/icons/tether-icons"
 import { useTabReselect } from "@/hooks/use-tab-reselect"
@@ -67,6 +68,8 @@ interface AuxPanelTabRailProps {
   activeTab: AuxPanelTab
   /** A click on the tab that was already selected. */
   onReselect: () => void
+  browserLabel?: string
+  onOpenBrowser?: () => void
 }
 
 /**
@@ -89,6 +92,8 @@ export function AuxPanelTabRail({
   labelOf,
   activeTab,
   onReselect,
+  browserLabel,
+  onOpenBrowser,
 }: AuxPanelTabRailProps) {
   const [dragOrder, setDragOrder] = useState<AuxPanelTab[] | null>(null)
   const dragOrderRef = useRef<AuxPanelTab[] | null>(null)
@@ -204,6 +209,12 @@ export function AuxPanelTabRail({
             </TabsPrimitive.Trigger>
           )
         })
+      )}
+      {onOpenBrowser && (
+        <button type="button" className={cn(TRIGGER_CLASS, "mt-1")} onClick={onOpenBrowser}
+          title={browserLabel} aria-label={browserLabel}>
+          <Globe className={TETHER_NAV_ICON_CLASS} />
+        </button>
       )}
     </TabsPrimitive.List>
   )

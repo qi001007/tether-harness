@@ -1,5 +1,5 @@
-import { GeneralSettings } from "@/components/settings/general-settings"
+import { LegacySettingsRoute } from "@/components/settings/legacy-settings-route"
 
-export default function SettingsGeneralPage() {
-  return <GeneralSettings />
+export default function GeneralSettingsPage() {
+  return <LegacySettingsRoute section="general" />
 }

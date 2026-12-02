@@ -240,7 +240,7 @@ export function DeepSeekConfigPanel({
   }, [agent.env, agent.enabled, apiKey, baseUrl, onSaveEnv, t])
 
   return (
-    <div className="space-y-3 rounded-[10px] bg-muted/55 p-4">
+    <div className="space-y-3 rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
       <div>
         <label className="text-xs font-medium">
           {t("deepseek.configManagement")}

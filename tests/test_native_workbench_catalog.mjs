@@ -16,7 +16,7 @@ const app = fs.readFileSync(path.join(root, 'packages/tether-ui/src/app.js'), 'u
 function workbenchWith(fetcher, {
   getActorId = async () => 'actor-1', getServiceSession = () => null,
   getSourceRoute = async () => null, getLocalDeviceId = () => 'local-1',
-  getLocalCodegRuntime = () => null
+  getLocalCodegRuntime = () => null, getLocalNodeApiBase, localApiSession
 } = {}) {
   return createNativeWorkbench({
     controllerUrl: 'https://controller.test',
@@ -26,7 +26,7 @@ function workbenchWith(fetcher, {
     getActorId,
     getLocalDeviceId,
     getSourceRoute,
-    getLocalCodegRuntime
+    getLocalCodegRuntime, getLocalNodeApiBase, localApiSession
   })
 }
 
@@ -64,6 +64,39 @@ test('same-node Codex browser login leaves the fixed callback listener to the na
   assert.deepEqual(actions, ['agents_account_login_start', 'agents_account_login_cancel'])
 })
 
+test('Codex uses the trusted local node and keeps the OAuth window lifecycle in main', async (t) => {
+  const operations = []
+  const workbench = workbenchWith(async () => { throw new Error('unexpected Hub request') }, {
+    getLocalNodeApiBase: () => 'http://127.0.0.1:4001',
+    localApiSession: {
+      async fetch(url, init) {
+        assert.equal(new URL(url).origin, 'http://127.0.0.1:4001')
+        operations.push([new URL(url).pathname.split('/').pop(), JSON.parse(init.body)])
+        return jsonResponse(200, codexBrowserChallenge('local-1'))
+      }
+    }
+  })
+  t.after(() => workbench.cancelCodexAccountLogin('local-1', 'isolated-attempt'))
+  let cancelled
+  let closed = 0
+  const receipt = await workbench.startCodexAccountLogin('local-1', '', 'loopback', 'isolated-attempt',
+    async (url, { agentId, callbackUrl, onCancel }) => {
+      assert.equal(new URL(url).origin, 'https://auth.openai.com')
+      assert.equal(agentId, 'codex')
+      assert.equal(callbackUrl, 'http://127.0.0.1:1455/auth/callback')
+      cancelled = onCancel
+      return { close: () => { closed++ } }
+    })
+  assert.deepEqual(Object.keys(receipt).sort(), ['loginId', 'mode', 'profileId', 'status'])
+  cancelled()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(closed, 1)
+  assert.deepEqual(operations.map(([operation]) => operation), [
+    'agents_account_login_start', 'agents_account_login_cancel'
+  ])
+  assert.deepEqual(operations[1][1], { login_id: 'local-test-login' })
+})
+
 test('remote Codex relays the matching callback once and keeps the authorization URL in main', async (t) => {
   let callbacks = 0
   const workbench = workbenchWith(async (url, init) => {
@@ -83,6 +116,22 @@ test('remote Codex relays the matching callback once and keeps the authorization
   assert.equal((await fetch(path + 'wrong')).status, 400)
   assert.equal((await fetch(path + 'test-state')).status, 200)
   assert.equal(callbacks, 1)
+})
+
+test('a missing remote Codex CLI never opens a browser or uses the local Node', async () => {
+  let opened = false
+  const workbench = workbenchWith(async (url) => {
+    assert.equal(new URL(url).pathname, '/api/devices/laptop/fs/agents_account_login_start')
+    return jsonResponse(400, { detail: { code: 'codex_cli_missing' } })
+  }, {
+    getLocalNodeApiBase: () => 'http://127.0.0.1:4001',
+    localApiSession: { fetch() { throw new Error('local fallback forbidden') } },
+  })
+  await assert.rejects(
+    workbench.startCodexAccountLogin('laptop', '', 'loopback', 'missing-cli', async () => { opened = true }),
+    /目标设备未安装 Codex CLI/
+  )
+  assert.equal(opened, false)
 })
 
 test('leaving before a Codex start returns cancels the late target challenge without opening a browser', async () => {

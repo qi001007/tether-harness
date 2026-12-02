@@ -20,6 +20,8 @@ files:
   - update-helper.js
   - app-installation.js
   - native-workbench.js
+  - agent-authorization.js
+  - antigravity-browser-auth.js
   - renderer-diagnostics.js
   - dsh-web-navigation.js
   - enrollment.js

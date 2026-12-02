@@ -61,7 +61,7 @@ def dispatch_native_dsh(rpc, db_path: Path, codeg, command: str, args: dict):
         return rpc.native_capabilities()
     create = command in {"native_dsh_create", "native_dsh_prepare"}
     if not create and command not in {"native_dsh_history", "native_dsh_prompt",
-                       "native_dsh_archive", "native_dsh_settings"}:
+                       "native_dsh_archive", "native_dsh_settings", "native_dsh_fork"}:
         raise DshRpcError("Unknown native conversation action", "bad_args")
     cid, fid = args.get("conversationId"), args.get("folderId")
     with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
@@ -81,7 +81,7 @@ def dispatch_native_dsh(rpc, db_path: Path, codeg, command: str, args: dict):
             """, (cid,)).fetchone()
             if not row or not row[0] or (fid is not None and (type(fid) is not int or fid != row[3])):
                 raise DshRpcError("Native session is not in this project", "session/not-found")
-            sid, project, deleted, _ = row
+            sid, project, deleted, source_folder_id = row
             if deleted:
                 if command == "native_dsh_history":
                     return {"sessionId": sid, "cursor": args.get("afterSeq", -1), "turns": None, "archived": True}
@@ -106,6 +106,21 @@ def dispatch_native_dsh(rpc, db_path: Path, codeg, command: str, args: dict):
     if command == "native_dsh_archive":
         rpc.archive_session(sid, project)
         return {"sessionId": sid}
+    if command == "native_dsh_fork":
+        turn_id = args.get("turnId")
+        if not isinstance(turn_id, str) or not turn_id.strip() or len(turn_id) > 256:
+            raise DshRpcError("Expected a persisted CodeG reply", "bad_args")
+        history = codeg("get_conversation", {"agentType": "deepseek", "conversationId": sid})
+        turns = history.get("turns") if isinstance(history, dict) else None
+        if not isinstance(turns, list):
+            raise DshRpcError("CodeG conversation history is unavailable", "bad_response")
+        turn = next((item for item in turns if item.get("id") == turn_id and item.get("role") == "assistant"), {})
+        message_id = turn.get("agent_message_id")
+        if not message_id:
+            raise DshRpcError("The selected reply is not yet available in DSH history", "session/fork-unavailable")
+        session = rpc.fork_at_message(sid, project, message_id)
+        child_id = index_draft(db_path, source_folder_id, project, session["sessionId"], codeg)
+        return {"session": session, "conversationId": child_id}
     if cid is None:
         return rpc.model_catalog(project)
     with rpc.project_session(sid, project):
