@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { builderTargetArgs, pruneManagedCandidateOutputs, replaceCandidateOutputSetting, verifyCandidatePlugin, writeCandidateOwnershipMarker } from '../desktop/packaging/build-candidate.mjs'
+import { builderTargetArgs, candidateBuilderEnv, pruneManagedCandidateOutputs, replaceCandidateOutputSetting, verifyCandidatePlugin, writeCandidateOwnershipMarker } from '../desktop/packaging/build-candidate.mjs'
 
 const root = new URL('../', import.meta.url)
 // macOS aliases /var to /private/var. Start from the physical temp directory
@@ -31,6 +31,15 @@ function listedPackagedFiles() {
   }
   return listed
 }
+
+test('unsigned CI omits empty certificate options while signed builds keep theirs', () => {
+  const source = { SIGN: '0', CSC_LINK: '', APPLE_ID: '', PATH: '/bin' }
+  const unsigned = candidateBuilderEnv(source)
+  assert.deepEqual(unsigned, { SIGN: '0', PATH: '/bin', CSC_IDENTITY_AUTO_DISCOVERY: 'false' })
+  assert.equal(source.CSC_LINK, '')
+  const signed = { SIGN: '1', CSC_LINK: 'fixture.p12', CSC_KEY_PASSWORD: '' }
+  assert.deepEqual(candidateBuilderEnv(signed), signed)
+})
 
 test('candidate APP, Node and plugin versions are synchronized', () => {
   const manifest = JSON.parse(read('version.json'))

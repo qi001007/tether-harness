@@ -135,6 +135,19 @@ export function pruneManagedCandidateOutputs({ allowedOutputParent, currentOutpu
   return removed
 }
 
+export function candidateBuilderEnv(source) {
+  const env = { ...source }
+  // electron-builder on macOS resolves an empty CSC_LINK to the project directory.
+  // Keep unsigned CI independent of certificate discovery on the runner.
+  if (env.SIGN === '0') {
+    for (const key of ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID']) {
+      delete env[key]
+    }
+    env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'
+  }
+  return env
+}
+
 export function builderTargetArgs(platform) {
   if (platform === 'windows') return ['--win', 'nsis']
   if (platform === 'linux') return ['--linux', 'AppImage', 'deb']
@@ -319,7 +332,7 @@ const args = [builderCli, '--projectDir', repoRoot,
   '--config', tempConfig,
   ...builderTargetArgs(platform),
   '--' + arch, '--publish', 'never']
-const result = spawnSync(process.execPath, args, { cwd: repoRoot, stdio: 'inherit', env: process.env })
+const result = spawnSync(process.execPath, args, { cwd: repoRoot, stdio: 'inherit', env: candidateBuilderEnv(process.env) })
 rmSync(tempConfig, { force: true })
 if (result.status !== 0) process.exit(result.status || 1)
 
