@@ -43,6 +43,7 @@ def make_node(monkeypatch, detected):
     node.device_token = ""
     node._proxy_mode = "auto"
     node._proxy_override = None
+    node._proxy_override_until = 0.0
     node._system_proxy_detected = lambda: detected
     node.connected = False
     node.ws = None
@@ -117,6 +118,56 @@ def test_registered_mode_is_sticky_after_established_disconnect(monkeypatch):
         with pytest.raises(TimeoutError):
             await node._session()
         assert calls == [True, True]
-        assert node._proxy_override is True
+        assert node._proxy_override is False, "this attempt failed before registration despite the previous success"
+
+    asyncio.run(scenario())
+
+
+def test_hub_that_never_replies_to_register_can_retry_direct(monkeypatch):
+    class SilentWebSocket:
+        async def recv(self):
+            await asyncio.Event().wait()
+
+    async def scenario():
+        node = make_node(monkeypatch, True)
+        monkeypatch.setattr(agent, "WS_REGISTRATION_TIMEOUT", 0.01)
+        registered = FakeWebSocket(['{"type":"registered"}'])
+        calls = install_connect(monkeypatch, [FakeConnection(SilentWebSocket()), FakeConnection(registered)])
+        with pytest.raises(TimeoutError, match="Hub registration response timed out"):
+            await node._session()
+        assert node.ws is None
+        assert node._proxy_override is False
+        with pytest.raises(OSError, match="socket dropped"):
+            await node._session()
+        assert calls == [True, None]
+        assert node._proxy_override is False
+
+    asyncio.run(scenario())
+
+
+def test_next_connection_checks_system_proxy_after_direct_preference_expires(monkeypatch):
+    async def scenario():
+        node = make_node(monkeypatch, True)
+        node._proxy_override = False
+        node._proxy_override_until = agent.time.monotonic() - 1
+        calls = install_connect(monkeypatch, [FakeConnection(error=TimeoutError())])
+        with pytest.raises(TimeoutError):
+            await node._session()
+        assert calls == [True]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("proxy", True), ("direct", None)])
+def test_explicit_mode_stays_on_requested_route_after_failures(monkeypatch, mode, expected):
+    async def scenario():
+        node = make_node(monkeypatch, not expected)
+        node._proxy_mode = mode
+        calls = install_connect(monkeypatch, [FakeConnection(error=TimeoutError()), FakeConnection(error=TimeoutError())])
+        for _ in range(2):
+            with pytest.raises(TimeoutError):
+                await node._session()
+        assert node._proxy_override is None
+        assert calls == [expected, expected]
 
     asyncio.run(scenario())

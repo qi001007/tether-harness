@@ -4,10 +4,11 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Supervisor } from '../apps/tether-app/supervisor.js'
-import { canResumeManagedNode, idleForMigration, ownerDevice } from '../apps/tether-app/standalone-node-migration.js'
+import { canResumeManagedNode, finishStandaloneUpgrade, idleForMigration, ownerDevice } from '../apps/tether-app/standalone-node-migration.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -36,6 +37,90 @@ test('an old Windows installation can hand over only its own idle device', () =>
   assert.equal(idleForMigration(state, sessions, jobs, { state: 'running' }, 'a'), false)
   assert.equal(idleForMigration({ ...state, runs: [{ device_id: 'a', state: 'dispatching' }] },
     sessions, jobs, copy, 'a'), false)
+})
+
+test('standalone adoption retries transient failures, rechecks serially and starts one switch', async () => {
+  const calls = []
+  const logs = []
+  const waits = []
+  const state = { user: { user_id: 'owner' }, devices: [{ device_id: 'a', online: true, owner_id: 'owner' }], runs: [] }
+  const helper = new EventEmitter()
+  helper.stdout = new PassThrough()
+  helper.unref = () => calls.push('unref')
+  let plans = 0
+  let activeReads = 0
+  let copies = 0
+  const settings = {
+    dataDir: path.join(root, 'migration-retry-fixture'), resources: root, nodeMode: 'external', device: 'a', updated: true,
+    app: { getPath: () => 'Tether.exe', quit: () => calls.push('quit') },
+    log: (message) => logs.push(message),
+    wait: async (ms) => { waits.push(ms) },
+    execImpl: async (_file, args, options) => {
+      assert.ok(args.includes('Plan'))
+      assert.equal(options.encoding, 'buffer')
+      if (++plans === 1) throw new Error('private process details')
+      return { stdout: Buffer.from('\uFEFF' + JSON.stringify({
+        status: 'plan', device: 'a', switch_ready: true, workspace: '工作区'
+      }), 'utf16le') }
+    },
+    read: async (route) => {
+      assert.equal(++activeReads, 1)
+      await new Promise(setImmediate)
+      activeReads -= 1
+      const step = route.split('/').at(-1)
+      calls.push(step)
+      if (step === 'state') return state
+      if (step === 'sessions') return { sessions: [] }
+      if (step === 'transfer_job_list') return { jobs: [] }
+      if (++copies === 1) throw Object.assign(new Error('private Hub details'), { status: 409 })
+      return { state: 'idle' }
+    },
+    spawnImpl: (_file, args) => {
+      assert.ok(args.includes('Switch') && args.includes('-OwnerActivityVerified'))
+      calls.push('switch')
+      return helper
+    }
+  }
+  await Promise.all([finishStandaloneUpgrade(settings), finishStandaloneUpgrade(settings)])
+  helper.stdout.write('TETHER_MIGRATION_READY\nTETHER_MIGRATION_READY\n')
+  helper.stdout.end()
+  await finishStandaloneUpgrade(settings)
+  assert.deepEqual(waits, [2000, 2000])
+  assert.deepEqual(calls, [
+    'state', 'sessions', 'transfer_job_list', 'transfer_status',
+    'state', 'sessions', 'transfer_job_list', 'transfer_status', 'state', 'switch', 'unref', 'quit'
+  ])
+  assert.deepEqual(logs, ['Standalone Node migration plan unavailable', 'Standalone Node migration copy status unavailable'])
+})
+
+test('standalone adoption refuses mismatched or busy devices and stops after three unavailable checks', async () => {
+  const matching = { user: { user_id: 'owner' }, devices: [{ device_id: 'a', online: true, owner_id: 'owner' }], runs: [] }
+  for (const scenario of ['wrong_plan_device', 'wrong_owner', 'owner_changed', 'busy', 'offline']) {
+    let reads = 0
+    await finishStandaloneUpgrade({
+      dataDir: path.join(root, 'migration-refusal-fixture'), resources: root, nodeMode: 'external', device: 'a', updated: true,
+      app: { getPath: () => 'Tether.exe' },
+      log: () => {},
+      wait: async () => {},
+      execImpl: async () => ({ stdout: Buffer.from(JSON.stringify({
+        status: 'plan', device: scenario === 'wrong_plan_device' ? 'b' : 'a', switch_ready: true
+      })) }),
+      read: async (route) => {
+        reads += 1
+        if (scenario === 'offline') throw new Error('unavailable')
+        if (scenario === 'wrong_owner') return { ...matching, user: { user_id: 'other' } }
+        if (scenario === 'owner_changed') {
+          if (route.endsWith('/sessions')) return { sessions: [] }
+          if (route.endsWith('/transfer_job_list')) return { jobs: [] }
+          if (route.endsWith('/transfer_status')) return { state: 'idle' }
+          return reads === 1 ? matching : { ...matching, user: { user_id: 'other' } }
+        }
+        return { ...matching, runs: [{ device_id: 'a', state: 'dispatching' }] }
+      },
+      spawnImpl: () => assert.fail('unverified switch')
+    })
+    assert.equal(reads, { wrong_plan_device: 0, wrong_owner: 1, owner_changed: 5, busy: 1, offline: 3 }[scenario])
+  }
 })
 
 test('the packaged Node adopts the existing data and workspace under the App installer', async (t) => {

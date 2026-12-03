@@ -64,7 +64,7 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
   let proxyUrl = ''
   let lastProxyCheckAt = 0
   let proxySession
-  let directFallbackUntil = 0
+  const routes = new Map()
 
   function refreshProxy() {
     const now = Date.now()
@@ -74,7 +74,7 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
       if (discovered !== proxyUrl) {
         proxyUrl = discovered
         proxySession = null
-        directFallbackUntil = 0
+        routes.clear()
       }
     }
     return proxyUrl
@@ -108,23 +108,38 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     const body = options.body ?? input?.body
     const replayable = !body?.getReader && !body?.pipe && !body?.[Symbol.asyncIterator]
     if (mode === 'proxy') return proxyFetch(input, options)
-    if (directFallbackUntil > Date.now()) {
+    let route = routes.get(url.origin)
+    if (!route) routes.set(url.origin, route = { directUntil: 0, probing: false })
+    const cooldown = route.directUntil !== 0
+    const method = String(options.method ?? input?.method ?? 'GET').toUpperCase()
+    const probing = route.probing
+    // One normal read probes recovery while the rest of the polling burst stays direct.
+    const probe = cooldown && route.directUntil <= Date.now() && !probing && method === 'GET' && replayable
+    if (cooldown && !probe) {
       try {
         return await fetchWithHeaderTimeout(fetchImpl, input, options, 2000)
       } catch (error) {
-        if (signal?.aborted || !isTransportError(error) || !replayable) throw error
+        if (signal?.aborted || !isTransportError(error) || !replayable || probing || route.probing) throw error
         const response = await proxyFetch(input, options)
-        directFallbackUntil = 0
+        route.directUntil = 0
         return response
       }
     }
+    if (probe) route.probing = true
     try {
-      return await proxyFetch(input, options)
+      const response = await proxyFetch(input, options)
+      if (probe) route.directUntil = 0
+      return response
     } catch (error) {
       if (signal?.aborted || !isTransportError(error) || !replayable) throw error
-      directFallbackUntil = Date.now() + 60_000
-      log('Hub network proxy failed; falling back to direct')
+      const now = Date.now()
+      if (route.directUntil <= now) {
+        route.directUntil = now + 60_000
+        log('Hub network proxy failed; falling back to direct')
+      }
       return fetchImpl(input, options)
+    } finally {
+      if (probe) route.probing = false
     }
   }
 
@@ -133,7 +148,7 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     if (mode !== 'direct' && currentProxy) return { proxyRules: currentProxy, proxyBypassRules: '<local>' }
     return { mode: mode === 'direct' ? 'direct' : 'system' }
   }
-  return { fetch: fetchHub, windowProxySettings, resetProxyPreference: () => { directFallbackUntil = 0 } }
+  return { fetch: fetchHub, windowProxySettings, resetProxyPreference: () => routes.clear() }
 }
 
 module.exports = { parseWindowsProxyServer, discoverSystemProxySync, createHubNetwork, isTransportError }

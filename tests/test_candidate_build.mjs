@@ -14,6 +14,7 @@ const tempRoot = realpathSync.native(os.tmpdir())
 const read = path => readFileSync(new URL(path, root), 'utf8')
 const buildScript = read('desktop/packaging/build-candidate.mjs')
 const require = createRequire(import.meta.url)
+const { prepareWindowsNsisTemplates } = require('../desktop/packaging/build-windows-nsis.cjs')
 const checkPackagedRuntime = require('../desktop/packaging/check-packaged-runtime.cjs')
 
 /** Plain (non-glob, non-exclusion) entries of the electron-builder `files` list. */
@@ -99,7 +100,7 @@ test('candidate builder rewrites the versioned base output for the active candid
 test('web build and desktop auth bundle markers are required before electron-builder', () => {
   const webBuildIndex = buildScript.indexOf("['run', 'build:web', '--prefix', 'packages/tether-ui']")
   const markerCheckIndex = buildScript.indexOf("'workbenchAuthStatus', 'authReady'")
-  const electronBuilderIndex = buildScript.indexOf('const result = spawnSync(process.execPath, args')
+  const electronBuilderIndex = buildScript.indexOf('const result = spawnSync(process.execPath, commandArgs')
   assert.ok(webBuildIndex >= 0 && markerCheckIndex > webBuildIndex && electronBuilderIndex > markerCheckIndex)
   assert.equal(buildScript.includes("'tether-desktop', '/oauth/callback'"), false)
 })
@@ -143,6 +144,40 @@ test('candidate builder uses NSIS on Windows and keeps Linux and macOS targets',
     .replace('${arch}', 'x64')
     .replace('${ext}', 'exe'), 'Tether-0.5.3-win-x64.exe')
   assert.match(buildScript, /const artifactSuffixes = \['\.exe'/)
+})
+
+test('Windows staging moves resources before the copy and keeps the original NSIS templates', (t) => {
+  const fixture = mkdtempSync(path.join(tempRoot, 'tether-nsis-'))
+  t.after(() => rmSync(fixture, { recursive: true, force: true }))
+  const upstream = path.join(fixture, 'upstream')
+  const patched = path.join(fixture, 'patched')
+  mkdirSync(path.join(upstream, 'include'), { recursive: true })
+  const copy = '    CopyFiles /SILENT "$PLUGINSDIR\\7z-out\\*" $OUTDIR'
+  const extract = 'include/extractAppPackage.nsh'
+  const upstreamExtract = [
+    '  Push $OUTDIR',
+    '  CreateDirectory "$PLUGINSDIR\\7z-out"',
+    '  ClearErrors',
+    '  SetOutPath "$PLUGINSDIR\\7z-out"',
+    copy,
+    '    RMDir /r "$PLUGINSDIR\\7z-out"',
+    '  AbortExtract7za:',
+    '    Quit',
+    '  DoneExtract7za:',
+  ].join('\n')
+  writeFileSync(path.join(upstream, extract), upstreamExtract)
+  writeFileSync(path.join(upstream, 'installSection.nsh'), '!insertmacro uninstallOldVersion SHELL_CONTEXT\n')
+  writeFileSync(path.join(upstream, 'include/installUtil.nsh'), '  Var /GLOBAL rootKey_uninstallResult\n')
+
+  prepareWindowsNsisTemplates(upstream, patched)
+  assert.equal(readFileSync(path.join(upstream, extract), 'utf8'), upstreamExtract)
+  const patchedExtract = readFileSync(path.join(patched, extract), 'utf8')
+  const stageIndex = patchedExtract.indexOf('GetTempFileName $R0 "$OUTDIR"')
+  const moveIndex = patchedExtract.indexOf('Rename "$R2\\resources" "$OUTDIR\\resources"')
+  const copyIndex = patchedExtract.indexOf('CopyFiles /SILENT "$R2\\*" $OUTDIR')
+  assert.ok(stageIndex >= 0 && moveIndex > stageIndex && copyIndex > moveIndex)
+  assert.match(readFileSync(path.join(patched, 'installSection.nsh'), 'utf8'), /TetherStageLegacyRuntime[\s\S]*uninstallOldVersion SHELL_CONTEXT/)
+  assert.match(readFileSync(path.join(patched, 'include/installUtil.nsh'), 'utf8'), /TetherCheckLegacyRuntime[\s\S]*Var \/GLOBAL rootKey_uninstallResult/)
 })
 
 test('builder diagnostic configuration files are omitted from candidate hashes', () => {
@@ -318,7 +353,7 @@ test('candidate run ownership and pruning happen before heavy builds', () => {
   const markerIndex = buildScript.indexOf('writeCandidateOwnershipMarker({ outputParent: managedOutputParent')
   const cleanupIndex = buildScript.indexOf('pruneManagedCandidateOutputs({', markerIndex)
   const webBuildIndex = buildScript.indexOf("['run', 'build:web', '--prefix', 'packages/tether-ui']")
-  const builderIndex = buildScript.indexOf('const result = spawnSync(process.execPath, args')
+  const builderIndex = buildScript.indexOf('const result = spawnSync(process.execPath, commandArgs')
   const pathCheckIndex = buildScript.indexOf('if (!pathHasNoLinks(allowedOutputParent)')
   const directChildCheckIndex = buildScript.indexOf('path.dirname(managedOutputParent) !== allowedOutputParent')
   const outputCheckIndex = buildScript.indexOf('lstatSync(output)')

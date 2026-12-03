@@ -69,6 +69,23 @@ def test_local_api_requires_token_and_rejects_other_devices(local_api) -> None:
     assert status == 200 and body["device"] == "DEV"
 
 
+def test_windows_inventory_retries_partial_startup_sample(monkeypatch):
+    import tether.node.hardware_info as hw
+
+    monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hw, "_sample", None)
+    now = [0]
+    monkeypatch.setattr(hw.time, "monotonic", lambda: now[0])
+    samples = iter([{"os": "Windows"}, {"cpu": ["CPU"], "memory_bytes": 1024}])
+    monkeypatch.setattr(hw, "_inventory", lambda: next(samples))
+    monkeypatch.setattr(hw, "_capacity", lambda: {"memory_available_bytes": 512})
+    assert hw.hardware_info()["memory_available_bytes"] == 512
+    now[0] = 16
+    assert hw.hardware_info()["cpu"] == ["CPU"]
+    now[0] = 32
+    assert hw.hardware_info()["memory_bytes"] == 1024
+
+
 def test_hardware_inventory_is_available_only_through_owner_routes(local_api, monkeypatch) -> None:
     inventory = {"os": "Test OS", "cpu": ["Test CPU"], "memory_bytes": 1024}
     refreshed = {**inventory, "memory_available_bytes": 512}

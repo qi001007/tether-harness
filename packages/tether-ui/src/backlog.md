@@ -142,3 +142,5 @@
 - 2026-11-30 · CodeG iframe／Electron webview 在访客就绪后读取外壳当前主题、主题色、字号和缩放，沿用现有通道，实窗待验收。记录见 .scratch/agent-status-theme-result.md。
 
 - 2026-12-01 · 清理三个无效设置入口，复用独立设置窗口通道打开 CodeG 终端与编辑器设置。外部 Monaco 接入同一字体、字号、换行和主题预设。见 .scratch/settings-editor-unification-result.md。
+
+- 2026-12-04 · 1.0.2 DSH 页面就绪后才发送会话刷新，设置页可重看版本说明，主窗及设置窗协调版本提醒。

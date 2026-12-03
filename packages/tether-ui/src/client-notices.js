@@ -154,13 +154,12 @@ export function resolveUpdateNotesModalState({
   flags = DEFAULT_REMOTE_FLAGS,
   currentVersion = '',
   skippedVersion = '',
-  sessionDismissedVersion = '',
+  sessionDismissedVersions = [],
   hostKind = 'app',
   updateError = '',
 } = {}) {
   const appUpdate = updateInfo && updateInfo.app ? updateInfo.app : null
   const updateErrorMessage = String(updateError || '').trim()
-  const downloadUrl = safeNoticeActionUrl(releaseMeta && (releaseMeta.download_url || releaseMeta.downloadUrl)) || ''
   const checkFailed = !!((appUpdate && appUpdate.check_error) || updateErrorMessage)
   const hidden = (extra = {}) => ({
     visible: false,
@@ -172,34 +171,35 @@ export function resolveUpdateNotesModalState({
     canDismiss: true,
     appAvailable: false,
     checkFailed,
-    downloadUrl,
+    downloadUrl: '',
     ...extra,
   })
   if (flags && flags.update_notes_modal_enabled === false) return hidden()
-  const appAvailable = !!(appUpdate && !checkFailed && !appUpdate.stale && !appUpdate.from_cache && appUpdate.update_available === true)
-  const metaVersion = String((releaseMeta && (releaseMeta.latest_version || releaseMeta.version)) || '')
-  const activeVersion = String(currentVersion || (appUpdate && appUpdate.current_version) || '')
+  const activeVersion = String(currentVersion || appUpdate?.current_version || '').trim()
+  const appVersion = String(appUpdate?.latest_version || '').trim()
+  const metaVersion = String(releaseMeta?.latest_version || releaseMeta?.version || '').trim()
+  const installerConfirmed = appUpdate?.update_available === true && !checkFailed && !appUpdate.stale
+    && !appUpdate.from_cache && !!appVersion && (!activeVersion || compareClientVersions(appVersion, activeVersion) > 0)
   const metaNewer = !!(metaVersion && activeVersion && compareClientVersions(metaVersion, activeVersion) > 0)
-  if (!appAvailable && !metaNewer) return hidden()
-  const candidateVersion = String((metaNewer && metaVersion) || (appAvailable && appUpdate.latest_version) || metaVersion || '')
-  const severityRaw = (appUpdate && appUpdate.severity) || (releaseMeta && releaseMeta.severity) || 'recommended'
-  const minSupported = (appUpdate && appUpdate.min_supported_version) || (releaseMeta && releaseMeta.min_supported_version) || ''
+  if (!installerConfirmed && !metaNewer) return hidden()
+  const candidateVersion = metaNewer ? metaVersion : appVersion
+  const metaDetails = metaVersion === candidateVersion ? releaseMeta : null
+  const channelMismatch = appUpdate?.channel && metaDetails?.channel && appUpdate.channel !== metaDetails.channel
+  const appAvailable = !!(installerConfirmed && appVersion === candidateVersion && !channelMismatch)
+  const installerDetails = appAvailable ? appUpdate : null
+  const severityRaw = installerDetails?.severity || metaDetails?.severity || 'recommended'
+  const minSupported = installerDetails?.min_supported_version || metaDetails?.min_supported_version || ''
   const belowMinSupported = !!(minSupported && activeVersion && compareClientVersions(activeVersion, minSupported) < 0)
   const severity = (severityRaw === 'required' || belowMinSupported) ? 'required' : 'recommended'
-  const releaseNotes = String((appUpdate && appUpdate.release_notes) || (releaseMeta && releaseMeta.release_notes) || '')
-  const highlightsRaw = (appUpdate && appUpdate.highlights) || (releaseMeta && releaseMeta.highlights) || []
+  const releaseNotes = String(installerDetails?.release_notes || '').trim() || String(metaDetails?.release_notes || '').trim()
+  const highlightsRaw = installerDetails?.highlights?.length ? installerDetails.highlights : metaDetails?.highlights
   const highlights = Array.isArray(highlightsRaw) ? highlightsRaw.map((x) => String(x || '').trim()).filter(Boolean) : []
   if (!releaseNotes && highlights.length === 0 && severity !== 'required') {
     return hidden({ version: candidateVersion, severity, appAvailable })
   }
-  const appChannel = String((appUpdate && appUpdate.channel) || '').trim()
-  const metaChannel = String((releaseMeta && releaseMeta.channel) || '').trim()
-  const channelMismatch = !!(appChannel && metaChannel && appChannel !== metaChannel)
-  const sameInstallerVersion = !!(appAvailable && appUpdate.latest_version && candidateVersion
-    && String(appUpdate.latest_version) === candidateVersion)
   // Only a local installer that confirmed the exact announced version on the same
   // channel may lock the UI. Web/DSH hosts and unconfirmed packages stay escapable.
-  const lockRequired = hostKind === 'app' && severity === 'required' && sameInstallerVersion && !channelMismatch
+  const lockRequired = hostKind === 'app' && severity === 'required' && appAvailable
   const canSkip = !lockRequired
   const canDismiss = !lockRequired
   const state = {
@@ -212,12 +212,12 @@ export function resolveUpdateNotesModalState({
     canDismiss,
     appAvailable,
     checkFailed,
-    downloadUrl,
+    downloadUrl: safeNoticeActionUrl(metaDetails?.download_url || metaDetails?.downloadUrl),
   }
   if (canSkip && skippedVersion && skippedVersion === candidateVersion) {
     return { ...state, visible: false }
   }
-  if (canDismiss && sessionDismissedVersion && sessionDismissedVersion === candidateVersion) {
+  if (canDismiss && sessionDismissedVersions.includes(candidateVersion)) {
     return { ...state, visible: false }
   }
   return state
@@ -436,6 +436,25 @@ export function createClientNoticesComponents(React, { C, Glyph, ModalDialog, DI
     )
   }
 
+  function PublishedReleaseNotesModal({ release, open, onClose }) {
+    if (!release) return null
+    const title = release.version + ' 更新说明'
+    return h(ModalDialog, { open, onClose, label: title, width: 'min(460px, calc(100vw - 32px))' },
+      h('div', { style: { display: 'grid', gap: 12, padding: 24, textAlign: 'left' } },
+        h('strong', { style: { fontSize: 16, fontWeight: 600, color: C.ink } }, title),
+        h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 13, lineHeight: 1.65, color: C.sub } }, release.notes),
+        h('button', {
+          type: 'button',
+          className: 'tether-hover',
+          onClick: onClose,
+          style: {
+            justifySelf: 'end', height: 32, padding: '0 16px', borderRadius: DIALOG_TOKENS.controlRadius,
+            border: '1px solid ' + C.line, background: C.bg, color: C.sub, cursor: 'pointer'
+          }
+        }, '关闭')
+      ))
+  }
+
   function NoticeToastCard({ notice, onDismiss, onAction }) {
     if (!notice) return null
     const pal = levelPalette(notice.level)
@@ -494,5 +513,5 @@ export function createClientNoticesComponents(React, { C, Glyph, ModalDialog, DI
     )
   }
 
-  return { NoticeBannerBar, NoticeToastCard, ServerNoticeModal, ReleaseNotesUpdateModal }
+  return { NoticeBannerBar, NoticeToastCard, ServerNoticeModal, ReleaseNotesUpdateModal, PublishedReleaseNotesModal }
 }

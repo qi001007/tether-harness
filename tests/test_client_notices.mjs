@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createSettingsPanel } from '../packages/tether-ui/src/settings-panel.js'
 import {
   DEFAULT_REMOTE_FLAGS,
   buildClientBootstrapPath,
@@ -112,7 +113,7 @@ test('resolveUpdateNotesModalState respects remote kill-switch, skip version, an
   const required = resolveUpdateNotesModalState({
     ...base,
     skippedVersion: '0.5.19',
-    sessionDismissedVersion: '0.5.19',
+    sessionDismissedVersions: ['0.5.19'],
     releaseMeta: { latest_version: '0.5.19', highlights: ['紧急安全修复'], severity: 'required' },
   })
   assert.equal(required.visible, true)
@@ -181,6 +182,33 @@ test('resolveUpdateNotesModalState only locks an app required update when the in
   assert.equal(state.canDismiss, false)
 })
 
+test('the installed release does not notify, and opening the next release in settings dismisses the same automatic reminder', () => {
+  const base = { currentVersion: '1.0.1', hostKind: 'app' }
+  const releaseMeta = { latest_version: '1.0.2', channel: 'stable', release_notes: '修复更新提示' }
+  const installed = { ...releaseMeta, latest_version: '1.0.1' }
+  assert.equal(resolveUpdateNotesModalState({ ...base, releaseMeta: installed }).visible, false)
+  assert.equal(resolveUpdateNotesModalState({ ...base, releaseMeta }).visible, true)
+  assert.equal(resolveUpdateNotesModalState({ ...base, releaseMeta, sessionDismissedVersions: ['1.0.2', '1.0.1'] }).visible, false)
+  assert.equal(resolveUpdateNotesModalState({ ...base, releaseMeta, sessionDismissedVersions: ['1.0.1'] }).visible, true)
+  assert.deepEqual(settingsReleaseNotes(null, installed, base.currentVersion), { version: '1.0.1', notes: installed.release_notes })
+})
+
+test('the notification displays the announced version and only offers the matching installer', () => {
+  const app = { current_version: '1.0.1', latest_version: '1.0.2', update_available: true, channel: 'stable', release_notes: '1.0.2 说明' }
+  const releaseMeta = { latest_version: '1.0.3', channel: 'stable', release_notes: '1.0.3 说明', download_url: 'https://example.com/releases/1.0.3' }
+  const base = { updateInfo: { app }, releaseMeta }
+  const announced = resolveUpdateNotesModalState(base)
+  assert.equal(announced.version, '1.0.3')
+  assert.equal(announced.releaseNotes, '1.0.3 说明')
+  assert.equal(announced.appAvailable, false)
+  assert.equal(announced.downloadUrl, releaseMeta.download_url)
+  const confirmed = resolveUpdateNotesModalState({ ...base, releaseMeta: { ...releaseMeta, latest_version: '1.0.1' } })
+  assert.equal(confirmed.version, '1.0.2')
+  assert.equal(confirmed.releaseNotes, '1.0.2 说明')
+  assert.equal(confirmed.appAvailable, true)
+  assert.equal(confirmed.downloadUrl, '')
+})
+
 function collectButtons(vnode, out = []) {
   if (vnode == null || vnode === false) return out
   if (Array.isArray(vnode)) {
@@ -202,6 +230,44 @@ function flattenVNodeText(vnode) {
   if (typeof vnode === 'object' && vnode.props) return flattenVNodeText(vnode.props.children)
   return ''
 }
+
+test('settings can open published notes for the installed release without an update action', () => {
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useCallback: (callback) => callback,
+    useEffect: () => {},
+    useRef: (value) => ({ current: value })
+  }
+  const release = { version: '1.0.1', notes: '已发布的完整说明\n下一行' }
+  const { SettingsPanel } = createSettingsPanel(React)
+  let openedVersion
+  const settings = SettingsPanel({
+    open: true,
+    section: 'update',
+    standalone: true,
+    update: { release, onReadRelease: (version) => { openedVersion = version } }
+  })
+  assert.match(flattenVNodeText(settings), /已发布的完整说明\n下一行/)
+  collectButtons(settings).find((button) => button.props['aria-label'] === '查看更新说明').props.onClick()
+  assert.equal(openedVersion, release.version)
+  const { PublishedReleaseNotesModal } = createClientNoticesComponents(React, {
+    C: {}, ModalDialog: function ModalDialog() {}, DIALOG_TOKENS: { controlRadius: 6 }
+  })
+  let dismissed = false
+  const dialog = PublishedReleaseNotesModal({
+    release,
+    open: true,
+    onClose: () => { dismissed = true }
+  })
+  assert.equal(dialog.props.label, '1.0.1 更新说明')
+  assert.equal(dialog.props.open, true)
+  assert.match(flattenVNodeText(dialog), /已发布的完整说明\n下一行/)
+  const buttons = collectButtons(dialog)
+  assert.deepEqual(buttons.map(flattenVNodeText), ['关闭'])
+  buttons[0].props.onClick()
+  assert.equal(dismissed, true)
+})
 
 test('ServerNoticeModal still offers a confirmation exit for a non-dismissible notice with no action', () => {
   const fakeReact = {

@@ -86,6 +86,8 @@ TERMINAL = ("completed", "cancelled", "failed", "unknown")
 # every later check and update until the Node is restarted by hand.
 UPDATE_APPLY_STALE_SECONDS = 600.0
 NATIVE_DSH_START_TIMEOUT = 25.0
+WS_REGISTRATION_TIMEOUT = 10.0
+WS_PROXY_PREFERENCE_SECONDS = 60.0
 
 
 class _RejectUpdateBridgeRedirects(urllib.request.HTTPRedirectHandler):
@@ -417,6 +419,7 @@ class Node:
             "proxy" if os.environ.get("TETHER_USE_SYSTEM_PROXY") == "1" else
             "direct" if os.environ.get("TETHER_USE_SYSTEM_PROXY") == "0" else "auto")
         self._proxy_override: bool | None = None
+        self._proxy_override_until = 0.0
 
     @staticmethod
     def _system_proxy_detected() -> bool:
@@ -578,8 +581,11 @@ class Node:
             "max_size": 48 * 1024 * 1024,
         }
         supports_proxy = "proxy" in inspect.signature(websockets.connect).parameters
-        use_proxy = (self._proxy_mode == "proxy" if self._proxy_mode != "auto" else
-                     self._proxy_override if self._proxy_override is not None else self._system_proxy_detected())
+        if self._proxy_mode == "auto":
+            use_proxy = (self._proxy_override if self._proxy_override is not None
+                         and time.monotonic() < self._proxy_override_until else self._system_proxy_detected())
+        else:
+            use_proxy = self._proxy_mode == "proxy"
         loopback = urllib.parse.urlsplit(self.url).hostname in {"localhost", "127.0.0.1", "::1"}
         if loopback:
             use_proxy = False
@@ -587,6 +593,7 @@ class Node:
             connect_options["proxy"] = True if use_proxy else None
         if ssl_context is not None:
             connect_options["ssl"] = ssl_context
+        registered = False
         try:
             connection = websockets.connect(self.url, **connect_options)
             async with connection as ws:
@@ -597,15 +604,20 @@ class Node:
                 if self.user_token and not self.device_token:
                     register["user_token"] = self.user_token
                 await self._send(register)
-                first = json.loads(await ws.recv())
+                try:
+                    first = json.loads(await asyncio.wait_for(ws.recv(), timeout=WS_REGISTRATION_TIMEOUT))
+                except asyncio.TimeoutError as exc:
+                    raise TimeoutError("Hub registration response timed out") from exc
                 if first.get("type") != "registered":
                     raise RuntimeError(f"registration failed: {first}")
+                registered = True
                 issued = first.get("device_token")
                 if isinstance(issued, str) and issued and not self.device_token:
                     self._persist_device_token(issued)
                 self.connected = True
                 if supports_proxy:
                     self._proxy_override = use_proxy
+                    self._proxy_override_until = time.monotonic() + WS_PROXY_PREFERENCE_SECONDS
                 log(f"[ws] registered as {self.device} at {self.url}")
                 for msg in self._state_messages():
                     await self._send(msg)
@@ -634,14 +646,16 @@ class Node:
                             await asyncio.gather(*tasks, return_exceptions=True)
                         tasks.clear()
                     await self.native_surface.dispose()
-                    self.ws = None
         except asyncio.CancelledError:
             raise
         except (OSError, TimeoutError, asyncio.TimeoutError, ConnectionError, websockets.WebSocketException):
-            if supports_proxy and not loopback and not self.connected and self._proxy_mode == "auto":
+            if supports_proxy and not loopback and not registered and self._proxy_mode == "auto":
                 self._proxy_override = not use_proxy
+                self._proxy_override_until = time.monotonic() + WS_PROXY_PREFERENCE_SECONDS
                 log(f"[ws] switching proxy mode -> {'system' if self._proxy_override else 'direct'}")
             raise
+        finally:
+            self.ws = None
 
     async def _surface_channel(self, control: Any, ticket: str, options: dict[str, Any]) -> None:
         from urllib.parse import urlsplit, urlunsplit

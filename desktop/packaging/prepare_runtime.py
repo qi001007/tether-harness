@@ -194,8 +194,22 @@ def copy_prepared_tree(source: Path, destination: Path) -> None:
             raise ValueError(f"copied runtime link is dangling or escapes its component: {relative}") from error
 
 
+def is_windows_dependency_metadata(relative: Path) -> bool:
+    parts = relative.parts
+    if relative.name.endswith(".map"):
+        return True
+    # Keep the bundled DSH packages' own extension types.
+    if parts[0] != "@deepseek-ai" and relative.name.endswith((".d.ts", ".d.cts", ".d.mts")):
+        return True
+    # These pinned SDKs publish JS entry points and also ship the input sources.
+    return (parts[:2] == ("openai", "src") or parts[:3] == ("@anthropic-ai", "sdk", "src")) and (
+        relative.suffix in {".ts", ".cts", ".mts"}
+    )
+
+
 def copy_node_dependencies(source: Path, destination: Path, locked_root: Path,
-                           *, omit_symlinks: frozenset[str] = frozenset()) -> None:
+                           *, omit_symlinks: frozenset[str] = frozenset(),
+                           omit_windows_metadata: bool = False) -> None:
     locked_root = locked_root.resolve()
     source = source.resolve()
     try:
@@ -230,6 +244,8 @@ def copy_node_dependencies(source: Path, destination: Path, locked_root: Path,
         if item.is_dir():
             target.mkdir(parents=True, exist_ok=True)
         elif item.is_file():
+            if omit_windows_metadata and is_windows_dependency_metadata(item.relative_to(locked_root)):
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target)
 
@@ -405,7 +421,7 @@ def assemble_libreoffice(manifest: dict, target: str, destination: Path) -> None
     }, indent=2) + "\n", encoding="utf-8")
 
 
-def assemble_meshcentral(remote: dict, destination: Path, source_output: Path) -> None:
+def assemble_meshcentral(remote: dict, destination: Path, source_output: Path, *, target: str) -> None:
     package_dir = Path(__file__).with_name("meshcentral")
     lock = package_dir / "package-lock.json"
     package_json = package_dir / "package.json"
@@ -440,12 +456,13 @@ def assemble_meshcentral(remote: dict, destination: Path, source_output: Path) -
         for item in dependencies.iterdir():
             if item.name == "meshcentral":
                 continue
-            target = target_dependencies / item.name
+            target_path = target_dependencies / item.name
             if item.is_dir():
                 omitted = frozenset({".bin/meshcentral"}) if item.name == ".bin" else frozenset()
-                copy_node_dependencies(item, target, dependencies, omit_symlinks=omitted)
+                copy_node_dependencies(item, target_path, dependencies, omit_symlinks=omitted,
+                                       omit_windows_metadata=target == "windows-x64")
             elif item.is_file():
-                shutil.copy2(item, target)
+                shutil.copy2(item, target_path)
         patches = [
             patch_meshcentral_timestamp_argument(destination / "meshcentral.js"),
             patch_meshctrl_tls_validation(destination / "meshctrl.js"),
@@ -578,7 +595,8 @@ def assemble_dsh(manifest: dict, target: str, runtime_destination: Path, plugin_
                 continue
             target_path = runtime_dependencies / item.name
             if item.is_dir():
-                copy_node_dependencies(item, target_path, node_modules)
+                copy_node_dependencies(item, target_path, node_modules,
+                                       omit_windows_metadata=platform == "win32")
             elif item.is_file():
                 shutil.copy2(item, target_path)
         shutil.copy2(package_json, runtime_destination / "package.json")
@@ -704,7 +722,8 @@ def main() -> int:
         }, indent=2) + "\n", encoding="utf-8")
         meshcentral_dir = component_root / "meshcentral"
         source_archive = output / "sources" / "MeshCentral" / remote_manifest["source_archives"][0]["name"]
-        assemble_meshcentral(remote_manifest["source_archives"][0], meshcentral_dir, source_archive)
+        assemble_meshcentral(remote_manifest["source_archives"][0], meshcentral_dir, source_archive,
+                             target=args.target)
         assemble_meshagent(remote_manifest["meshagent"], args.target, component_root / "meshagent" / args.target)
         assemble_libreoffice(libreoffice_manifest, args.target, component_root / "libreoffice")
         assemble_dsh(dsh_manifest, args.target, component_root / "dsh", component_root / "dsh-plugin",

@@ -254,9 +254,15 @@ def _capacity() -> dict[str, int]:
 def hardware_info(*, refresh: bool = False) -> dict[str, Any]:
     global _sample
     with _lock:
-        if refresh or _sample is None:
+        expired = _sample is None or time.monotonic() - _sample[0] >= 15
+        # A cold Windows CIM query can time out while the machine is starting.
+        # Do not keep that partial inventory for the lifetime of the node.
+        if refresh or _sample is None or (expired and platform.system() == "Windows"
+                                          and not (_sample[1].get("cpu") and _sample[1].get("memory_bytes"))):
             data = _inventory()
-        elif time.monotonic() - _sample[0] >= 15:
+            if platform.system() == "Windows" and not data.get("memory_bytes"):
+                data = {**(_sample[1] if _sample else {}), **data, **_capacity()}
+        elif expired:
             data = {**_sample[1], **_capacity()}
         else:
             return _sample[1]

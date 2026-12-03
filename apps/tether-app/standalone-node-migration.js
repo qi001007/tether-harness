@@ -5,6 +5,9 @@ const { promisify } = require('node:util')
 const { createInterface } = require('node:readline')
 
 const exec = promisify(execFile)
+const adoptionInProgress = new Set()
+const retryDelays = [0, 2000, 5000]
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function ownerDevice(state, id) {
   const device = state.devices?.find((entry) => entry.device_id === id)
@@ -24,15 +27,39 @@ function canResumeManagedNode(config, device, port) {
 }
 
 function idleForMigration(state, sessions, transfers, copy, device) {
-  const jobs = Array.isArray(transfers) ? transfers : transfers.jobs ?? transfers.items
-  return Array.isArray(state.runs) && Array.isArray(sessions.sessions) && Array.isArray(jobs)
-    && !state.runs.some((item) => item.device_id === device && ['queued', 'dispatching', 'running', 'cancelling'].includes(item.state))
-    && !sessions.sessions.some((item) => item.status === 'running')
-    && jobs.every((item) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(item.state))
-    && ['idle', 'completed', 'failed', 'cancelled'].includes(copy.state)
+  const jobs = Array.isArray(transfers) ? transfers : transfers?.jobs ?? transfers?.items
+  return idleRuns(state, device) && Array.isArray(sessions?.sessions) && Array.isArray(jobs)
+    && sessions.sessions.every((item) => item && item.status !== 'running')
+    && jobs.every((item) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(item?.state))
+    && ['idle', 'completed', 'failed', 'cancelled'].includes(copy?.state)
 }
 
-async function finishStandaloneUpgrade({ app, dataDir, resources, device, nodeMode, updated, read, restoreLoginStart, log }) {
+function idleRuns(state, device) {
+  return Array.isArray(state?.runs) && !state.runs.some((item) =>
+    item?.device_id === device && ['queued', 'dispatching', 'running', 'cancelling'].includes(item.state))
+}
+
+function decodePlan(stdout) {
+  const encoding = stdout[1] === 0 || (stdout[0] === 0xff && stdout[1] === 0xfe) ? 'utf-16le' : 'utf-8'
+  return JSON.parse(new TextDecoder(encoding, { fatal: true }).decode(stdout).trim())
+}
+
+async function retryPreflight(run, onUnavailable, wait) {
+  for (const waitMs of retryDelays) {
+    if (waitMs) await wait(waitMs)
+    try {
+      return await run()
+    } catch (_) {
+      onUnavailable()
+    }
+  }
+  return false
+}
+
+async function finishStandaloneUpgrade({
+  app, dataDir, resources, device, nodeMode, updated, read, restoreLoginStart, log,
+  execImpl = exec, spawnImpl = spawn, wait = delay
+}) {
   const stateFile = path.join(dataDir, 'private', 'standalone-node-migration.json')
   const adopting = updated && nodeMode === 'external'
   if (!adopting && (nodeMode !== 'managed' || !fs.existsSync(stateFile))) return
@@ -55,36 +82,90 @@ async function finishStandaloneUpgrade({ app, dataDir, resources, device, nodeMo
         if (caps?.node_update_owner === 'app_installer' && caps.node_version === app.getVersion()
             && caps.app_version === app.getVersion()) {
           if (journal.hadLogonTask) restoreLoginStart()
-          await exec(powershell, [...args('Confirm'), '-HubOnlineVerified'], options)
+          await execImpl(powershell, [...args('Confirm'), '-HubOnlineVerified'], options)
           return
         }
       }
-      await new Promise((resolve) => setTimeout(resolve, 2000))
+      await wait(2000)
     }
     return
   }
-  const { stdout } = await exec(powershell, args('Plan'), options)
-  const plan = JSON.parse(stdout.replace(/^\uFEFF/, '').trim())
-  if (plan.status !== 'plan' || plan.switch_ready !== true) return
-  const state = await read('/api/state')
-  if (!ownerDevice(state, device)) return
-  const prefix = '/api/devices/' + encodeURIComponent(device)
-  const [sessions, transfers, copy] = await Promise.all([
-    read(prefix + '/dsh/sessions'), read(prefix + '/fs/transfer_job_list', {}),
-    read(prefix + '/fs/transfer_status', {})
-  ])
-  if (!idleForMigration(state, sessions, transfers, copy, device)) return
-  const helper = spawn(powershell, [...args('Switch'), '-OwnerActivityVerified', '-WaitForAppExit', String(process.pid)],
-    { windowsHide: true, detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
-  helper.on('error', () => log('Standalone Node migration helper could not start'))
-  const output = createInterface({ input: helper.stdout })
-  output.on('line', (line) => {
-    if (line === 'TETHER_MIGRATION_READY') {
-      output.close()
-      helper.unref()
-      app.quit()
+  const adoptionKey = path.resolve(dataDir).toLowerCase()
+  if (adoptionInProgress.has(adoptionKey)) return
+  adoptionInProgress.add(adoptionKey)
+  let helperStarted = false
+  try {
+    const planned = await retryPreflight(async () => {
+      let stdout
+      try {
+        ({ stdout } = await execImpl(powershell, args('Plan'), { ...options, timeout: 25000, encoding: 'buffer' }))
+      } catch (error) {
+        if (!/TETHER_MIGRATION_(?:LEGACY_(?:PAIRING_MISMATCH|TASK_WRONG_OWNER)|APP_CONFIG_WRONG_OWNER|JOURNAL_WRONG_OWNER|MIGRATION_ALREADY_RUNNING)\b/.test(String(error?.stderr || ''))) throw error
+        log('Standalone Node migration plan refused')
+        return false
+      }
+      const plan = decodePlan(stdout)
+      if (plan?.status !== 'plan') throw new Error('invalid plan')
+      if (plan.device !== device || plan.switch_ready !== true) {
+        log('Standalone Node migration plan refused')
+        return false
+      }
+      return true
+    }, () => log('Standalone Node migration plan unavailable'), wait)
+    if (!planned) return
+
+    const prefix = '/api/devices/' + encodeURIComponent(device)
+    let readStep
+    const readForPreflight = (step, route, body) => {
+      readStep = step
+      return read(route, body)
     }
-  })
+    const verified = await retryPreflight(async () => {
+      const checkOwner = (state, userId = state?.user?.user_id) => {
+        const found = state?.devices?.find((item) => item?.device_id === device)
+        if (!found || !userId) throw new Error('missing owner status')
+        if (state.user?.user_id !== userId || found.owner_id !== userId) return false
+        if (!ownerDevice(state, device)) throw new Error('node offline')
+        return idleRuns(state, device)
+      }
+      const state = await readForPreflight('owner state', '/api/state')
+      if (checkOwner(state)) {
+        const sessions = await readForPreflight('DSH sessions', prefix + '/dsh/sessions')
+        if (sessions?.sessions?.some((item) => item?.status === 'running')) {
+          log('Standalone Node migration owner checks refused')
+          return false
+        }
+        const transfers = await readForPreflight('transfer jobs', prefix + '/fs/transfer_job_list', {})
+        const copy = await readForPreflight('copy status', prefix + '/fs/transfer_status', {})
+        const matching = [sessions, transfers, copy].every((result) => result?.device_id == null || result.device_id === device)
+        if (matching && idleForMigration(state, sessions, transfers, copy, device)
+            && checkOwner(await readForPreflight('owner recheck', '/api/state'), state.user.user_id)) return true
+      }
+      log('Standalone Node migration owner checks refused')
+      return false
+    }, () => log('Standalone Node migration ' + readStep + ' unavailable'), wait)
+    if (!verified) return
+
+    const helper = spawnImpl(powershell, [...args('Switch'), '-OwnerActivityVerified', '-WaitForAppExit', String(process.pid)],
+      { windowsHide: true, detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    helperStarted = true
+    let ready = false
+    helper.once('error', () => log('Standalone Node migration switch could not start'))
+    helper.once('exit', () => {
+      if (!ready) log('Standalone Node migration switch did not request handoff')
+    })
+    const output = createInterface({ input: helper.stdout })
+    output.on('line', (line) => {
+      if (!ready && line === 'TETHER_MIGRATION_READY') {
+        ready = true
+        output.close()
+        helper.unref()
+        app.quit()
+      }
+    })
+  } finally {
+    if (!helperStarted) adoptionInProgress.delete(adoptionKey)
+  }
 }
 
 module.exports = { finishStandaloneUpgrade, idleForMigration, ownerDevice, canResumeManagedNode }

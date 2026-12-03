@@ -36359,7 +36359,7 @@ monaco-editor/esm/vs/languages/definitions/swift/swift.js:
 
     const EditorRuntime = TetherMonacoRuntime
     const PANEL_ID = 'tether'
-    const PLUGIN_VERSION = "1.0.1"
+    const PLUGIN_VERSION = "1.0.2"
 const TAB_MOTION_EASE = /** @type {const} */ ([0.22, 1, 0.36, 1])
 const TAB_MOTION_MS = 150
 const TAB_MOTION_EASING = 'cubic-bezier(' + TAB_MOTION_EASE.join(', ') + ')'
@@ -37827,13 +37827,12 @@ function resolveUpdateNotesModalState({
   flags = DEFAULT_REMOTE_FLAGS,
   currentVersion = '',
   skippedVersion = '',
-  sessionDismissedVersion = '',
+  sessionDismissedVersions = [],
   hostKind = 'app',
   updateError = '',
 } = {}) {
   const appUpdate = updateInfo && updateInfo.app ? updateInfo.app : null
   const updateErrorMessage = String(updateError || '').trim()
-  const downloadUrl = safeNoticeActionUrl(releaseMeta && (releaseMeta.download_url || releaseMeta.downloadUrl)) || ''
   const checkFailed = !!((appUpdate && appUpdate.check_error) || updateErrorMessage)
   const hidden = (extra = {}) => ({
     visible: false,
@@ -37845,34 +37844,35 @@ function resolveUpdateNotesModalState({
     canDismiss: true,
     appAvailable: false,
     checkFailed,
-    downloadUrl,
+    downloadUrl: '',
     ...extra,
   })
   if (flags && flags.update_notes_modal_enabled === false) return hidden()
-  const appAvailable = !!(appUpdate && !checkFailed && !appUpdate.stale && !appUpdate.from_cache && appUpdate.update_available === true)
-  const metaVersion = String((releaseMeta && (releaseMeta.latest_version || releaseMeta.version)) || '')
-  const activeVersion = String(currentVersion || (appUpdate && appUpdate.current_version) || '')
+  const activeVersion = String(currentVersion || appUpdate?.current_version || '').trim()
+  const appVersion = String(appUpdate?.latest_version || '').trim()
+  const metaVersion = String(releaseMeta?.latest_version || releaseMeta?.version || '').trim()
+  const installerConfirmed = appUpdate?.update_available === true && !checkFailed && !appUpdate.stale
+    && !appUpdate.from_cache && !!appVersion && (!activeVersion || compareClientVersions(appVersion, activeVersion) > 0)
   const metaNewer = !!(metaVersion && activeVersion && compareClientVersions(metaVersion, activeVersion) > 0)
-  if (!appAvailable && !metaNewer) return hidden()
-  const candidateVersion = String((metaNewer && metaVersion) || (appAvailable && appUpdate.latest_version) || metaVersion || '')
-  const severityRaw = (appUpdate && appUpdate.severity) || (releaseMeta && releaseMeta.severity) || 'recommended'
-  const minSupported = (appUpdate && appUpdate.min_supported_version) || (releaseMeta && releaseMeta.min_supported_version) || ''
+  if (!installerConfirmed && !metaNewer) return hidden()
+  const candidateVersion = metaNewer ? metaVersion : appVersion
+  const metaDetails = metaVersion === candidateVersion ? releaseMeta : null
+  const channelMismatch = appUpdate?.channel && metaDetails?.channel && appUpdate.channel !== metaDetails.channel
+  const appAvailable = !!(installerConfirmed && appVersion === candidateVersion && !channelMismatch)
+  const installerDetails = appAvailable ? appUpdate : null
+  const severityRaw = installerDetails?.severity || metaDetails?.severity || 'recommended'
+  const minSupported = installerDetails?.min_supported_version || metaDetails?.min_supported_version || ''
   const belowMinSupported = !!(minSupported && activeVersion && compareClientVersions(activeVersion, minSupported) < 0)
   const severity = (severityRaw === 'required' || belowMinSupported) ? 'required' : 'recommended'
-  const releaseNotes = String((appUpdate && appUpdate.release_notes) || (releaseMeta && releaseMeta.release_notes) || '')
-  const highlightsRaw = (appUpdate && appUpdate.highlights) || (releaseMeta && releaseMeta.highlights) || []
+  const releaseNotes = String(installerDetails?.release_notes || '').trim() || String(metaDetails?.release_notes || '').trim()
+  const highlightsRaw = installerDetails?.highlights?.length ? installerDetails.highlights : metaDetails?.highlights
   const highlights = Array.isArray(highlightsRaw) ? highlightsRaw.map((x) => String(x || '').trim()).filter(Boolean) : []
   if (!releaseNotes && highlights.length === 0 && severity !== 'required') {
     return hidden({ version: candidateVersion, severity, appAvailable })
   }
-  const appChannel = String((appUpdate && appUpdate.channel) || '').trim()
-  const metaChannel = String((releaseMeta && releaseMeta.channel) || '').trim()
-  const channelMismatch = !!(appChannel && metaChannel && appChannel !== metaChannel)
-  const sameInstallerVersion = !!(appAvailable && appUpdate.latest_version && candidateVersion
-    && String(appUpdate.latest_version) === candidateVersion)
   // Only a local installer that confirmed the exact announced version on the same
   // channel may lock the UI. Web/DSH hosts and unconfirmed packages stay escapable.
-  const lockRequired = hostKind === 'app' && severity === 'required' && sameInstallerVersion && !channelMismatch
+  const lockRequired = hostKind === 'app' && severity === 'required' && appAvailable
   const canSkip = !lockRequired
   const canDismiss = !lockRequired
   const state = {
@@ -37885,12 +37885,12 @@ function resolveUpdateNotesModalState({
     canDismiss,
     appAvailable,
     checkFailed,
-    downloadUrl,
+    downloadUrl: safeNoticeActionUrl(metaDetails?.download_url || metaDetails?.downloadUrl),
   }
   if (canSkip && skippedVersion && skippedVersion === candidateVersion) {
     return { ...state, visible: false }
   }
-  if (canDismiss && sessionDismissedVersion && sessionDismissedVersion === candidateVersion) {
+  if (canDismiss && sessionDismissedVersions.includes(candidateVersion)) {
     return { ...state, visible: false }
   }
   return state
@@ -38109,6 +38109,25 @@ function createClientNoticesComponents(React, { C, Glyph, ModalDialog, DIALOG_TO
     )
   }
 
+  function PublishedReleaseNotesModal({ release, open, onClose }) {
+    if (!release) return null
+    const title = release.version + ' 更新说明'
+    return h(ModalDialog, { open, onClose, label: title, width: 'min(460px, calc(100vw - 32px))' },
+      h('div', { style: { display: 'grid', gap: 12, padding: 24, textAlign: 'left' } },
+        h('strong', { style: { fontSize: 16, fontWeight: 600, color: C.ink } }, title),
+        h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 13, lineHeight: 1.65, color: C.sub } }, release.notes),
+        h('button', {
+          type: 'button',
+          className: 'tether-hover',
+          onClick: onClose,
+          style: {
+            justifySelf: 'end', height: 32, padding: '0 16px', borderRadius: DIALOG_TOKENS.controlRadius,
+            border: '1px solid ' + C.line, background: C.bg, color: C.sub, cursor: 'pointer'
+          }
+        }, '关闭')
+      ))
+  }
+
   function NoticeToastCard({ notice, onDismiss, onAction }) {
     if (!notice) return null
     const pal = levelPalette(notice.level)
@@ -38167,7 +38186,7 @@ function createClientNoticesComponents(React, { C, Glyph, ModalDialog, DIALOG_TO
     )
   }
 
-  return { NoticeBannerBar, NoticeToastCard, ServerNoticeModal, ReleaseNotesUpdateModal }
+  return { NoticeBannerBar, NoticeToastCard, ServerNoticeModal, ReleaseNotesUpdateModal, PublishedReleaseNotesModal }
 }
 // 24px stroke icons shared by the Tether shell and target file picker.
 const GLOBE_PATH = 'M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0ZM2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20Z'
@@ -44657,7 +44676,16 @@ function createSettingsPanel(React) {
         }, Glyph ? h('span', { className: update && update.refreshing ? 'tether-spin' : '', style: { display: 'grid', placeItems: 'center' } }, h(Glyph, { name: 'refresh', size: 16 })) : '↻')),
       updateGroups.length ? updateGroups : h('div', { style: { fontSize: 12, color: mute } }, '没有已连接的设备'),
       update?.release && h('section', { key: update.release.version, className: 'tether-view-enter', style: { display: 'grid', gap: 8 } },
-        groupTitle(update.release.version + ' 更新说明'),
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+          groupTitle(update.release.version + ' 更新说明'),
+          update.onReadRelease && h('button', {
+            type: 'button',
+            'aria-label': '查看更新说明',
+            'aria-haspopup': 'dialog',
+            onClick: () => update.onReadRelease(update.release.version),
+            className: 'tether-hover',
+            style: { ...secondary, minHeight: 28, padding: '0 8px' }
+          }, '查看')),
         h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12.5, lineHeight: 1.65, color: sub, background: panel, padding: 14, borderRadius: 10 } }, update.release.notes)))
     const uninstallSection = h('div', { style: { display: 'grid', gap: 10, maxWidth: 520 } },
       h('div', { style: { fontSize: 14, fontWeight: 600, color: ink } }, '卸载 Tether'),
@@ -53718,7 +53746,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
 
     const Glyph = createGlyph(React)
     const EntryIcon = createEntryIcon(React)
-    const { NoticeBannerBar, NoticeToastCard, ServerNoticeModal, ReleaseNotesUpdateModal } = createClientNoticesComponents(React, {
+    const { NoticeBannerBar, NoticeToastCard, ServerNoticeModal, ReleaseNotesUpdateModal, PublishedReleaseNotesModal } = createClientNoticesComponents(React, {
       C, Glyph, ModalDialog, DIALOG_TOKENS
     })
 
@@ -55127,13 +55155,18 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const documentTimerRef = React.useRef(null)
       const documentStartedAtRef = React.useRef(0)
       const nativeGuestRef = React.useRef(null)
+      const readyGuestRef = React.useRef(null)
       const nativeIframeRef = React.useRef(null)
       React.useEffect(() => {
         if (!visible || currentState.deviceId !== deviceId) return
         if (!['native-document-loaded', 'document-loaded'].includes(currentState.status)) return
         const refresh = () => {
           if (currentState.status === 'native-document-loaded') {
-            void nativeGuestRef.current?.executeJavaScript("window.dispatchEvent(new Event('tether:dsh-session-refresh'))").catch(() => {})
+            const guest = nativeGuestRef.current
+            if (!guest || guest !== readyGuestRef.current || !guest.isConnected) return
+            try {
+              void guest.executeJavaScript("window.dispatchEvent(new Event('tether:dsh-session-refresh'))").catch(() => {})
+            } catch (_) { /* Electron can detach the guest before React releases the element. */ }
           } else {
             nativeIframeRef.current?.contentWindow?.postMessage('tether:dsh-session-refresh', new URL(currentState.url, window.location.href).origin)
           }
@@ -56241,9 +56274,15 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           if (!guest || guest.__tetherNativeBound) return
           guest.__tetherNativeBound = true
           const boundAttempt = nativeGuestAttemptRef.current
+          guest.addEventListener('dom-ready', () => {
+            if (guest === nativeGuestRef.current && boundAttempt === nativeGuestAttemptRef.current) {
+              readyGuestRef.current = guest
+            }
+          })
           guest.addEventListener('did-start-navigation', (event) => {
             if (guest !== nativeGuestRef.current || boundAttempt !== nativeGuestAttemptRef.current) return
             if (!event || !event.isMainFrame) return
+            if (!event.isInPlace) readyGuestRef.current = null
             const st = surfaceStateRef.current
             if (!st || st.deviceId !== deviceId || !st.fromWorkbenchOpen) return
             armNativeGuestTimer(boundAttempt, 20000)
@@ -56254,8 +56293,10 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             if (guest !== nativeGuestRef.current || boundAttempt !== nativeGuestAttemptRef.current) return
             const state = surfaceStateRef.current
             if (!state || state.deviceId !== deviceId || !state.partition || !state.url) return
+            let guestUrl
+            try { guestUrl = guest.getURL() } catch (_) { return }
             if (state.fromWorkbenchOpen) {
-              if (typeof guest.getURL !== 'function' || !dshWebGuestSameOrigin(state.url, guest.getURL())) return
+              if (!dshWebGuestSameOrigin(state.url, guestUrl)) return
               clearNativeGuestTimer()
               setState((prev) => prev.deviceId === deviceId && prev.url === state.url
                 ? { ...prev, status: 'native-document-loaded', message: '' } : prev)
@@ -56266,10 +56307,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
               : state.mesh ? safeMeshDshEndpoint(state.url) : safeDshNativeEndpoint(state.url)
             // mesh 工作台是 SPA：落地页可能带自己的路径与查询串，只校验同源。
             const guestEndpoint = state.localDirect
-              ? safeLocalDshNativeUrl(guest.getURL(), state.url)
-              : state.mesh
-                ? (dshWebGuestSameOrigin(state.url, guest.getURL()) ? approvedEndpoint : '')
-                : (dshWebGuestSameOrigin(state.url, guest.getURL()) ? approvedEndpoint : '')
+              ? safeLocalDshNativeUrl(guestUrl, state.url)
+              : (dshWebGuestSameOrigin(state.url, guestUrl) ? approvedEndpoint : '')
             if (!approvedEndpoint || !guestEndpoint || (!state.localDirect && guestEndpoint !== approvedEndpoint)) return
             try {
               const hasContent = await guest.executeJavaScript('document.body && (document.body.children.length > 0 || document.body.innerText.trim().length > 0)')
@@ -57013,6 +57052,24 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setInitialCheckDone(true)
       }, [])
       const syncChannelRef = React.useRef(null)
+      const [sessionDismissedUpdateVersions, setSessionDismissedUpdateVersions] = React.useState([])
+      const dismissUpdateNotesForSession = React.useCallback((version) => {
+        if (!version) return
+        setSessionDismissedUpdateVersions((previous) => previous.includes(version) ? previous : [...previous, version])
+      }, [])
+      const [mainWindowFocused, setMainWindowFocused] = React.useState(() =>
+        typeof document === 'undefined' || document.hasFocus?.() !== false)
+      React.useEffect(() => {
+        if (host?.kind !== 'app' || standaloneWindowKind || typeof window === 'undefined') return undefined
+        const syncFocus = () => setMainWindowFocused(document.hasFocus?.() !== false)
+        window.addEventListener('focus', syncFocus)
+        window.addEventListener('blur', syncFocus)
+        syncFocus()
+        return () => {
+          window.removeEventListener('focus', syncFocus)
+          window.removeEventListener('blur', syncFocus)
+        }
+      }, [host?.kind, standaloneWindowKind])
       const [state, setState] = React.useState(null)
       const desktopAuthRequired = !!(host && host.kind === 'app' && !EXPLICIT_AUTHORITY)
       const [workbenchAuthReady, setWorkbenchAuthReady] = React.useState(!desktopAuthRequired)
@@ -57194,6 +57251,9 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
               if (!msg) return
               if (msg.type === 'theme') applyThemeAndPreferences()
               if (msg.type === 'settings-sync') applyThemeAndPreferences(msg.detail || null)
+              if (msg.type === 'update-notes-read' && typeof msg.version === 'string') {
+                dismissUpdateNotesForSession(msg.version)
+              }
             }
           } catch (_) { channel = null }
         }
@@ -57401,6 +57461,10 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       }, [])
       const [showAppSettings, setShowAppSettings] = React.useState(() => standaloneWindowKind === 'settings')
       const [settingsSection, setSettingsSection] = React.useState(() => standaloneSection || 'general')
+      const [releaseNotesOpen, setReleaseNotesOpen] = React.useState(false)
+      React.useEffect(() => {
+        if (!showAppSettings || settingsSection !== 'update') setReleaseNotesOpen(false)
+      }, [showAppSettings, settingsSection])
       const readingUpdateNotes = standaloneWindowKind === 'settings' && settingsSection === 'update'
       const [showHub, setShowHub] = React.useState(false)
       const [desktopAppVersion, setDesktopAppVersion] = React.useState('')
@@ -57417,7 +57481,6 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const [skippedUpdateVersion, setSkippedUpdateVersion] = React.useState(() => {
         try { return window.localStorage.getItem('tether.updates.skippedVersion') || '' } catch (_) { return '' }
       })
-      const [sessionDismissedUpdateVersion, setSessionDismissedUpdateVersion] = React.useState('')
       const dismissClientNotice = React.useCallback((notice) => {
         const key = noticeDismissKey(notice)
         if (!key) return
@@ -61497,6 +61560,11 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             .map((item) => makeRow(item, false, '')),
           refreshing: updateRefreshing,
           release: host.kind === 'app' ? settingsReleaseNotes(updateInfo?.app, clientBootstrap.release_meta, desktopAppVersion) : null,
+          onReadRelease: (version) => {
+            setReleaseNotesOpen(true)
+            dismissUpdateNotesForSession(version)
+            syncChannelRef.current?.postMessage({ type: 'update-notes-read', version })
+          },
           onRefresh: () => { void refreshUpdateCenter(true) },
           onUpdate: (row) => {
             if (!row) return
@@ -61743,6 +61811,11 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         }
       }
 
+      const publishedReleaseNotes = h(PublishedReleaseNotesModal, {
+        release: settingsUpdate.release,
+        open: releaseNotesOpen && settingsSection === 'update',
+        onClose: () => setReleaseNotesOpen(false)
+      })
       const askModal = h(MotionDialog, null, ask ? h('div', {
         onPointerDown: (ev) => { if (ev.target === ev.currentTarget) setAsk(null) },
         style: {
@@ -61808,6 +61881,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         return h('div', { className: 'tether-root', style: { position: 'relative', height: '100%', background: 'var(--tether-workbench-bg, ' + C.bg + ')', color: C.ink, fontSize: 13, fontWeight: 'var(--tether-body, 400)', overflow: 'hidden' } },
           h('style', null, SCROLL_CSS),
           standaloneContent,
+          standaloneWindowKind === 'settings' ? publishedReleaseNotes : null,
           notice || updateToast ? renderToasts() : null,
           askModal,
           h(ConfirmDialog, confirmDialogProps)
@@ -61844,7 +61918,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           flags: clientBootstrap.flags || DEFAULT_REMOTE_FLAGS,
           currentVersion: desktopAppVersion || updateInfo?.app?.current_version || '',
           skippedVersion: skippedUpdateVersion,
-          sessionDismissedVersion: sessionDismissedUpdateVersion,
+          sessionDismissedVersions: sessionDismissedUpdateVersions,
           hostKind: host?.kind || 'app',
           updateError: updateErrors?.app || ''
         })
@@ -62235,6 +62309,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           onClose: () => setShowNetworkLinks(false)
         }) : null,
         showAppSettings ? h(Settings.SettingsPanel, settingsPanelProps) : null,
+        publishedReleaseNotes,
         h(MotionDialog, null, showUpdate ? h('div', {
           onPointerDown: (event) => { if (event.target === event.currentTarget) setShowUpdate(false) },
           style: { position: 'absolute', inset: 0, background: 'rgba(16,24,40,0.42)', display: 'grid', placeItems: 'center', zIndex: 80, padding: 16, boxSizing: 'border-box' }
@@ -62288,14 +62363,15 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           onDismiss: dismissClientNotice,
           onAction: handleNoticeAction
         }) : null,
-        (!activeServerNoticeModal && !showUpdate && updateNotesModal.visible) ? h(ReleaseNotesUpdateModal, {
+        (!activeServerNoticeModal && !showUpdate && !releaseNotesOpen && updateNotesModal.visible
+          && (host?.kind !== 'app' || mainWindowFocused)) ? h(ReleaseNotesUpdateModal, {
           modal: updateNotesModal,
           onUpdateNow: (version) => {
-            if (updateNotesModal.canDismiss) setSessionDismissedUpdateVersion(version || '')
+            if (updateNotesModal.canDismiss) dismissUpdateNotesForSession(version)
             setShowUpdate(true)
             if (host && host.kind === 'app') void runProductUpdate('desktop')
           },
-          onLater: (version) => setSessionDismissedUpdateVersion(version || ''),
+          onLater: dismissUpdateNotesForSession,
           onSkip: skipUpdateNotesVersion,
           onOpenDownload: (url) => handleNoticeAction(url)
         }) : null,

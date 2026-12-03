@@ -23,8 +23,9 @@ test('discovers environment and enabled Windows registry proxies', () => {
     ' ProxyEnable REG_DWORD 0x1\r\n ProxyServer REG_SZ 127.0.0.1:7890\r\n' }), proxyUrl)
 })
 
-function fixture({ mode = 'auto', legacy, proxy = proxyUrl, direct, proxied, now = () => Date.now() }) {
+function fixture({ mode = 'auto', legacy, proxy = proxyUrl, direct, proxied }) {
   const calls = []
+  const logs = []
   const env = { TETHER_PROXY_MODE: mode }
   if (legacy !== undefined) env.TETHER_USE_SYSTEM_PROXY = legacy
   if (proxy) env.HTTPS_PROXY = proxy
@@ -36,8 +37,8 @@ function fixture({ mode = 'auto', legacy, proxy = proxyUrl, direct, proxied, now
     calls.push('proxy')
     if (proxied) return proxied(...args)
     return new Response('proxy')
-  } }), log: () => {} })
-  return { network, calls, now }
+  } }), log: (message) => logs.push(message) })
+  return { network, calls, logs }
 }
 
 test('auto uses detected proxy first and keeps direct out of the first request', async () => {
@@ -68,6 +69,42 @@ test('auto falls back to direct after proxy transport failure and uses direct in
   proxyFails = false
   assert.equal(await (await network.fetch(hub)).text(), 'direct')
   assert.deepEqual(calls, ['proxy', 'direct', 'direct'])
+})
+
+test('one GET probes after cooldown while concurrent Hub requests stay direct', async (t) => {
+  let now = 20_000
+  t.mock.method(Date, 'now', () => now)
+  let checkProxy = async () => { throw new Error('net::ERR_PROXY_CONNECTION_FAILED') }
+  const { network, calls, logs } = fixture({ proxied: () => checkProxy() })
+  assert.equal(await (await network.fetch(hub)).text(), 'direct')
+
+  now += 60_000
+  let finishProbe
+  checkProxy = () => new Promise((resolve, reject) => { finishProbe = () => reject(new Error('net::ERR_TIMED_OUT')) })
+  await network.fetch(hub, { method: 'POST', body: '{}' })
+  const retry = network.fetch(hub)
+  const concurrent = await Promise.all([network.fetch(hub), network.fetch(hub), network.fetch(hub)])
+  assert.deepEqual(await Promise.all(concurrent.map((response) => response.text())), ['direct', 'direct', 'direct'])
+  assert.deepEqual(calls, ['proxy', 'direct', 'direct', 'direct', 'direct', 'direct', 'proxy'])
+  finishProbe()
+  assert.equal(await (await retry).text(), 'direct')
+  assert.equal(logs.length, 2, 'one warning per cooldown, even when polling sends a burst')
+
+  now += 60_000
+  checkProxy = async () => new Response('proxy recovered')
+  assert.equal(await (await network.fetch(hub)).text(), 'proxy recovered')
+  assert.equal(await (await network.fetch(hub)).text(), 'proxy recovered')
+  assert.equal(logs.length, 2)
+})
+
+test('a Hub proxy failure does not change the route for a different HTTPS origin', async () => {
+  const { network, calls } = fixture({ proxied: async (url) => {
+    if (url === hub) throw new Error('net::ERR_PROXY_CONNECTION_FAILED')
+    return new Response('proxy')
+  } })
+  await network.fetch(hub)
+  assert.equal(await (await network.fetch('https://issuer.example/openid')).text(), 'proxy')
+  assert.deepEqual(calls, ['proxy', 'direct', 'proxy'])
 })
 
 test('auto with no detected proxy goes directly to fetch', async () => {

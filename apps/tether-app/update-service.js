@@ -4,7 +4,7 @@ const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const http = require('node:http')
-const { Transform } = require('node:stream')
+const { Transform, Writable } = require('node:stream')
 const { pipeline } = require('node:stream/promises')
 const { promisify } = require('node:util')
 
@@ -124,6 +124,7 @@ function prepareWindowsInstallerTemp(location) {
 
 const WINDOWS_UPDATE_CACHE_RESERVE_BYTES = 512n * 1024n * 1024n
 const MAX_DELTA_HEADER_BYTES = 1024 * 1024
+const WINDOWS_DELTA_SIZE = Symbol('trusted Windows delta size')
 
 function validDeltaSize(value) {
   return Number.isSafeInteger(value) && value > 0
@@ -137,6 +138,11 @@ const RETRYABLE_WINDOWS_TRANSPORT = new Set([
   'ERR_PROXY_CONNECTION_FAILED', 'ERR_CONNECTION_CLOSED', 'ERR_CONNECTION_RESET',
   'ERR_CONNECTION_REFUSED', 'ERR_CONNECTION_TIMED_OUT', 'ERR_TIMED_OUT'
 ])
+const SLOW_DOWNLOAD_WINDOW_MS = 8000
+const SLOW_DOWNLOAD_BYTES_PER_SECOND = 256 * 1024
+const DIRECT_PROBE_BYTES = 512 * 1024
+const DIRECT_PROBE_TIMEOUT_MS = 4000
+const MIN_SWITCH_REMAINING_BYTES = 4 * 1024 * 1024
 
 function windowsUpdateErrorCode(error) {
   const { CancellationError } = require('builder-util-runtime')
@@ -152,12 +158,12 @@ function windowsUpdateErrorCode(error) {
 
 // electron-updater 6.8.12 can reject its download before the file stream closes.
 // Keep its Electron requests, redirect handling and digests, and own the file pipeline.
-async function downloadWindowsPayload(executor, url, destination, options, observeBytes) {
+async function downloadWindowsPayload(executor, url, destination, options, observeBytes, { range, signal } = {}) {
   const { CancellationError, configureRequestOptions, configureRequestUrl, DigestTransform, safeGetHeader } = require('builder-util-runtime')
   const { cancellationToken, sha512, sha2 } = options
   const controller = new AbortController()
   const closed = []
-  let request, writing, failure, cancel
+  let request, writing, failure, cancel, stop
   try {
     await new Promise((resolve, reject) => {
       const fail = (error) => {
@@ -172,6 +178,7 @@ async function downloadWindowsPayload(executor, url, destination, options, obser
         const current = executor.createRequest(requestOptions, (response) => {
           // Electron may still deliver a response while an abort is closing the request.
           if (failure) return
+          response.on('error', fail)
           if (response.statusCode >= 400) {
             fail(Object.assign(new Error(`Update HTTP ${response.statusCode}`), { statusCode: response.statusCode }))
             return
@@ -181,15 +188,33 @@ async function downloadWindowsPayload(executor, url, destination, options, obser
             fail(Object.assign(new Error('Update checksum header mismatch'), { code: 'ERR_CHECKSUM_MISMATCH' }))
             return
           }
-          response.on('error', fail)
+          const encoding = safeGetHeader(response, 'content-encoding')
+          if (range && (response.statusCode !== 206 || (encoding && encoding !== 'identity')
+              || safeGetHeader(response, 'content-range') !== `bytes ${range.start}-${range.end}/${range.total}`)) {
+            fail(Object.assign(new Error('Update server did not return the requested byte range'), { code: 'update_invalid_range' }))
+            return
+          }
+          let received = 0
           const meter = new Transform({ transform(chunk, _encoding, next) {
-            observeBytes(chunk.length)
+            received += chunk.length
+            if (range && received > range.end - range.start + 1) {
+              next(Object.assign(new Error('Update range response exceeds its expected length'), { code: 'update_invalid_range' }))
+              return
+            }
+            observeBytes(chunk.length, !encoding || encoding === 'identity')
             next(null, chunk)
+          }, flush(next) {
+            if (range && received !== range.end - range.start + 1) {
+              next(Object.assign(new Error('Update range response was incomplete'), { code: 'update_invalid_range' }))
+            } else next()
           } })
-          const digest = sha512 != null
+          const sink = destination ? fs.createWriteStream(destination, { flags: range ? 'a' : 'w' })
+            : new Writable({ write(_chunk, _encoding, next) { next() } })
+          const streams = [response, meter]
+          if (!range) streams.push(sha512 != null
             ? new DigestTransform(sha512, 'sha512', /^[a-fA-F0-9]{128}$/.test(sha512) ? 'hex' : 'base64')
-            : new DigestTransform(sha2, 'sha256', 'hex')
-          writing = pipeline(response, meter, digest, fs.createWriteStream(destination), { signal: controller.signal })
+            : new DigestTransform(sha2, 'sha256', 'hex'))
+          writing = pipeline([...streams, sink], { signal: controller.signal })
           writing.then(resolve, fail)
         })
         request = current
@@ -206,7 +231,18 @@ async function downloadWindowsPayload(executor, url, destination, options, obser
       }
       cancel = () => fail(new CancellationError())
       cancellationToken.onCancel(cancel)
-      const requestOptions = { headers: options.headers, redirect: 'manual' }
+      stop = () => fail(signal.reason)
+      if (signal?.aborted) stop()
+      else signal?.addEventListener('abort', stop, { once: true })
+      const headers = { ...options.headers }
+      if (range) {
+        for (const key of Object.keys(headers)) {
+          if (['range', 'accept-encoding'].includes(key.toLowerCase())) delete headers[key]
+        }
+        headers.Range = `bytes=${range.start}-${range.end}`
+        headers['Accept-Encoding'] = 'identity'
+      }
+      const requestOptions = { headers, redirect: 'manual' }
       configureRequestUrl(url, requestOptions)
       send(configureRequestOptions(requestOptions))
     })
@@ -216,11 +252,85 @@ async function downloadWindowsPayload(executor, url, destination, options, obser
   } catch (error) {
     request?.abort()
     await Promise.allSettled([writing, ...closed])
-    await fs.promises.rm(destination, { force: true })
     throw error
   } finally {
     cancellationToken.removeListener('cancel', cancel)
+    signal?.removeEventListener('abort', stop)
   }
+}
+
+async function downloadWindowsOnFasterRoute(executor, directExecutor, url, destination, options, total, observe, switchAttempt) {
+  const { CancellationError } = require('builder-util-runtime')
+  const switchRoute = new AbortController()
+  const stopProbe = new AbortController()
+  const slowError = Object.assign(new Error('A faster GitHub download route is available'), { code: 'update_download_slow' })
+  let sampleAt, sampleBytes, probe, bytes = 0
+  const observePrimary = (received, identity) => {
+    observe(received)
+    bytes += received
+    if (probe || !identity || total - bytes < MIN_SWITCH_REMAINING_BYTES) return
+    const now = performance.now()
+    sampleAt ??= now
+    sampleBytes ??= bytes
+    const elapsed = now - sampleAt
+    if (elapsed < SLOW_DOWNLOAD_WINDOW_MS) return
+    const primaryRate = (bytes - sampleBytes) * 1000 / elapsed
+    sampleAt = now
+    sampleBytes = bytes
+    if (primaryRate >= SLOW_DOWNLOAD_BYTES_PER_SECOND) return
+    probe = (async () => {
+      const start = bytes
+      const timer = setTimeout(() => stopProbe.abort(new Error('GitHub route probe timed out')), DIRECT_PROBE_TIMEOUT_MS)
+      try {
+        const direct = await directExecutor()
+        await downloadWindowsPayload(direct, url, null, options, () => {}, {
+          range: { start, end: start + DIRECT_PROBE_BYTES - 1, total }, signal: stopProbe.signal
+        })
+        const probeMs = Math.max(1, performance.now() - now)
+        const directRate = DIRECT_PROBE_BYTES * 1000 / probeMs
+        const currentRate = Math.max(1, primaryRate, (bytes - start) * 1000 / probeMs)
+        const remaining = total - bytes
+        if (!stopProbe.signal.aborted && remaining >= MIN_SWITCH_REMAINING_BYTES
+            && directRate > 2 * currentRate && remaining / currentRate - remaining / directRate > 5) {
+          switchRoute.abort(slowError)
+        }
+      } finally { clearTimeout(timer) }
+    })().catch(() => {}) // A failed trial leaves the current download running.
+  }
+  try {
+    await downloadWindowsPayload(executor, url, destination, options, observePrimary, { signal: switchRoute.signal })
+    return destination
+  } catch (error) {
+    if (error !== slowError) throw error
+  } finally {
+    stopProbe.abort()
+    await probe
+  }
+
+  if (options.cancellationToken.cancelled) throw new CancellationError()
+  const resume = async (route, mode, error) => {
+    const { size: start } = await fs.promises.stat(destination)
+    switchAttempt(mode, start, error)
+    await downloadWindowsPayload(route, url, destination, options, observe, { range: { start, end: total - 1, total } })
+  }
+  try {
+    await resume(await directExecutor(), 'direct', slowError)
+  } catch (error) {
+    const code = windowsUpdateErrorCode(error)
+    if (options.cancellationToken.cancelled || (code !== 'update_invalid_range' && !RETRYABLE_WINDOWS_TRANSPORT.has(code))) throw error
+    await resume(executor, 'system', error)
+  }
+
+  const expected = options.sha512
+  const digest = crypto.createHash('sha512')
+  for await (const chunk of fs.createReadStream(destination)) {
+    if (options.cancellationToken.cancelled) throw new CancellationError()
+    digest.update(chunk)
+  }
+  if (digest.digest(/^[a-fA-F0-9]{128}$/.test(expected) ? 'hex' : 'base64') !== expected) {
+    throw Object.assign(new Error('Update checksum mismatch after resuming'), { code: 'ERR_CHECKSUM_MISMATCH' })
+  }
+  return destination
 }
 
 function trustedDeltaUrl(asset, installer, provider) {
@@ -378,7 +488,7 @@ function configureWindowsDelta(updater, currentVersion, legacyCache = () => null
         observe('delta')
         const headers = Object.fromEntries(Object.entries(options.requestHeaders || {}).filter(([name]) => name.toLowerCase() !== 'range'))
         await updater.httpExecutor.download(url, patch, {
-          headers, cancellationToken, sha512: entry.sha512,
+          headers, cancellationToken, sha512: entry.sha512, [WINDOWS_DELTA_SIZE]: entry.size,
           onProgress: updater.listenerCount('download-progress') > 0
             ? (progress) => updater.emit('download-progress', progress) : undefined
         })
@@ -393,7 +503,7 @@ function configureWindowsDelta(updater, currentVersion, legacyCache = () => null
       await fs.promises.rm(destination, { force: true })
       checkCancelled()
       if (error instanceof CancellationError) throw error
-      observe('full_after_delta_fallback')
+      observe('full_after_delta_fallback', undefined, error)
       updater.logger.warn(`Windows installer delta unavailable, downloading full installer: ${error.message}`)
       return true
     } finally {
@@ -465,7 +575,7 @@ function stageUpdaterRuntime(repoRoot, stagingPackage) {
 }
 
 class UpdateService {
-  constructor({ repoRoot, dataDir, python, env, app, updaterSession, deviceId = '', stopManagedNode = async () => {}, exec = execFileAsync, spawnChild = spawn }) {
+  constructor({ repoRoot, dataDir, python, env, app, updaterSession, updaterDirectSession, deviceId = '', stopManagedNode = async () => {}, exec = execFileAsync, spawnChild = spawn }) {
     this.repoRoot = repoRoot
     this.dataDir = dataDir
     this.python = python
@@ -498,10 +608,11 @@ class UpdateService {
       autoUpdater.autoInstallOnAppQuit = !windows
       if (windows && process.arch === 'x64') {
         configureWindowsDelta(autoUpdater, app.getVersion(), () => this.legacyWindowsCacheDir,
-          (method, bytes) => this.observeWindowsDownload(method, bytes))
+          (method, bytes, error) => this.observeWindowsDownload(method, bytes, error))
       }
       if (windows) {
         this.updaterSession = updaterSession || require('electron-updater/out/electronHttpExecutor').getNetSession
+        this.updaterDirectSession = updaterDirectSession || (() => require('electron').session.fromPartition('tether-updater-direct', { cache: false }))
         this.windowsNetworkMode = String(env.TETHER_UPDATER_PROXY || '').trim().toLowerCase() === 'direct' ? 'direct' : 'system'
         autoUpdater.on('download-progress', ({ transferred }) => {
           if (!validDeltaSize(transferred)) return
@@ -647,7 +758,8 @@ class UpdateService {
           ? this.electronUpdateInfo?.tetherDelta?.find((item) => item.fromVersion === current)?.size
           : this.windowsTarget?.size
         if (validDeltaSize(total)) {
-          result.progress = { phase: 'downloading', percent: Math.min(100, (attempt.payload_bytes || 0) * 100 / total) }
+          const received = (attempt.resumed_from_bytes || 0) + (attempt.payload_bytes || 0)
+          result.progress = { phase: 'downloading', percent: Math.min(100, received * 100 / total) }
         }
       }
       let lastResult = this.electronLastResult
@@ -791,34 +903,65 @@ class UpdateService {
     const originalDownload = executor?.download
     const mode = this.windowsNetworkMode
     const useDirect = publicInstaller && checkedMode === 'direct' && mode === 'system'
-    this.startWindowsAttempt(useDirect ? 'direct' : mode)
+    this.windowsInitialDownloadMode = useDirect ? 'direct' : mode
+    this.startWindowsAttempt(this.windowsInitialDownloadMode)
     if (publicInstaller) {
       executor.download = async (url, destination, options) => {
         const installer = url.href === target.url && options.sha512 === target.sha512
+        const delta = validDeltaSize(options[WINDOWS_DELTA_SIZE]) && url.origin === 'https://github.com'
         if (installer && this.windowsAttempt.download_method === 'unknown') this.observeWindowsDownload('full')
-        const transfer = () => downloadWindowsPayload(executor, url, destination, options, (bytes) => {
+        const method = this.windowsAttempt.download_method
+        const observe = (bytes) => {
           this.windowsAttempt.payload_bytes = (this.windowsAttempt.payload_bytes ?? 0) + bytes
-        })
-        if (!useDirect) {
-          try {
-            return await transfer()
-          } catch (error) {
-            if (!installer || mode !== 'system' || cancellationToken.cancelled
-                || !RETRYABLE_WINDOWS_TRANSPORT.has(windowsUpdateErrorCode(error))) throw error
-            this.finishWindowsAttempt(error)
-            this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'downloading')
-          }
         }
-        await session.closeAllConnections()
-        if (cancellationToken.cancelled) throw new CancellationError()
+        const transfer = () => downloadWindowsPayload(executor, url, destination, options, observe)
+        const total = delta ? options[WINDOWS_DELTA_SIZE] : installer ? target.size : 0
+        let directRoute, switched = false
+        const directExecutor = () => directRoute ??= (async () => {
+          const route = Object.create(executor)
+          // electron-updater's request adapter uses cachedSession for every redirect.
+          route.cachedSession = this.updaterDirectSession()
+          await route.cachedSession.setProxy({ mode: 'direct' })
+          return route
+        })()
+        const switchAttempt = (networkMode, offset, error) => {
+          switched = true
+          this.finishWindowsAttempt(error)
+          this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'downloading')
+          this.startWindowsAttempt(networkMode, method)
+          this.windowsAttempt.resumed_from_bytes = offset
+        }
         try {
-          await session.setProxy({ mode: 'direct' })
+          if (!useDirect) {
+            try {
+              if (mode === 'system' && validDeltaSize(total) && total >= MIN_SWITCH_REMAINING_BYTES) {
+                return await downloadWindowsOnFasterRoute(executor, directExecutor, url, destination, options, total, observe, switchAttempt)
+              }
+              return await transfer()
+            } catch (error) {
+              if (switched || (!installer && !delta) || mode !== 'system' || cancellationToken.cancelled
+                  || !RETRYABLE_WINDOWS_TRANSPORT.has(windowsUpdateErrorCode(error))) throw error
+              await fs.promises.rm(destination, { force: true })
+              this.finishWindowsAttempt(error)
+              this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'downloading')
+            }
+          }
+          await session.closeAllConnections()
           if (cancellationToken.cancelled) throw new CancellationError()
-          if (!this.windowsAttempt) this.startWindowsAttempt('direct', 'full')
-          return await transfer()
+          try {
+            await session.setProxy({ mode: 'direct' })
+            if (cancellationToken.cancelled) throw new CancellationError()
+            if (!this.windowsAttempt) this.startWindowsAttempt('direct', method)
+            return await transfer()
+          } finally {
+            try { await session.setProxy({ mode }) }
+            finally { await session.closeAllConnections() }
+          }
+        } catch (error) {
+          await fs.promises.rm(destination, { force: true })
+          throw error
         } finally {
-          try { await session.setProxy({ mode }) }
-          finally { await session.closeAllConnections() }
+          await directRoute?.then(route => route.cachedSession.closeAllConnections()).catch(() => {})
         }
       }
     }
@@ -844,6 +987,7 @@ class UpdateService {
       throw safeError
     } finally {
       if (publicInstaller) executor.download = originalDownload
+      this.windowsInitialDownloadMode = null
     }
   }
 
@@ -900,10 +1044,14 @@ class UpdateService {
     }
     return this.windowsCachePromise
   }
-  observeWindowsDownload(method, bytes) {
+  observeWindowsDownload(method, bytes, error) {
     if (!this.windowsAttempt) return
+    if (method === 'full_after_delta_fallback' && this.windowsAttempt.download_method === 'delta') {
+      this.finishWindowsAttempt(error)
+      this.startWindowsAttempt(this.windowsInitialDownloadMode, method)
+    }
     this.windowsAttempt.download_method = method
-    if (bytes != null) this.windowsAttempt.payload_bytes = bytes
+    if (bytes != null) this.windowsAttempt.payload_bytes = bytes - (this.windowsAttempt.resumed_from_bytes || 0)
   }
 
   saveWindowsReceipt(receipt, status, errorCode) {
@@ -911,11 +1059,12 @@ class UpdateService {
     const file = path.join(directory, 'windows-app-receipt.json')
     const temporary = file + '.tmp'
     const attempt = receipt.attempts?.at(-1)
+    const payloadBytes = attempt?.payload_bytes == null ? attempt?.payload_bytes : attempt.payload_bytes + (attempt.resumed_from_bytes || 0)
     const next = {
       started_at: receipt.started_at, updated_at: new Date().toISOString(),
       from_version: receipt.from_version, target_version: receipt.target_version, status,
       download_method: attempt?.download_method ?? receipt.download_method,
-      payload_bytes: attempt ? attempt.payload_bytes : receipt.payload_bytes,
+      payload_bytes: attempt ? payloadBytes : receipt.payload_bytes,
       error_code: errorCode, attempts: receipt.attempts
     }
     try {

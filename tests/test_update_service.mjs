@@ -308,6 +308,7 @@ try {
         return new UpdateService({
           repoRoot, dataDir, python: 'python-fixture', env: { TETHER_UPDATE_CHANNEL: 'preview' },
           updaterSession: () => networkSession,
+          updaterDirectSession: () => directNetworkSession,
           app: { on: appEvents.on.bind(appEvents), getPath: (name) => name === 'exe' ? executableAlias : userData,
             getVersion: () => '0.5.5', isPackaged: true },
           exec,
@@ -326,6 +327,7 @@ try {
     const originalTmp = process.env.TMP
     const originalInstallerTemp = process.env.TETHER_UPDATER_TEMP
     const networkSession = { setProxy: async () => {}, closeAllConnections: async () => {} }
+    const directNetworkSession = { setProxy: async () => {}, closeAllConnections: async () => {} }
     let stopEnv
     let mkdirError = null
     let mkdirPath = ''
@@ -597,6 +599,7 @@ try {
       // Exercise the installed updater's request/redirect adapter with local streams only.
       mkdirError = null
       physicalExecutable = 'E:\\Apps\\Tether\\Tether.exe'
+      updater.differentialDownloadInstaller = async () => true
       packagedService = makePackagedService()
       const { ElectronHttpExecutor } = appRequire('electron-updater/out/electronHttpExecutor')
       const { GitHubProvider } = appRequire('electron-updater/out/providers/GitHubProvider')
@@ -604,7 +607,8 @@ try {
       const publicProvider = Object.assign(Object.create(GitHubProvider.prototype), provider)
       const executor = updater.httpExecutor = new ElectronHttpExecutor()
       const originalDownload = executor.download
-      const asset = 'https://github.com/example/app/releases/download/v1/Tether-win.exe'
+      const asset = 'https://github.com/qi001007/tether-harness/releases/download/v1/Tether-win.exe'
+      publicProvider.resolveFiles = ({ files }) => files.map((info) => ({ url: new URL(info.url, asset), info }))
       const redirect = 'https://release-assets.githubusercontent.com/installer?signature=secret-fixture'
       const staged = path.join(temp, 'network-stage.exe')
       const writerClosing = Promise.withResolvers()
@@ -615,8 +619,18 @@ try {
       const modes = []
       const requests = []
       const targets = []
+      const rangeRequests = []
       let signatureChecks = 0
-      let mode, scenario, payload, selected, token, feeds = 0
+      let mode, scenario, payload, selected, token, systemResponse, simulatedTime, feeds = 0
+      const hash = (bytes) => createHash('sha512').update(bytes).digest('base64')
+      const slowChunk = 512 * 1024
+      const deltaSource = Buffer.alloc(64 * 1024, 89)
+      const deltaLiteral = Buffer.alloc(6 * 1024 * 1024, 28)
+      const reconstructed = Buffer.concat([deltaLiteral, deltaSource])
+      const deltaHeader = Buffer.from(JSON.stringify({ format: 1, operations: [[-1, deltaLiteral.length], [0, deltaSource.length]] }))
+      const deltaHeaderSize = Buffer.alloc(4)
+      deltaHeaderSize.writeUInt32BE(deltaHeader.length)
+      const patch = Buffer.concat([deltaHeaderSize, deltaHeader, deltaLiteral])
       networkSession.setProxy = async ({ mode: next }) => {
         modes.push(next)
         if (next === 'direct') assert.equal(fs.existsSync(staged), false, 'the first attempt removed its partial file')
@@ -627,6 +641,7 @@ try {
         mode = next
       }
       networkSession.closeAllConnections = async () => { modes.push(`close:${mode}`) }
+      directNetworkSession.setProxy = async ({ mode: next }) => { assert.equal(next, 'direct') }
       updater.checkForUpdates = async () => {
         feeds++
         if (scenario === 'feed') throw new Error('net::ERR_CONNECTION_CLOSED')
@@ -638,26 +653,34 @@ try {
         const target = updater.updateInfoAndProvider
         const [file] = target.provider.resolveFiles(target.info)
         targets.push(target)
-        await executor.download(file.url, staged, { cancellationToken, sha512: file.info.sha512 })
+        const helper = updater.downloadedUpdateHelper
+        if (scenario === 'adaptive-delta') {
+          const cacheDir = helper.cacheDir
+          helper.cacheDir = temp
+          try {
+            assert.equal(await updater.differentialDownloadInstaller(file, { updateInfoAndProvider: target, cancellationToken }, staged,
+              target.provider, 'delta-source.exe'), false)
+          } finally { helper.cacheDir = cacheDir }
+        } else await executor.download(file.url, staged, { cancellationToken, sha512: file.info.sha512 })
         assert.equal(mode, packagedService.windowsNetworkMode, 'the normal signature check runs after proxy restoration')
         signatureChecks++
         if (scenario === 'signature') {
           fs.unlinkSync(staged)
           throw Object.assign(new Error('signature mismatch'), { code: 'ERR_UPDATER_INVALID_SIGNATURE' })
         }
-        const helper = updater.downloadedUpdateHelper
         fs.renameSync(staged, helper.file)
         helper.downloadedFileInfo.sha512 = file.info.sha512
         updater.emit('update-downloaded', target.info)
       }
-      executor.createRequest = (options, onResponse) => {
+      executor.createRequest = function (options, onResponse) {
         const request = new EventEmitter()
         const close = () => queueMicrotask(() => request.emit('close'))
         const originalAsset = options.hostname === 'github.com'
+        const route = this.cachedSession === directNetworkSession ? 'direct' : mode
         const partial = !originalAsset && scenario === 'partial' && mode === 'system'
         request.abort = partial ? () => { void requestDrain.promise.then(close) } : close
         request.end = () => queueMicrotask(() => {
-          requests.push([mode, options.hostname, options.path])
+          requests.push([route, options.hostname, options.path])
           if (originalAsset) return request.emit('redirect', 302, 'GET', redirect)
           if (scenario === 'cancel') return token.cancel()
           if (scenario === 'auth') {
@@ -670,6 +693,44 @@ try {
           const response = new PassThrough()
           response.statusCode = scenario === 'http' ? 403 : 200
           response.headers = {}
+          if (scenario.startsWith('adaptive-')) {
+            const range = /^bytes=(\d+)-(\d+)$/.exec(options.headers?.Range || '')
+            response.on('end', close)
+            if (range) {
+              const [, from, to] = range.map(Number)
+              rangeRequests.push({ route, from, to })
+              const probe = to < payload.length - 1
+              if (!probe && route === 'direct' && scenario === 'adaptive-cancel') return token.cancel()
+              if (!probe && route === 'direct' && scenario === 'adaptive-recover') {
+                onResponse(response) // A server that ignores the resumed Range must never be appended.
+                return response.end()
+              }
+              response.statusCode = 206
+              response.headers['content-range'] = `bytes ${from}-${to}/${payload.length}`
+              onResponse(response)
+              if (probe) {
+                simulatedTime += scenario === 'adaptive-slower' ? 4500 : 375
+                if (scenario === 'adaptive-slower') {
+                  response.on('end', () => setImmediate(() => systemResponse.end(payload.subarray(2 * slowChunk))))
+                }
+              }
+              const data = payload.subarray(from, to + 1)
+              return response.end(!probe && scenario === 'adaptive-corrupt' ? Buffer.alloc(data.length, 3) : data)
+            }
+            assert.equal(route, 'system')
+            onResponse(response)
+            systemResponse = response
+            response.write(payload.subarray(0, slowChunk))
+            const stage = scenario === 'adaptive-delta' ? `${staged}.delta` : staged
+            const advanceWhenWritten = () => {
+              if ((fs.statSync(stage, { throwIfNoEntry: false })?.size || 0) < slowChunk) return setImmediate(advanceWhenWritten)
+              simulatedTime += 8500
+              if (scenario === 'adaptive-near-end') response.end(payload.subarray(slowChunk))
+              else response.write(payload.subarray(slowChunk, 2 * slowChunk))
+            }
+            setImmediate(advanceWhenWritten)
+            return
+          }
           onResponse(response)
           if (partial) {
             response.write(payload.subarray(0, 3))
@@ -683,9 +744,15 @@ try {
       }
       const select = (name) => {
         scenario = name
-        payload = Buffer.from(`installer ${name}`)
-        const sha512 = createHash('sha512').update(payload).digest('base64')
-        selected = { version: updateInfo.version, files: [{ url: asset, size: payload.length, sha512 }] }
+        payload = name === 'adaptive-delta' ? patch : name.startsWith('adaptive-')
+          ? Buffer.concat([Buffer.alloc(slowChunk, name.length), Buffer.alloc(6 * 1024 * 1024 - slowChunk, 77)])
+          : Buffer.from(`installer ${name}`)
+        const installer = name === 'adaptive-delta' ? reconstructed : payload
+        selected = { version: updateInfo.version, files: [{ url: asset, size: installer.length, sha512: hash(installer) }] }
+        if (name === 'adaptive-delta') {
+          selected.tetherDelta = [{ fromVersion: '0.5.5', toVersion: updateInfo.version, sourceSize: deltaSource.length,
+            sourceSha512: hash(deltaSource), size: patch.length, sha512: hash(patch), path: 'update-fixture.delta' }]
+        }
         token = new CancellationToken()
       }
       const originalWriteStream = fs.createWriteStream
@@ -769,6 +836,54 @@ try {
         assert.equal(mode, 'system')
         assert.equal(readReceipt().attempts.at(-1).network_mode, 'direct')
         assert.equal(readReceipt().attempts.at(-1).error_code, 'ok')
+
+        const originalNow = Object.getOwnPropertyDescriptor(performance, 'now')
+        Object.defineProperty(performance, 'now', { configurable: true, value: () => simulatedTime })
+        fs.writeFileSync(path.join(temp, 'delta-source.exe'), deltaSource)
+        freeBytes = reserveBytes + 32n * 1024n * 1024n
+        try {
+          for (const [name, fallback] of [['adaptive-faster', false], ['adaptive-recover', true], ['adaptive-delta', false]]) {
+            if (name === 'adaptive-delta' && process.arch !== 'x64') continue
+            rangeRequests.length = 0
+            simulatedTime = 0
+            select(name)
+            await Promise.all([packagedService.check(), packagedService.prepare()])
+            assert.deepEqual(fs.readFileSync(updater.downloadedUpdateHelper.file), name === 'adaptive-delta' ? reconstructed : payload)
+            const receipt = readReceipt()
+            const { attempts } = receipt
+            assert.equal(attempts[0].error_code, 'update_download_slow')
+            assert.equal(attempts.at(-1).download_method, name === 'adaptive-delta' ? 'delta' : 'full')
+            assert.equal(attempts.at(-1).network_mode, fallback ? 'system' : 'direct')
+            assert.equal(rangeRequests.length, fallback ? 3 : 2)
+            assert.equal(rangeRequests[0].to - rangeRequests[0].from + 1, slowChunk)
+            assert.equal(rangeRequests[1].route, 'direct')
+            assert.ok(rangeRequests[1].from >= slowChunk, 'the verified route resumes at the on-disk prefix')
+            assert.equal(rangeRequests[1].to, payload.length - 1)
+            assert.equal(attempts.at(-1).resumed_from_bytes, rangeRequests.at(-1).from)
+            assert.equal(attempts.at(-1).payload_bytes + attempts.at(-1).resumed_from_bytes, payload.length)
+            assert.equal(receipt.payload_bytes, payload.length)
+            if (fallback) assert.deepEqual(rangeRequests[2], { ...rangeRequests[1], route: 'system' })
+          }
+          for (const [name, probes] of [['adaptive-slower', 1], ['adaptive-near-end', 0]]) {
+            rangeRequests.length = 0
+            simulatedTime = 0
+            select(name)
+            await Promise.all([packagedService.check(), packagedService.prepare()])
+            assert.equal(rangeRequests.length, probes)
+            assert.deepEqual(readReceipt().attempts.map(({ network_mode }) => network_mode), ['system'])
+          }
+          for (const [name, code] of [['adaptive-cancel', 'update_cancelled'], ['adaptive-corrupt', 'ERR_CHECKSUM_MISMATCH']]) {
+            simulatedTime = 0
+            select(name)
+            const signatures = signatureChecks
+            await Promise.all([packagedService.check(), assert.rejects(packagedService.prepare(), { code })])
+            assert.equal(signatureChecks, signatures)
+            assert.equal(fs.existsSync(staged), false)
+          }
+        } finally {
+          if (originalNow) Object.defineProperty(performance, 'now', originalNow)
+          else delete performance.now
+        }
       } finally {
         fs.createWriteStream = originalWriteStream
       }

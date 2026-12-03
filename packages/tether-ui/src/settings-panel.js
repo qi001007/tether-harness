@@ -1240,7 +1240,16 @@ export function createSettingsPanel(React) {
         }, Glyph ? h('span', { className: update && update.refreshing ? 'tether-spin' : '', style: { display: 'grid', placeItems: 'center' } }, h(Glyph, { name: 'refresh', size: 16 })) : '↻')),
       updateGroups.length ? updateGroups : h('div', { style: { fontSize: 12, color: mute } }, '没有已连接的设备'),
       update?.release && h('section', { key: update.release.version, className: 'tether-view-enter', style: { display: 'grid', gap: 8 } },
-        groupTitle(update.release.version + ' 更新说明'),
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+          groupTitle(update.release.version + ' 更新说明'),
+          update.onReadRelease && h('button', {
+            type: 'button',
+            'aria-label': '查看更新说明',
+            'aria-haspopup': 'dialog',
+            onClick: () => update.onReadRelease(update.release.version),
+            className: 'tether-hover',
+            style: { ...secondary, minHeight: 28, padding: '0 8px' }
+          }, '查看')),
         h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12.5, lineHeight: 1.65, color: sub, background: panel, padding: 14, borderRadius: 10 } }, update.release.notes)))
     const uninstallSection = h('div', { style: { display: 'grid', gap: 10, maxWidth: 520 } },
       h('div', { style: { fontSize: 14, fontWeight: 600, color: ink } }, '卸载 Tether'),

@@ -241,3 +241,5 @@
 
 - 2026-12-01：Herdr 现有私有 start 允许省略 Agent 创建空工作区，由现有 pane 订阅发现根窗格。能力回执增加 `herdr_empty_workspace`，保留旧调用语义。
 - 2026-12-01 · 原生 DSH 会话归档走同一 Host 的 workspace/archiveSession；会话索引附带完整归档集合及唯一项目成员，供 CodeG 刷新归档标记。
+
+- 2026-12-04 · 1.0.2 节点首次注册超时后重新选路，Windows 首份硬件清单不全时下次补采。

@@ -366,7 +366,10 @@ try {
   if (platform === 'macos') {
     buildStatus = await buildMacImages(args, builderOptions, output, arch)
   } else {
-    const result = spawnSync(process.execPath, args, builderOptions)
+    const commandArgs = platform === 'windows'
+      ? [path.join(packagingDir, 'build-windows-nsis.cjs'), ...args]
+      : args
+    const result = spawnSync(process.execPath, commandArgs, builderOptions)
     buildStatus = result.status
   }
 } finally {

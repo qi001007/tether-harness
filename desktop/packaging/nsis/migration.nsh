@@ -1,6 +1,7 @@
 !ifndef BUILD_UNINSTALLER
 !include LogicLib.nsh
 !include FileFunc.nsh
+!include "${PROJECT_DIR}\desktop\packaging\nsis\upgrade-runtime.nsh"
 Var TetherLegacyInstallRoot
 Var TetherLegacyCanonicalRoot
 Function PreserveTetherLegacyData
