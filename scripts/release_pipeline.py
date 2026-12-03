@@ -248,6 +248,27 @@ def _github(method: str, path: str, body: dict | None = None) -> tuple[int, obje
         return exc.code, str(exc.read()[:400], "utf-8", "replace")
 
 
+def confirm_draft_target(repo: str, release_id: int, tag: str, commit: str) -> None:
+    """An existing draft can retain its first target after an asset replacement."""
+    if not re.fullmatch(r"[a-f0-9]{40}", commit) or release_id <= 0:
+        raise RuntimeError("Invalid draft target")
+    path = f"/repos/{repo}/releases/{release_id}"
+    status, release = _github("GET", path)
+    if status != 200 or release.get("draft") is not True or release.get("tag_name") != tag:
+        raise RuntimeError("Expected the uploaded draft for this tag")
+    if release.get("target_commitish") != commit:
+        if _github("GET", f"/repos/{repo}/git/ref/tags/{tag}")[0] != 404:
+            raise RuntimeError("Cannot retarget an existing or unverified Git tag")
+        # GitHub can replace the tag name with an untagged-* placeholder when omitted.
+        status, _ = _github("PATCH", path, {"tag_name": tag, "draft": True, "target_commitish": commit})
+        if status != 200:
+            raise RuntimeError("Could not correct draft target")
+        status, release = _github("GET", path)
+        if (status != 200 or release.get("draft") is not True or release.get("tag_name") != tag
+                or release.get("target_commitish") != commit):
+            raise RuntimeError("GitHub did not confirm the corrected draft target")
+
+
 def _find_release_by_tag(repo: str, tag: str) -> tuple[int, object]:
     # The tag endpoint excludes drafts. Authenticated release listings include both.
     path = f"/repos/{repo}/releases?per_page=100"
@@ -409,12 +430,15 @@ def stage_publish(version: str, channel: str, approve: bool, *, commit: str = ""
     if release is None:
         _record(version, "publish", "failed", tag=tag, reason="release not found")
         return 1
-    if not release.get("draft"):
+    if release.get("draft") is False:
+        if commit and release.get("target_commitish") != commit:
+            _record(version, "publish", "failed", tag=tag, reason="public release targets another commit")
+            return 1
         _record(version, "publish", "already-public", tag=tag)
         return 0
     release_id = release.get("id")
     target = release.get("target_commitish")
-    if type(release_id) is not int or release_id <= 0:
+    if release.get("draft") is not True or type(release_id) is not int or release_id <= 0:
         _record(version, "publish", "failed", tag=tag, reason="draft has an invalid release id")
         return 1
     if not commit or target != commit:
@@ -422,11 +446,13 @@ def stage_publish(version: str, channel: str, approve: bool, *, commit: str = ""
                 reason="draft target_commitish does not match the gated commit",
                 target_commitish=target, expected_commit=commit)
         return 1
-    publication = {"draft": False, "make_latest": "true" if channel == "stable" else "false"}
+    publication = {"draft": False, "tag_name": tag, "target_commitish": commit,
+                   "make_latest": "true" if channel == "stable" else "false"}
     status, payload = _github("PATCH", f"/repos/{repo}/releases/{release_id}", publication)
-    ok = status == 200
+    ok = (status == 200 and isinstance(payload, dict) and payload.get("draft") is False
+          and payload.get("tag_name") == tag and payload.get("target_commitish") == commit)
     _record(version, "publish", "success" if ok else "failed", tag=tag, http=status,
-            url=(payload or {}).get("html_url") if ok else str(payload)[:200])
+            url=payload.get("html_url") if ok else None)
     return 0 if ok else 1
 
 

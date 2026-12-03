@@ -94,6 +94,10 @@ def test_release_matrix_workflow_is_manual_draft_only_and_tests_every_platform()
     assert release_action["with"]["draft"] is True
     assert release_action["with"]["prerelease"] == "${{ inputs.channel == 'preview' }}"
     assert release_action["with"]["make_latest"] is False
+    confirm = assemble["steps"][assemble["steps"].index(release_action) + 1]
+    assert release_action["id"] == "draft"
+    assert confirm["env"]["DRAFT_ID"] == "${{ steps.draft.outputs.id }}"
+    assert "confirm_draft_target(" in confirm["run"] and "GITHUB_SHA" in confirm["run"]
     assert "TETHER_RELEASE_PRIVATE_KEY" in raw
     assert "scripts/assemble_release_manifest.py matrix" in raw
     build = next(step for step in assemble["steps"] if "scripts/build_release.py" in step.get("run", ""))

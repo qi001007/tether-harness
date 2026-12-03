@@ -49,7 +49,8 @@ def calls(monkeypatch, tmp_path):
         if method == "GET" and path == "/repos/o/r/releases?per_page=100":
             return 200, [{"id": 6, "tag_name": "v0.5.16"}, dict(RELEASE)]
         if method == "PATCH" and path == "/repos/o/r/releases/7":
-            return 200, {"html_url": RELEASE["html_url"]}
+            assert body == {"draft": False, "tag_name": TAG, "target_commitish": COMMIT, "make_latest": "false"}
+            return 200, RELEASE | body
         pytest.fail(f"unexpected GitHub request {method} {path}")
 
     def fake_hub(method, path, body=None):
@@ -66,6 +67,49 @@ def _run(calls, **kwargs) -> int:
                "approve": set(), "ref": "main", "sign": False, "write": False}
     options.update(kwargs)
     return pipeline.run_chain(**options)
+
+
+def test_rebuild_retargets_only_the_uploaded_draft_and_checks_the_result(monkeypatch) -> None:
+    path = "/repos/o/r/releases/7"
+    draft = dict(RELEASE, target_commitish="b" * 40)
+    requests = []
+
+    def request(method, url, body=None):
+        requests.append((method, url))
+        if url == f"/repos/o/r/git/ref/tags/{TAG}":
+            return 404, {}
+        assert url == path
+        if method == "PATCH":
+            assert body == {"draft": True, "tag_name": TAG, "target_commitish": COMMIT}
+            draft.update(body)
+        return 200, draft
+
+    monkeypatch.setattr(pipeline, "_github", request)
+    pipeline.confirm_draft_target("o/r", 7, TAG, COMMIT)
+    assert requests[-2:] == [("PATCH", path), ("GET", path)]
+    requests.clear()
+    pipeline.confirm_draft_target("o/r", 7, TAG, COMMIT)
+    assert requests == [("GET", path)]
+
+
+@pytest.mark.parametrize("override", [{"draft": False}, {"tag_name": "v2.0.0"}, {}])
+def test_rebuild_refuses_public_release_wrong_draft_or_existing_tag(monkeypatch, override) -> None:
+    def request(method, url, body=None):
+        assert method == "GET"
+        return 200, dict(RELEASE, target_commitish="b" * 40) | override
+
+    monkeypatch.setattr(pipeline, "_github", request)
+    with pytest.raises(RuntimeError):
+        pipeline.confirm_draft_target("o/r", 7, TAG, COMMIT)
+
+
+def test_inconsistent_publication_response_never_switches_the_feed(calls, monkeypatch) -> None:
+    def request(method, url, body=None):
+        return (200, [RELEASE]) if method == "GET" else (200, dict(RELEASE, draft=False, tag_name="untagged"))
+
+    monkeypatch.setattr(pipeline, "_github", request)
+    assert _run(calls, until="pin", approve={"build", "publish", "pin"}) == 1
+    assert not [entry for entry in calls if entry[0] == "hub"]
 
 
 def test_a_bare_run_is_a_local_report_and_dispatches_no_ci(calls) -> None:
@@ -120,6 +164,7 @@ def test_an_already_public_release_is_not_republished(calls, monkeypatch) -> Non
     state = json.loads((Path(pipeline.ROOT) / ".scratch/release-run/0.5.16/state.json")
                        .read_text(encoding="utf-8"))
     assert state["stages"]["publish"]["status"] == "already-public"
+    assert pipeline.stage_publish("0.5.16", "preview", True, commit="b" * 40) == 1
 
 
 @pytest.mark.parametrize("override", [{"target_commitish": "b" * 40}, {"id": None}])
