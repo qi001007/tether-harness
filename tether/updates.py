@@ -125,6 +125,9 @@ MANIFEST_RACE_TIMEOUT = 4.5
 # 900 MiB Debian package, so the budget is per stalled read, never per download.
 DOWNLOAD_BLOCK_BYTES = 256 * 1024
 DOWNLOAD_READ_TIMEOUT = 20.0
+SLOW_SOURCE_SAMPLE_SECONDS = 30
+SLOW_SOURCE_BYTES_PER_SECOND = 128 * 1024
+SLOW_SOURCE_REMAINING_SECONDS = 180
 DOWNLOAD_ATTEMPTS = 4
 DOWNLOAD_BACKOFF_SECONDS = (0.5, 2.0, 5.0)
 DOWNLOAD_HEADROOM_BYTES = 512 * 1024 * 1024
@@ -1001,7 +1004,8 @@ class UpdateManager:
             raise UpdateError("insufficient_disk_space")
 
     def _stream_once(self, url: str, part: Path, *, size: int, limit: int,
-                     progress: Callable[[int, int | None], None] | None) -> tuple[int, str]:
+                     progress: Callable[[int, int | None], None] | None,
+                     try_alternate: bool = False) -> tuple[int, str]:
         """Append ``url`` into ``part`` honouring Range; return (bytes, sha256).
 
         The timeout bounds a single stalled read, so a slow mirror costs one
@@ -1034,7 +1038,8 @@ class UpdateManager:
                     digest = hashlib.sha256()
                 total = offset
                 with part.open("ab" if offset else "wb") as handle:
-                    complete = False
+                    keep_append = False
+                    started = time.monotonic()
                     try:
                         while True:
                             if self._cancel.is_set():
@@ -1051,11 +1056,20 @@ class UpdateManager:
                             digest.update(chunk)
                             if progress is not None:
                                 progress(total, size)
+                            # A trickle never trips the socket timeout. Switch only once,
+                            # keeping these bytes for a verified Range resume on the next source.
+                            if try_alternate and total < size:
+                                elapsed = time.monotonic() - started
+                                if elapsed >= SLOW_SOURCE_SAMPLE_SECONDS:
+                                    rate = (total - offset) / elapsed
+                                    if rate < SLOW_SOURCE_BYTES_PER_SECOND and size - total > rate * SLOW_SOURCE_REMAINING_SECONDS:
+                                        keep_append = True
+                                        raise UpdateError("slow_download")
                         if partial and total != size:
                             raise UpdateError("download_failed")
-                        complete = True
+                        keep_append = True
                     finally:
-                        if partial and not complete:
+                        if partial and not keep_append:
                             handle.truncate(offset)
                 return total, digest.hexdigest()
         except urllib.error.HTTPError as exc:
@@ -1129,7 +1143,8 @@ class UpdateManager:
                     if self._cancel.is_set():
                         raise UpdateError("cancelled")
                     try:
-                        total, digest = self._stream_once(url, part, size=size, limit=limit, progress=progress)
+                        total, digest = self._stream_once(url, part, size=size, limit=limit, progress=progress,
+                                                          try_alternate=len(sources) > 1 and not attempts)
                         if total != size:
                             raise UpdateError("download_failed")
                         if digest != key:

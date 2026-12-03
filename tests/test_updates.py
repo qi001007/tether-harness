@@ -2291,6 +2291,33 @@ def _large_app_archive() -> bytes:
     return make_zip("app", version="0.2.1", extra={"tether/big.bin": os.urandom(3_000_000)})
 
 
+@pytest.mark.parametrize("alternate", [True, False])
+def test_slow_transfer_switches_once_and_resumes_only_with_an_alternate(flaky_server, tmp_path, monkeypatch, alternate):
+    from tether import updates
+
+    monkeypatch.delenv("TETHER_UPDATE_ARTIFACT_MIRROR", raising=False)
+    archive = _large_app_archive()
+    url = _signed_manifest(flaky_server, "app", archive)
+    manager = _strict_manager(tmp_path / "install", url, tmp_path / "state")
+    item = json.loads(flaky_server.files["/manifest.json"])["components"]["app"]
+    if alternate:
+        flaky_server.files["/mirror.zip"] = archive
+        item["mirror_urls"] = [flaky_server.base + "/mirror.zip"]
+    cache = manager._download_dir()
+    cache.mkdir(parents=True, exist_ok=True)
+    offset = 4096
+    (cache / (item["sha256"] + ".part")).write_bytes(archive[:offset])
+    ticks = iter(range(0, 2000, 40))
+    monkeypatch.setattr(updates, "time", SimpleNamespace(monotonic=lambda: next(ticks), time=time.time))
+    result = manager._download_artifact(item, limit=len(archive))
+    expected = [f"bytes={offset}-"]
+    if alternate:
+        expected.append(f"bytes={offset + updates.DOWNLOAD_BLOCK_BYTES}-")
+        assert result["attempts"][0]["error"] == "slow_download"
+    assert flaky_server.range_headers == expected
+    assert result["path"].read_bytes() == archive
+
+
 def test_download_resumes_after_a_cut_connection(flaky_server, tmp_path: Path) -> None:
     root = tmp_path / "install"
     seed_version(root)

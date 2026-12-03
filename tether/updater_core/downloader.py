@@ -107,7 +107,10 @@ class ArtifactDownloader:
                     if self._cancel.is_set():
                         raise self._error_cls("cancelled")
                     try:
-                        total, digest = self._stream_once(url, part, size=size, limit=limit, progress=progress)
+                        total, digest = self._stream_once(
+                            url, part, size=size, limit=limit, progress=progress,
+                            try_alternate=len(sources) > 1 and not attempts,
+                        )
                         if total != size:
                             raise self._error_cls("download_failed")
                         if digest != key:
