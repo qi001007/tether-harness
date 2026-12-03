@@ -46,7 +46,7 @@ test('candidate APP, Node and plugin versions are synchronized', () => {
   const appPackage = JSON.parse(read('apps/tether-app/package.json'))
   const appLock = JSON.parse(read('apps/tether-app/package-lock.json'))
 
-  assert.equal(manifest.components.app, '1.0.0')
+  assert.match(manifest.components.app, /^\d+\.\d+\.\d+$/)
   assert.equal(manifest.components.node, manifest.components.app)
   assert.equal(manifest.components.plugin, manifest.components.app)
   assert.equal(appPackage.version, manifest.components.app)

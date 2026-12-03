@@ -197,7 +197,8 @@ test('controller state probe waits for the desktop login and uses its authentica
 
 test('renderer hub requests reserve native account challenges for the main process', async () => {
   const start = main.indexOf("handleTrusted('tether:hub-request'")
-  const end = main.indexOf("handleTrusted('tether:app-info'", start)
+  const end = main.indexOf('\nhandleTrusted(', start)
+  assert.ok(start >= 0 && end > start)
   const paths = []
   let hubRequest
   vm.runInNewContext(main.slice(start, end), {
