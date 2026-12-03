@@ -57,7 +57,8 @@ def test_release_matrix_workflow_is_manual_draft_only_and_tests_every_platform()
     triggers = workflow.get("on", workflow.get(True))
     assert list(triggers) == ["workflow_dispatch"]
     inputs = triggers["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"version", "channel", "sign"}
+    assert set(inputs) == {"version", "channel", "sign", "reuse_run_id"}
+    assert inputs["reuse_run_id"]["required"] is False
     assert inputs["sign"]["default"] is False
     assert inputs["channel"]["default"] == "stable"
     assert workflow["env"]["TETHER_RELEASE_CHANNEL"] == "${{ inputs.channel }}"
@@ -82,7 +83,12 @@ def test_release_matrix_workflow_is_manual_draft_only_and_tests_every_platform()
     assert "SIGN=1 needs WINDOWS_CERT_PFX_BASE64" in raw
 
     assemble = jobs["assemble-draft"]
-    assert assemble["needs"] == ["build-codeg-web", "package"]
+    assert assemble["needs"] == ["preflight", "build-codeg-web", "package"]
+    assert "needs.preflight.result == 'success'" in assemble["if"]
+    assert "needs.package.result == 'success'" in assemble["if"]
+    downloads = [s["with"] for s in assemble["steps"] if "download-artifact@" in s.get("uses", "")]
+    assert len(downloads) == 2 and all(d["run-id"] == "${{ inputs.reuse_run_id || github.run_id }}" for d in downloads)
+    assert "import tether.updates, yaml" in raw
     assert assemble["permissions"] == {"actions": "read", "contents": "write"}
     release_action = next(step for step in assemble["steps"] if step.get("uses", "").startswith("softprops/action-gh-release@"))
     assert release_action["with"]["draft"] is True

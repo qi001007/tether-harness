@@ -23,6 +23,10 @@ on:
         required: true
         default: false
         type: boolean
+      reuse_run_id:
+        description: Optional completed matrix run to resume after an assembly failure
+        required: false
+        type: string
 
 concurrency:
   group: release-matrix-${{ inputs.version }}
@@ -41,12 +45,16 @@ env:
 jobs:
   preflight:
     name: Version alignment
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.reuse_run_id && 10 || 1 }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.11'
@@ -68,8 +76,44 @@ jobs:
           print('release tag:', tag)
           PY
           test -s "docs/release-pipeline/$VERSION.md" || { echo "Missing release notes for $VERSION"; exit 1; }
+      - name: Verify the source of resumed packages
+        if: inputs.reuse_run_id != ''
+        env:
+          SOURCE_RUN: ${{ inputs.reuse_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json, os, re, subprocess, urllib.request
+          env = os.environ
+          source = env['SOURCE_RUN']
+          if not re.fullmatch(r'[1-9][0-9]*', source):
+              raise SystemExit('Invalid package run ID')
+          def api(path):
+              url = f"{env['GITHUB_API_URL']}/repos/{env['GITHUB_REPOSITORY']}/actions/runs/{source}{path}"
+              req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + env['GH_TOKEN']})
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  return json.load(response)
+          run = api('')
+          if (run['path'] != '.github/workflows/release-matrix.yml' or run['event'] != 'workflow_dispatch'
+                  or run['head_branch'] != env['GITHUB_REF_NAME'] or run['conclusion'] != 'failure'
+                  or run['head_repository']['full_name'] != env['GITHUB_REPOSITORY']
+                  or run['display_title'] != f"Tether {env['VERSION']} {env['CHANNEL']}"):
+              raise SystemExit('Not a failed release matrix for this branch, version and channel')
+          passed = {job['name'] for job in api('/jobs')['jobs'] if job['conclusion'] == 'success'}
+          required = {'Version alignment', 'Build pinned Codeg web runtime', 'package-windows-x64',
+                      'package-macos-arm64', 'package-macos-x64', 'package-linux-x64', 'package-linux-arm64'}
+          if not required <= passed:
+              raise SystemExit('Cannot resume a partial or untested build')
+          sha = run['head_sha']
+          subprocess.run(['git', 'merge-base', '--is-ancestor', sha, 'HEAD'], check=True)
+          subprocess.run(['git', 'diff', '--quiet', sha, 'HEAD', '--', '.',
+                          ':(exclude).github/workflows/release-matrix.yml', ':(exclude).github/workflows/backlog.md',
+                          ':(exclude)tests/test_release_workflow_validation.py', ':(exclude)tests/backlog.md'], check=True)
+          print(f'Reusing verified packages from run {source}, commit {sha}')
+          PY
 
   build-codeg-web:
+    if: inputs.reuse_run_id == ''
     name: Build pinned Codeg web runtime
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -411,7 +455,11 @@ jobs:
 
   assemble-draft:
     name: Manifest and draft release
-    needs: [build-codeg-web, package]
+    needs: [preflight, build-codeg-web, package]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      (needs.package.result == 'success' ||
+       (inputs.reuse_run_id != '' && needs.build-codeg-web.result == 'skipped' && needs.package.result == 'skipped'))
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
@@ -424,12 +472,25 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.11'
-      - name: Install the manifest signing dependency
-        run: python -m pip install --disable-pip-version-check 'cryptography>=42,<50'
+      - name: Install and check release runtime dependencies
+        run: |
+          python -m pip install --disable-pip-version-check -e . 'cryptography>=42,<50' 'PyYAML==6.0.2'
+          python -c "import tether.updates, yaml"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: tether-${{ env.VERSION }}-*
           path: .release-inputs
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.reuse_run_id || github.run_id }}
+      - name: Confirm installer signing mode before assembly
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          records = list(Path('.release-inputs').rglob('signing-status.json'))
+          if len(records) != 5 or any(json.loads(p.read_text())['sign_requested'] != (os.environ['SIGN'] == '1') for p in records):
+              raise SystemExit('Incomplete packages or mismatched signing mode')
+          PY
       - name: Download and verify pinned nFPM
         shell: bash
         run: |
@@ -459,6 +520,8 @@ jobs:
         with:
           name: tether-pinned-codeg-web
           path: .release-codeg-web
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.reuse_run_id || github.run_id }}
       - name: Build APP, Node and plugin ZIPs and sign the combined manifest
         env:
           TETHER_RELEASE_PRIVATE_KEY: ${{ secrets.TETHER_RELEASE_PRIVATE_KEY }}
@@ -466,7 +529,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install 'PyYAML==6.0.2'
           mkdir -p release-assets
           python scripts/hydrate_herdr_runtime.py
           x64_deb="$(find .release-inputs -type f -name "Tether-node-runtime-$VERSION-linux-x64.deb" -print -quit)"
