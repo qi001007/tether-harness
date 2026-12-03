@@ -153,6 +153,7 @@ def native_home(tmp_path):
     server.sse_finish.set()
     server.shutdown()
     thread.join(timeout=2)
+    server.server_close()
 
 
 def test_sse_stream_delivers_chunks_without_eof_buffering_and_closes(native_home):
@@ -530,36 +531,28 @@ def test_status_distinguishes_missing_descriptor_and_unreachable_host(tmp_path):
     assert NativeSurface(tmp_path).status() == {"available": False, "reason": "host_unreachable"}
 
 
-def test_active_profile_requires_profile_metadata_and_live_host_pid(tmp_path, monkeypatch):
-    home = tmp_path
+def test_active_profile_requires_profile_metadata_and_live_host_pid(native_home, monkeypatch):
+    home, port, _server = native_home
     path = home / "storages" / "tether" / "native-surface.json"
-    path.parent.mkdir(parents=True)
-    # NativeSurface only trusts a descriptor whose host is actually listening,
-    # so bind a real loopback listener instead of a dangling fixed port.
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        port = listener.getsockname()[1]
-        data = {"version": 1, "pid": 12345, "profile": "work",
-                "origin": f"http://127.0.0.1:{port}",
-                "authenticated_url": f"http://127.0.0.1:{port}/?token=fixture"}
-        path.write_text(json.dumps(data), encoding="utf-8")
-        queried = []
-        monkeypatch.setattr(NativeSurface, "_process_identity_matches",
-                            lambda self, pid, port, **kwargs: queried.append((pid, port)) or (True, "ready"))
-        assert NativeSurface(home).active_profile() == "work"
-        assert queried == [(12345, port), (12345, port)]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(pid=12345, profile="work")
+    path.write_text(json.dumps(data), encoding="utf-8")
+    queried = []
+    monkeypatch.setattr(NativeSurface, "_process_identity_matches",
+                        lambda self, pid, port, **kwargs: queried.append((pid, port)) or (True, "ready"))
+    assert NativeSurface(home).active_profile() == "work"
+    assert queried == [(12345, port), (12345, port)]
 
-        data["pid"] = 2147483646
-        path.write_text(json.dumps(data), encoding="utf-8")
-        monkeypatch.setattr(NativeSurface, "_process_identity_matches",
-                            lambda self, pid, port, **kwargs: (False, "pid_missing"))
-        assert NativeSurface(home).active_profile() is None
+    data["pid"] = 2147483646
+    path.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(NativeSurface, "_process_identity_matches",
+                        lambda self, pid, port, **kwargs: (False, "pid_missing"))
+    assert NativeSurface(home).active_profile() is None
 
-        data["pid"] = 12345
-        data.pop("profile")
-        path.write_text(json.dumps(data), encoding="utf-8")
-        assert NativeSurface(home).active_profile() is None
+    data["pid"] = 12345
+    data.pop("profile")
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert NativeSurface(home).active_profile() is None
 
 
 @pytest.mark.parametrize("path", ["//evil.example/x", "/a/../b", "/a/%2e%2e/b", "https://evil/x"])
