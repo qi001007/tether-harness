@@ -171,14 +171,20 @@ def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, mon
             if suffix == "-mac":
                 name = f"Tether-{version}-{target}.zip"
                 (directory / name).write_bytes(target.encode())
-            files = [{"url": name, "size": len(target), "sha512": "fixture"}]
+            checksum = base64.b64encode(hashlib.sha512(target.encode()).digest()).decode("ascii")
+            files = [{"url": name, "size": len(target), "sha512": checksum}]
             (directory / f"{feed}{suffix}.yml").write_text(yaml.safe_dump({"version": version, "files": files}))
 
-    monkeypatch.setattr(sys, "argv", ["assemble_release_manifest", "matrix", "--inputs", str(inputs),
+    notes = tmp_path / "notes.md"
+    notes.write_text("跨设备更新说明\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["assemble_release_manifest", "matrix", "--inputs", str(inputs), "--notes", str(notes),
                                      "--dist", str(dist), "--version", version, "--channel", channel, "--base-url", base])
     assert module.main() == 0
     manifest = json.loads((dist / "tether-update.json").read_bytes())
     release.verify_signature(manifest)
+    assert manifest["release_notes"] == "跨设备更新说明"
+    for suffix in ("", "-linux", "-mac"):
+        assert yaml.safe_load((dist / f"{feed}{suffix}.yml").read_bytes())["releaseNotes"] == manifest["release_notes"]
     assert module.validate(manifest) == []
     assert manifest["components"]["plugin"] == seed["components"]["plugin"]
     plugin_zip = dist / f"tether-plugin-{version}.zip"
@@ -192,7 +198,7 @@ def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, mon
             path = dist / entry["url"].split("/")[-1]
             assert entry["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert len(manifest["components"]["app"]["platforms"]) == 4
-    mac_feed = yaml.safe_load((dist / f"{feed}-mac.yml").read_text())
+    mac_feed = yaml.safe_load((dist / f"{feed}-mac.yml").read_bytes())
     assert {entry["url"] for entry in mac_feed["files"]} == {
         f"Tether-{version}-macos-x64.zip", f"Tether-{version}-macos-arm64.zip"}
     assert f"{module.digest(dist / 'tether-update.json')}  tether-update.json" in (dist / "SHA256SUMS").read_text()

@@ -67,6 +67,7 @@ jobs:
               raise SystemExit(f'invalid version/tag pair: {version!r} {tag!r}')
           print('release tag:', tag)
           PY
+          test -s "docs/release-pipeline/$VERSION.md" || { echo "Missing release notes for $VERSION"; exit 1; }
 
   build-codeg-web:
     name: Build pinned Codeg web runtime
@@ -477,17 +478,15 @@ jobs:
           done
           mv "$RUNNER_TEMP/component-zips"/{*.sh,tether-update.json} release-assets/
           python scripts/assemble_release_manifest.py matrix --inputs .release-inputs --dist release-assets \
+            --notes "docs/release-pipeline/$VERSION.md" \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" --version "$VERSION" --channel "$CHANNEL"
       - name: Upload the draft release (never publishes)
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
-          name: Tether ${{ env.VERSION }} ${{ inputs.channel }} draft
-          body: |
-            Four-desktop-platform and dual-architecture Linux Node ${{ inputs.channel }} draft built from `${{ github.sha }}`.
-            Signing requested: `${{ inputs.sign }}`. See `signing-status.json` per platform.
-            This draft is not published and the Hub is not touched.
+          name: Tether ${{ env.VERSION }} ${{ inputs.channel }}
+          body_path: docs/release-pipeline/${{ env.VERSION }}.md
           draft: true
           prerelease: ${{ inputs.channel == 'preview' }}
           make_latest: false

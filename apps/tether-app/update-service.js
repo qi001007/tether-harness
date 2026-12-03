@@ -606,6 +606,15 @@ class UpdateService {
     }
   }
 
+  electronReleaseDetails() {
+    const channel = this.electronUpdater.channel
+    const notes = this.electronUpdateInfo?.releaseNotes
+    return {
+      channel: channel === 'preview' || channel === 'beta' ? channel : 'stable',
+      ...(typeof notes === 'string' && notes.trim() ? { release_notes: notes.trim() } : {})
+    }
+  }
+
   async status() {
     if (this.electronUpdater) {
       const current = this.app.getVersion()
@@ -627,7 +636,7 @@ class UpdateService {
         latest_version: this.electronUpdateInfo && this.electronUpdateInfo.version || current,
         update_available: !!(this.electronUpdateInfo && this.electronUpdateInfo.version && this.electronUpdateInfo.version !== current),
         prepared: this.electronDownloaded ? [...this.preparedIds].map(prepared_id => ({ prepared_id })) : [],
-        restart_required: false, source: 'electron-updater'
+        restart_required: false, source: 'electron-updater', ...this.electronReleaseDetails()
       }
       let lastResult = this.electronLastResult
       try {
@@ -667,7 +676,7 @@ class UpdateService {
     }
     const latest = this.electronUpdateInfo?.version || current
     return { ok: true, component: 'app', current_version: current, latest_version: latest,
-      update_available: latest !== current, source: 'electron-updater',
+      update_available: latest !== current, source: 'electron-updater', ...this.electronReleaseDetails(),
       checked_at: new Date().toISOString(), prepared: [...this.preparedIds].map(prepared_id => ({ prepared_id })) }
   }
 
@@ -931,7 +940,7 @@ class UpdateService {
       this.assertElectronPrepared(preparedId)
       return { ok: true, component: 'app', prepared_id: preparedId, prepared: [{ prepared_id: preparedId }],
         current_version: this.app.getVersion(), latest_version: this.electronUpdateInfo.version,
-        update_available: true, downloaded: true, source: 'electron-updater' }
+        update_available: true, downloaded: true, source: 'electron-updater', ...this.electronReleaseDetails() }
     }
     const lastResultPath = path.join(this.app.getPath('userData'), 'update-result.json')
     try { fs.unlinkSync(lastResultPath) } catch (_) { /* no previous result */ }

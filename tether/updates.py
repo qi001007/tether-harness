@@ -289,6 +289,18 @@ def _semver(value: Any) -> tuple[int, int, int, tuple[str, ...]]:
     return major, minor, patch, prerelease
 
 
+def _tree_path(path: Path) -> Path:
+    """A venv snapshot can exceed MAX_PATH even when its root is short."""
+    if os.name != "nt":
+        return path
+    absolute = os.path.abspath(path)
+    if absolute.startswith("\\\\?\\"):
+        return Path(absolute)
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
+
+
 def _long_path(path: Path) -> Path:
     """Expand Windows 8.3 components without resolving links in the path."""
     if os.name != "nt":
@@ -2112,7 +2124,7 @@ class UpdateManager:
             snapshot = backup_dir / "venv"
             if str(prefix) != recorded_prefix or snapshot.is_symlink() or not (snapshot / "pyvenv.cfg").is_file():
                 return False
-            self._restore_directory(snapshot, prefix)
+            self._restore_directory(_tree_path(snapshot), _tree_path(prefix))
             return True
         except (OSError, UpdateError):
             return False
@@ -2873,7 +2885,7 @@ class UpdateManager:
                 "id": prepared_id, "component": "node", "from_version": record["from_version"],
                 "to_version": record["to_version"], "state": "committed",
             }, indent=2).encode("utf-8"))
-            shutil.rmtree(backup_dir)
+            shutil.rmtree(_tree_path(backup_dir))
             shutil.rmtree(prepared_dir, ignore_errors=True)
             shutil.rmtree(path.parent)
             return {"ok": True, "component": "node", "prepared_id": prepared_id,
@@ -2934,7 +2946,7 @@ class UpdateManager:
             if prepared_dir.is_symlink():
                 raise UpdateError("transaction_path_invalid")
             shutil.rmtree(prepared_dir, ignore_errors=True)
-            shutil.rmtree(self.state_dir / "backups" / "node" / prepared_id, ignore_errors=True)
+            shutil.rmtree(_tree_path(self.state_dir / "backups" / "node" / prepared_id), ignore_errors=True)
             shutil.rmtree(path.parent)
             return {"ok": True, "component": "node", "prepared_id": prepared_id,
                     "from_version": record["from_version"], "version": record["to_version"],
@@ -3020,7 +3032,7 @@ class UpdateManager:
                                    (json.dumps(transaction, indent=2) + "\n").encode("utf-8"))
             if requirements:
                 prefix = self._source_venv()
-                shutil.copytree(prefix, backup_dir / "venv", symlinks=True,
+                shutil.copytree(_tree_path(prefix), _tree_path(backup_dir / "venv"), symlinks=True,
                                 ignore=shutil.ignore_patterns("__pycache__"))
                 transaction["python_venv"] = str(prefix)
                 transaction["stage"] = "installing_dependencies"

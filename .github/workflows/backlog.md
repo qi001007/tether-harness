@@ -1,4 +1,5 @@
 # 变更记录
+- 2026-12-03 发布前检查版本说明，Windows 等待无控制台入口退出。GitHub 与安装包采用同一份更新说明。
 
 - 2026-11-29 · `release-candidate/vX.Y.Z` 验签通过后也创建或刷新 stable 草稿，候选 ZIP 仍保留为 Actions 产物。Preview 草稿沿用桌面发布流程。
 - 2026-11-27 · 发布矩阵增加原生 Linux ARM64 Node，装配签名清单。

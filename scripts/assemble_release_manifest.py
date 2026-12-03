@@ -198,13 +198,16 @@ def mirror_capacity(manifest: dict) -> list[str]:
     return notes
 
 
-def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_url: str) -> dict:
+def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_url: str, notes: str) -> dict:
     """Collect native installers and both Node architectures beside the component ZIPs."""
     import shutil
     import yaml
 
     seed = json.loads((output / "tether-update.json").read_text(encoding="utf-8"))
     verify_signature(seed)
+    if not notes or len(notes) > 16000:
+        raise ValueError("release notes must contain 1 to 16000 characters")
+    seed["release_notes"] = notes
     plugin_version = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))["components"]["plugin"]
     mac_feeds = []
     feed = "latest" if channel == "stable" else channel
@@ -258,6 +261,15 @@ def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_
                 Path(file["url"]).name == file["url"] and file.get("sha512")
                 and (output / file["url"]).is_file() for file in metadata["files"])):
             raise ValueError(f"incomplete Electron update feed: {feed}{suffix}.yml")
+        for item in metadata["files"]:
+            package = output / item["url"]
+            with package.open("rb") as stream:
+                checksum = base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode("ascii")
+            if item["sha512"] != checksum or item.get("size", package.stat().st_size) != package.stat().st_size:
+                raise ValueError(f"update feed does not match installer: {package.name}")
+        metadata["releaseNotes"] = notes
+        (output / f"{feed}{suffix}.yml").write_text(
+            yaml.safe_dump(metadata, sort_keys=False, allow_unicode=True), encoding="utf-8")
     assembled = assemble(output, version, plugin_version, channel, base_url, frozen_plugin=seed["components"]["plugin"])
     debian = assembled["components"]["node"].get("debian", {})
     if set(debian) != {"amd64", "arm64"}:
@@ -288,6 +300,7 @@ def main() -> int:
     build.add_argument("--out", required=True)
     matrix = sub.add_parser("matrix", help="assemble and sign the matrix draft")
     matrix.add_argument("--inputs", type=Path, required=True)
+    matrix.add_argument("--notes", type=Path, required=True)
     matrix.add_argument("--dist", type=Path, required=True)
     matrix.add_argument("--base-url", required=True)
     matrix.add_argument("--version", required=True)
@@ -299,7 +312,8 @@ def main() -> int:
     if args.command == "matrix":
         from scripts.build_release import release_private_key
 
-        manifest = collect_matrix(args.inputs, args.dist, args.version, args.channel, args.base_url)
+        manifest = collect_matrix(args.inputs, args.dist, args.version, args.channel, args.base_url,
+                                  args.notes.read_text(encoding="utf-8-sig").strip())
         key = release_private_key()
         if key is None:
             raise SystemExit("TETHER_RELEASE_PRIVATE_KEY is required")

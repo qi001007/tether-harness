@@ -332,7 +332,7 @@ try {
     let probePrefix = ''
     let removedProbe = ''
     let beforeInstallTemp = null
-    const updateInfo = { version: '0.5.6', files: [
+    const updateInfo = { version: '0.5.6', releaseNotes: '设备更新说明', files: [
       { url: 'https://example.test/tether.exe', size: 1000, sha512: 'fixture-sha512' },
       { url: 'https://example.test/secondary.exe', size: 2000 }
     ] }
@@ -402,11 +402,16 @@ try {
       assert.equal(finishDownload, undefined)
       freeBytes = 2n * 3000n + reserveBytes
       downloadGate = new Promise(resolve => { finishDownload = resolve })
-      assert.equal((await packagedService.check()).update_available, true)
+      const offered = await packagedService.check()
+      assert.equal(offered.update_available, true)
+      assert.equal(offered.channel, 'preview')
+      assert.equal(offered.release_notes, '设备更新说明')
+      assert.equal((await packagedService.status()).release_notes, offered.release_notes)
       assert.equal(updater.autoInstallOnAppQuit, false, 'an incomplete package cannot install on exit')
       const preparing = packagedService.prepare()
       finishDownload()
       const background = await preparing
+      assert.equal(background.release_notes, offered.release_notes)
       assert.equal(downloadCalls, 1, 'one-click joins the automatic download')
       assert.equal(installCalls.length, 0)
       assert.equal(updater.autoInstallOnAppQuit, true)
