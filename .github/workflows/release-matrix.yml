@@ -59,7 +59,9 @@ jobs:
         with:
           python-version: '3.11'
       - name: Check APP, Node and plugin version alignment
-        run: python scripts/release_pipeline.py status --expect "$VERSION"
+        run: |
+          test -f scripts/release_pipeline.py || { echo "Select the versioned product branch as the workflow ref"; exit 1; }
+          python scripts/release_pipeline.py status --expect "$VERSION"
       - name: Check the tag shape
         shell: bash
         run: |
@@ -543,6 +545,7 @@ jobs:
             --notes "docs/release-pipeline/$VERSION.md" \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" --version "$VERSION" --channel "$CHANNEL"
       - name: Upload the draft release (never publishes)
+        id: draft
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ env.TAG }}
@@ -555,3 +558,14 @@ jobs:
           overwrite_files: true
           fail_on_unmatched_files: true
           files: release-assets/*
+      - name: Confirm the uploaded draft points to this build
+        env:
+          GITHUB_PAT_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.release_pipeline import confirm_draft_target
+          confirm_draft_target(os.environ['GITHUB_REPOSITORY'], int(os.environ['DRAFT_ID']),
+                               os.environ['TAG'], os.environ['GITHUB_SHA'])
+          PY
