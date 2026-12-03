@@ -83,7 +83,7 @@ test('device update buttons submit in parallel and suppress a duplicate click in
     calls.push({ url, body: JSON.parse(options.body) })
     return new Promise((resolve) => resolvers.push(resolve))
   }
-  const render = (deviceId, originProduct, busy = false, job = null, available = true) => {
+  const render = (deviceId, originProduct, busy = false, job = null, available = true, deviceProgress = null) => {
     const state = [{ update_available: available, target_version: '0.5.12' }, job, '', false, false]
     let index = 0
     const React = {
@@ -94,7 +94,7 @@ test('device update buttons submit in parallel and suppress a duplicate click in
     const h = (type, props, ...children) => ({ type, props, children })
     const rendered = MinimalUpdateButton({ React, h, api, deviceId, localDeviceId: 'DESKTOP-LOCAL',
       host: { kind: 'app', hubConfig: () => ({ url: 'https://hub.example/' }) }, C: {},
-      originProduct, triggerLabel: '一键更新', busy, alwaysVisible: true })
+      originProduct, triggerLabel: '一键更新', busy, alwaysVisible: true, deviceProgress })
     const buttons = rendered?.children.filter((item) => item?.type === 'button') || []
     assert.ok(buttons.length <= 1)
     return { button: buttons[0], state }
@@ -123,6 +123,10 @@ test('device update buttons submit in parallel and suppress a duplicate click in
   const inProgress = render('SERVER', 'node', true, { job_id: 'job', status: 'downloading' }, false)
   assert.equal(inProgress.button.props['aria-label'], '查看更新状态')
   assert.equal(inProgress.button.props.disabled, false)
+  const download = { job_id: 'job', status: 'downloading', progress: { percent: 20 } }
+  const live = { phase: 'downloading', percent: 7 }
+  assert.equal(render('SERVER', 'node', true, download, false, live).button.props.title, '下载更新包 7%')
+  assert.match(render('SERVER', 'node', true, { ...download, status: 'applying' }, false, live).button.props.title, /20%$/)
   const claimedLaptop = render('LAPTOP-01', 'app', true)
   assert.equal(claimedLaptop.button.props.disabled, true)
   await claimedLaptop.button.props.onClick()

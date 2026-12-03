@@ -176908,9 +176908,9 @@ function createSettingsPanel(React6) {
         h3("button", {
           type: "button",
           onClick: onRestartNode,
-          disabled: !device.online,
-          style: { ...secondary, display: "inline-flex", alignItems: "center", gap: 6, opacity: device.online ? 1 : 0.5, cursor: device.online ? "pointer" : "default" }
-        }, Glyph ? h3(Glyph, { name: "refresh", size: 14 }) : null, "\u91CD\u542F Node")
+          disabled: !device.online && !device.recovery,
+          style: { ...secondary, display: "inline-flex", alignItems: "center", gap: 6, opacity: device.online || device.recovery ? 1 : 0.5, cursor: device.online || device.recovery ? "pointer" : "default" }
+        }, Glyph ? h3(Glyph, { name: "refresh", size: 14 }) : null, device.online ? "\u91CD\u542F Node" : device.recovery === "resume" ? "\u6062\u590D\u672C\u673A\u8282\u70B9" : "\u542F\u52A8 Node")
       )
     );
     const versionRows = [
@@ -176979,6 +176979,7 @@ function createSettingsPanel(React6) {
       const action = row.updateAction || (row.running ? h3("span", {
         title: row.progressText || "\u66F4\u65B0\u4E2D",
         "aria-label": row.progressText || "\u66F4\u65B0\u4E2D",
+        className: "tether-spin",
         style: { display: "grid", placeItems: "center", color: blue }
       }, Glyph ? h3(Glyph, { name: "refresh", size: 15 }) : null) : row.error ? h3("button", {
         type: "button",
@@ -176987,7 +176988,7 @@ function createSettingsPanel(React6) {
         "aria-label": "\u91CD\u8BD5",
         className: "tether-hover",
         style: { width: 28, height: 28, display: "grid", placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: danger, cursor: "pointer" }
-      }, Glyph ? h3(Glyph, { name: "refresh", size: 14 }) : "!") : row.available && row.online ? h3("button", {
+      }, Glyph ? h3(Glyph, { name: "refresh", size: 14 }) : "!") : row.available && (row.online || row.local) ? h3("button", {
         type: "button",
         onClick: () => update && update.onUpdate(row),
         title: "\u66F4\u65B0",
@@ -177015,7 +177016,7 @@ function createSettingsPanel(React6) {
           { style: { flex: "1 1 auto", minWidth: 0, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" } },
           h3("span", { style: { fontSize: 13, color: ink, fontWeight: "var(--tether-strong, 500)", flex: "0 0 auto", maxWidth: "42%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, row.name || "\u2014"),
           chips,
-          row.updateReason ? h3("span", { style: { color: mute, fontSize: 11, flex: "1 0 100%" } }, row.updateReason) : null,
+          !row.running && row.updateReason ? h3("span", { style: { color: mute, fontSize: 11, flex: "1 0 100%" } }, row.updateReason) : null,
           row.running && row.progressText ? h3("span", { style: { color: mute, fontSize: 11, flex: "1 0 100%" } }, row.progressText) : null
         ),
         h3("span", { style: { width: 28, flex: "0 0 28px", display: "grid", placeItems: "center" } }, action)
@@ -177048,7 +177049,13 @@ function createSettingsPanel(React6) {
           style: { marginLeft: "auto", width: 28, height: 28, display: "grid", placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: sub, cursor: update && update.refreshing ? "default" : "pointer" }
         }, Glyph ? h3("span", { className: update && update.refreshing ? "tether-spin" : "", style: { display: "grid", placeItems: "center" } }, h3(Glyph, { name: "refresh", size: 16 })) : "\u21BB")
       ),
-      updateGroups.length ? updateGroups : h3("div", { style: { fontSize: 12, color: mute } }, "\u6CA1\u6709\u5DF2\u8FDE\u63A5\u7684\u8BBE\u5907")
+      updateGroups.length ? updateGroups : h3("div", { style: { fontSize: 12, color: mute } }, "\u6CA1\u6709\u5DF2\u8FDE\u63A5\u7684\u8BBE\u5907"),
+      update?.release && h3(
+        "section",
+        { key: update.release.version, className: "tether-view-enter", style: { display: "grid", gap: 8 } },
+        groupTitle(update.release.version + " \u66F4\u65B0\u8BF4\u660E"),
+        h3("div", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 12.5, lineHeight: 1.65, color: sub, background: panel, padding: 14, borderRadius: 10 } }, update.release.notes)
+      )
     );
     const uninstallSection = h3(
       "div",
@@ -189299,6 +189306,16 @@ function selectVisibleNotices(notices, dismissedKeys) {
     else banners.push(notice);
   }
   return { banners, modals, toasts };
+}
+function settingsReleaseNotes(app, meta, installedVersion) {
+  const current2 = String(installedVersion || app?.current_version || "").trim();
+  const confirmed = app?.update_available && !app.check_error && !app.stale && !app.from_cache;
+  const version = String(confirmed && app.latest_version || current2).trim();
+  if (!version) return null;
+  const sameChannel = !app?.channel || !meta?.channel || app.channel === meta.channel;
+  const matching = sameChannel && version === String(meta?.latest_version || meta?.version || "").trim();
+  const notes = confirmed && app.latest_version === version && String(app.release_notes || "").trim() || matching && String(meta.release_notes || "").trim();
+  return notes ? { version, notes } : null;
 }
 function resolveUpdateNotesModalState({
   updateInfo = null,
@@ -204629,6 +204646,7 @@ function beginDeviceUpdate(authority, deviceId) {
   return () => startingUpdates.delete(key);
 }
 function currentDeviceUpdateJob(summary, job) {
+  if (!job?.job_id || !job.status) return null;
   const target = summary?.target_version;
   if (summary?.update_available === true && typeof target === "string" && target && typeof job?.target_version === "string" && job.target_version && job.target_version !== target && ["error", "failed", "cancelled"].includes(job.status)) return null;
   return job;
@@ -204912,7 +204930,7 @@ async function fetchApiJson(path, init = {}, { activeBase, apiBaseList, pinnedBa
       error.base = "native-session";
       throw error;
     }
-    return { base: "native-session", data };
+    return { base: "native-session", data: response.body === null ? null : data };
   }
   const hasPinnedBase = pinnedBase !== void 0 && pinnedBase !== null;
   const ordered = hasPinnedBase ? [pinnedBase] : [activeBase, ...(apiBaseList || []).filter((base) => base !== activeBase)];
@@ -205143,7 +205161,9 @@ function MinimalUpdateButton({
   disabled = false,
   busy = false,
   alwaysVisible = false,
-  onJobChange
+  onJobChange,
+  refreshKey,
+  deviceProgress
 }) {
   const apiRef = React6.useRef(api2);
   apiRef.current = api2;
@@ -205151,19 +205171,21 @@ function MinimalUpdateButton({
   const doneJobRef = React6.useRef("");
   const [summary, setSummary] = React6.useState(null);
   const [storedJob, setJob] = React6.useState(null);
-  const job = currentDeviceUpdateJob(summary, storedJob);
+  const observedJob = currentDeviceUpdateJob(summary, storedJob);
   const [error, setError] = React6.useState("");
   const [detailsOpen, setDetailsOpen] = React6.useState(false);
   const [submitting, setSubmitting] = React6.useState(false);
   const hubUrl = (host && typeof host.hubConfig === "function" ? (host.hubConfig() || {}).url : "") || (host && host.kind === "app" ? "native-hub" : "") || (host && typeof host.apiBase === "function" ? host.apiBase() : "");
   const originProduct = requestedOriginProduct || (host && host.kind === "dsh" ? "plugin" : "app");
+  const job = observedJob && ["done", "error", "failed", "cancelled"].includes(observedJob.status) && !updateJobStartedHere(hubUrl, deviceId, observedJob.job_id) ? null : observedJob;
   const jobChangeRef = React6.useRef(onJobChange);
   jobChangeRef.current = onJobChange;
   const notifyJobChange = (next2) => {
     if (typeof jobChangeRef.current === "function") jobChangeRef.current(next2);
   };
+  const showsJob = (next2) => next2 && (updateJobStartedHere(hubUrl, deviceId, next2.job_id) || refreshKey !== void 0 && deviceId !== localDeviceId && !["done", "error", "failed", "cancelled"].includes(next2.status));
   const notifyObservedJob = (next2) => {
-    notifyJobChange(next2 && updateJobStartedHere(hubUrl, deviceId, next2.job_id) ? next2 : null);
+    notifyJobChange(showsJob(next2) ? next2 : null);
   };
   const devicePath = deviceId ? "/api/devices/" + encodeURIComponent(deviceId) : "";
   const scopeRef = React6.useRef(null);
@@ -205199,7 +205221,7 @@ function MinimalUpdateButton({
         if (cancelled) return;
         setSummary(data || null);
         setError("");
-        if (data && data.job) {
+        if (data && Object.hasOwn(data, "job")) {
           const current2 = currentDeviceUpdateJob(data, data.job);
           setJob(current2);
           notifyObservedJob(current2);
@@ -205228,7 +205250,7 @@ function MinimalUpdateButton({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [hubUrl, devicePath, originProduct]);
+  }, [hubUrl, devicePath, originProduct, refreshKey]);
   React6.useEffect(() => {
     if (!hubUrl || !devicePath || !job || ["done", "error", "failed", "cancelled"].includes(job.status)) return void 0;
     let cancelled = false;
@@ -205288,7 +205310,7 @@ function MinimalUpdateButton({
     };
   }, [hubUrl, devicePath, job && job.job_id, job && job.status, summary?.target_version, summary?.update_available]);
   const start2 = async () => {
-    if (disabled || busy || job && job.status !== "done") return;
+    if (disabled || busy || !available || job && job.status !== "done") return;
     const release = beginDeviceUpdate(hubUrl, deviceId);
     if (!release) return;
     const startScope = { deviceId, hubUrl, originProduct };
@@ -205349,15 +205371,17 @@ function MinimalUpdateButton({
     }
   };
   if (!hubUrl || !devicePath) return null;
-  const available = !!(summary && summary.update_available);
-  if (job && !updateJobStartedHere(hubUrl, deviceId, job.job_id)) return null;
-  if (!available && !job && !alwaysVisible) return null;
+  const available = summary?.update_available === true && job?.status !== "done";
+  if (job && !showsJob(job)) return null;
+  if (!available && !job && !(alwaysVisible && !summary)) return null;
   const jobFailed = !!(job && ["error", "failed", "cancelled"].includes(job.status));
-  const percent2 = Math.max(0, Math.min(100, Number(job && job.progress && job.progress.percent) || 0));
+  const liveDownload = job?.status === "downloading" && deviceProgress?.phase === "downloading";
+  const progress2 = liveDownload ? deviceProgress : job?.progress;
+  const percent2 = Math.max(0, Math.min(100, Math.round(Number(progress2?.percent) || 0)));
   const statusText = job ? job.progress && job.progress.step || labels[job.status] || "\u66F4\u65B0\u4E2D" : "\u51C6\u5907\u66F4\u65B0";
   const activeJob = !!(job && !["done", "error", "failed", "cancelled"].includes(job.status));
   const hasOpenJob = !!(job && job.status !== "done");
-  const statusLabel = jobFailed ? "\u66F4\u65B0\u5931\u8D25" : activeJob ? statusText + " " + percent2 + "%" : statusText;
+  const statusLabel = liveDownload ? updateProgressText(progress2) : jobFailed ? "\u66F4\u65B0\u5931\u8D25" : activeJob ? statusText + " " + percent2 + "%" : statusText;
   const progressRing = (value, color2) => {
     const radius = 6;
     const circumference = 2 * Math.PI * radius;
@@ -205446,27 +205470,18 @@ function MinimalUpdateButton({
       }, "\u91CD\u8BD5") : null
     )
   )) : null;
-  const restoreDetails = hasOpenJob && !available && !detailsOpen ? h3("button", {
-    type: "button",
-    onClick: () => setDetailsOpen(true),
-    "aria-label": "\u67E5\u770B\u66F4\u65B0\u72B6\u6001",
-    title: statusLabel,
-    className: "tether-hover",
-    style: { width: 28, height: 28, display: "grid", placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: jobFailed ? C2.red : C2.sub, cursor: "pointer", flex: "0 0 auto" }
-  }, jobFailed ? Glyph ? h3(Glyph, { name: "refresh", size: 15 }) : "!" : progressRing(percent2, C2.blue)) : null;
   return h3(
     "div",
     { style: { display: "contents" } },
-    available || alwaysVisible ? h3("button", {
+    hasOpenJob || available || alwaysVisible && !summary ? h3("button", {
       type: "button",
-      disabled: disabled || submitting || busy && !hasOpenJob,
-      title: hasOpenJob ? statusLabel : "\u66F4\u65B0\u5230 " + (summary && summary.target_version || "\u6700\u65B0\u7248\u672C"),
-      "aria-label": hasOpenJob ? "\u67E5\u770B\u66F4\u65B0\u72B6\u6001" : "\u66F4\u65B0\u5230\u6700\u65B0\u7248\u672C",
+      disabled: submitting || !hasOpenJob && (disabled || busy || !available),
+      title: hasOpenJob ? statusLabel : available ? "\u66F4\u65B0\u5230 " + (summary.target_version || "\u6700\u65B0\u7248\u672C") : "\u68C0\u67E5\u66F4\u65B0\u4E2D",
+      "aria-label": hasOpenJob ? "\u67E5\u770B\u66F4\u65B0\u72B6\u6001" : available ? "\u66F4\u65B0\u5230\u6700\u65B0\u7248\u672C" : "\u68C0\u67E5\u66F4\u65B0\u4E2D",
       onClick: hasOpenJob ? () => setDetailsOpen(true) : start2,
       className: "tether-hover",
       style: { width: 28, height: 28, display: "grid", placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: jobFailed ? C2.red : C2.sub, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1, flex: "0 0 auto" }
     }, hasOpenJob && activeJob ? progressRing(percent2, jobFailed ? C2.red : C2.blue) : Glyph ? h3(Glyph, { name: hasOpenJob ? "refresh" : "download", size: 15 }) : hasOpenJob ? "\u2197" : "\u2193") : null,
-    restoreDetails,
     overlay
   );
 }
@@ -210974,8 +210989,11 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       setUpdateToastRaw(normalizeToastValue(value, level));
     }, []);
     const [showAppSettings, setShowAppSettings] = React6.useState(() => standaloneWindowKind === "settings");
+    const [settingsSection, setSettingsSection] = React6.useState(() => standaloneSection || "general");
+    const readingUpdateNotes = standaloneWindowKind === "settings" && settingsSection === "update";
     const [showHub, setShowHub] = React6.useState(false);
     const [desktopAppVersion, setDesktopAppVersion] = React6.useState("");
+    const [localNodeRecovery, setLocalNodeRecovery] = React6.useState("");
     const [desktopPlatform, setDesktopPlatform] = React6.useState("");
     const [desktopControllerUrl, setDesktopControllerUrl] = React6.useState("");
     const [clientBootstrap, setClientBootstrap] = React6.useState(() => normalizeClientBootstrapPayload(null));
@@ -211023,6 +211041,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       Promise.resolve(host.appInfo()).then((info) => {
         if (!active2 || !info) return;
         if (typeof info.version === "string") setDesktopAppVersion(info.version);
+        setLocalNodeRecovery(info.localNodeRecovery || "");
         if (typeof info.platform === "string") setDesktopPlatform(info.platform);
         const ctrlUrl = typeof info.controller === "string" && info.controller ? info.controller : info.services && typeof info.services.remoteUrl === "string" ? info.services.remoteUrl : "";
         if (ctrlUrl) setDesktopControllerUrl(ctrlUrl);
@@ -211033,7 +211052,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       };
     }, [host]);
     React6.useEffect(() => {
-      if (standaloneWindowKind) return void 0;
+      if (standaloneWindowKind && !readingUpdateNotes) return void 0;
       let alive = true;
       const applyBootstrapData = (data) => {
         if (!alive || !data || typeof data !== "object") return false;
@@ -211070,7 +211089,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       };
       const bootTimer = setTimeout(() => {
         void pullBootstrap();
-      }, 1200);
+      }, readingUpdateNotes ? 0 : 1200);
       const intervalTimer = setInterval(() => {
         void pullBootstrap();
       }, 5 * 60 * 1e3);
@@ -211079,7 +211098,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         clearTimeout(bootTimer);
         clearInterval(intervalTimer);
       };
-    }, [host, standaloneWindowKind, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.channel]);
+    }, [host, standaloneWindowKind, readingUpdateNotes, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.latest_version, updateInfo?.app?.channel]);
     const deviceSnapshot = state || hubUnavailableLocalState(state, appLocalDevice, desktopPlatform);
     const [localDsh, setLocalDsh] = React6.useState(null);
     const [dshBusy, setDshBusy] = React6.useState("");
@@ -211129,7 +211148,6 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     accountAvatarRef.current = accountAvatar;
     const accountPendingRef = React6.useRef(null);
     const [windowMaximized, setWindowMaximized] = React6.useState(false);
-    const [settingsSection, setSettingsSection] = React6.useState(() => standaloneSection || "general");
     const permissionsVisible = showAppSettings && settingsSection === "permissions";
     const permissionsVisibleRef = React6.useRef(false);
     permissionsVisibleRef.current = permissionsVisible;
@@ -212060,7 +212078,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     }, [deviceId, !!(state && state.devices && state.devices.find((item) => item.device_id === deviceId)?.online)]);
     const runningUpdateKey = Object.keys(updateRuns).filter((key) => updateRuns[key] && updateRuns[key].state === "running").sort().join("|");
     React6.useEffect(() => {
-      if (!showUpdate) return void 0;
+      if (!showUpdate && !runningUpdateKey) return void 0;
       let alive = true;
       const devicesNow = () => stateRef.current && stateRef.current.devices || [];
       const targets = () => {
@@ -212093,13 +212111,14 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           return true;
         });
       };
+      let polling = false;
       const poll = async () => {
-        for (const [component, scope] of targets()) {
-          if (!alive) return;
-          try {
-            await loadUpdateInfo(component, "status", void 0, scope);
-          } catch (_2) {
-          }
+        if (!alive || polling) return;
+        polling = true;
+        try {
+          await Promise.allSettled(targets().map(([component, scope]) => loadUpdateInfo(component, "status", void 0, scope)));
+        } finally {
+          polling = false;
         }
       };
       poll();
@@ -215839,9 +215858,8 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       const fallbackVersion = (caps, component) => component === "app" ? caps.app_version : component === "plugin" ? caps.plugin_version : caps.node_version;
       const makeRow = (item, local, product2) => {
         const caps = item && item.capabilities || {};
-        const nodeUpdateManaged = caps.node_self_update_enabled === false || local && product2 === "desktop" && windowsAppUpdateAdoptsNode(host, item.platform, updateInfo.app);
         const hasApp = hasInstalledApp(caps);
-        const appUpdateUnavailable = caps.app_update_owner === "electron_updater" && caps.app_update_bridge_available !== true;
+        const appUpdateUnavailable = !local && caps.app_update_owner === "electron_updater" && caps.app_update_bridge_available !== true;
         const components = local ? product2 === "desktop" ? ["app", "node"] : ["plugin"] : [...hasApp ? ["app"] : [], ...caps.node_version ? ["node"] : []];
         const updateOrigin = local ? "" : deviceUpdateOrigin(caps);
         const infos = components.map((component) => scopedInfo(item.device_id, component));
@@ -215854,8 +215872,9 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         const run = updateRuns[key];
         const appInfo = scopedInfo(item.device_id, "app");
         const appQuarantined = updatePayloadQuarantined("app", appInfo);
-        const nodeOrigin = caps.node_self_update_enabled !== false && caps.node_version ? "node" : "";
-        const remoteOrigin = !local ? nodeOrigin || (hasApp && !appQuarantined && !appUpdateUnavailable ? "app" : "") || deviceUpdateOrigin(caps) : "";
+        const nodeOrigin = caps.node_self_update_enabled !== false && caps.node_version && !["app_installer", "bundle_installer"].includes(caps.node_update_owner) ? "node" : "";
+        const appCheckFailed = !!(appInfo.check_error || updateErrors.devices[item.device_id]?.app);
+        const remoteOrigin = !local ? hasApp && !appQuarantined && !appUpdateUnavailable && !appCheckFailed ? "app" : nodeOrigin : "";
         const updateAction2 = !local && remoteOrigin ? h3(MinimalUpdateButton, {
           React: React6,
           h: h3,
@@ -215871,7 +215890,8 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           C: C2,
           Glyph,
           originProduct: remoteOrigin,
-          alwaysVisible: true,
+          refreshKey: updateRefreshing,
+          deviceProgress: updateProgressFor(infos),
           disabled: !item.online,
           busy: run?.state === "running",
           onJobChange: (job) => trackDeviceUpdateJob(key, job)
@@ -215882,13 +215902,13 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           local,
           product: product2,
           name: item.name || item.device_id,
-          online: local ? true : !!item.online,
+          online: !!item.online,
           products,
           updateAction: updateAction2,
-          updateReason: appUpdateUnavailable ? "\u8BF7\u5148\u542F\u52A8\u76EE\u6807\u684C\u9762 APP \u540E\u518D\u66F4\u65B0" : appQuarantined ? "APP 0.5.14 \u5DF2\u6682\u505C\u5206\u53D1\uFF0C\u7B49 0.5.15 \u4FEE\u590D\uFF1BNode \u53EF\u5355\u72EC\u66F4\u65B0" : !local && !hasApp && !updateOrigin ? "\u6B64\u8BBE\u5907\u5C1A\u672A\u62A5\u544A\u53EF\u7528\u7684 Node \u81EA\u66F4\u65B0\u80FD\u529B" : "",
+          updateReason: local && !item.online ? "\u672C\u673A Node \u79BB\u7EBF\uFF0C\u4ECD\u53EF\u66F4\u65B0\u684C\u9762 APP" : appUpdateUnavailable ? "\u8BF7\u5148\u542F\u52A8\u76EE\u6807\u684C\u9762 APP \u540E\u518D\u66F4\u65B0" : !local && hasApp && appCheckFailed ? nodeOrigin ? "APP \u68C0\u67E5\u5931\u8D25\uFF0C\u5F53\u524D\u4EC5\u53EF\u68C0\u67E5 Node" : "APP \u68C0\u67E5\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u91CD\u8BD5" : appQuarantined ? "APP 0.5.14 \u5DF2\u6682\u505C\u5206\u53D1\uFF0C\u7B49 0.5.15 \u4FEE\u590D\uFF1BNode \u53EF\u5355\u72EC\u66F4\u65B0" : !local && !hasApp && !updateOrigin ? "\u6B64\u8BBE\u5907\u5C1A\u672A\u62A5\u544A\u53EF\u7528\u7684 Node \u81EA\u66F4\u65B0\u80FD\u529B" : "",
           available: (local || !!updateOrigin) && infos.some((info) => info && info.update_available === true && !isUpdateInfoStale(info)),
           running: run?.state === "running",
-          progressText: updateProgressLabel(infos, ""),
+          progressText: updateProgressLabel(infos, "\u6B63\u5728\u66F4\u65B0\u2026"),
           error: run && run.state === "error" ? run.message || "\u66F4\u65B0\u5931\u8D25" : ""
         };
       };
@@ -215896,6 +215916,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         local: localProduct && localTarget ? makeRow(localTarget, true, localProduct) : null,
         devices: devices.filter((item) => item.device_id !== localId && connected.has(item.device_id)).map((item) => makeRow(item, false, "")),
         refreshing: updateRefreshing,
+        release: host.kind === "app" ? settingsReleaseNotes(updateInfo?.app, clientBootstrap.release_meta, desktopAppVersion) : null,
         onRefresh: () => {
           void refreshUpdateCenter(true);
         },
@@ -216152,7 +216173,8 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       device: {
         ...localDeviceRecord,
         device_id: localDeviceRecord.device_id || appLocalDevice || deviceId,
-        online: !!localDeviceRecord.online
+        online: !!localDeviceRecord.online,
+        recovery: localNodeRecovery
       },
       versions: { app: desktopAppVersion || localCaps.app_version, node: localCaps.node_version, plugin: localCaps.plugin_version },
       update: settingsUpdate,
@@ -216194,6 +216216,16 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         const id4 = appLocalDevice || deviceId;
         if (!id4) return;
         try {
+          if (!localDeviceRecord.online && localNodeRecovery) {
+            if (localNodeRecovery === "resume" && !await confirmAction({
+              title: "\u6062\u590D\u672C\u673A\u8282\u70B9",
+              message: "Tether \u5C06\u91CD\u65B0\u6253\u5F00\uFF0C\u5E76\u4F7F\u7528\u539F\u5DE5\u4F5C\u533A\u548C\u6570\u636E\u5E93\u7BA1\u7406\u672C\u673A Node\u3002\u8BF7\u5148\u4FDD\u5B58\u672A\u53D1\u9001\u7684\u5185\u5BB9\u3002",
+              confirmLabel: "\u6062\u590D\u5E76\u91CD\u542F"
+            })) return;
+            await host.recoverLocalNode(id4, localNodeRecovery);
+            await loadState(true);
+            return;
+          }
           await post("/api/devices/" + encodeURIComponent(id4) + "/node/restart", {});
           setNotice("\u5DF2\u8BF7\u6C42\u91CD\u542F\u672C\u673A Node", "success");
         } catch (error) {
@@ -217296,6 +217328,7 @@ function createElectronHost({ apiBase = "" } = {}) {
     ...webHost,
     kind: "app",
     appInfo: () => window.tetherApp.info(),
+    recoverLocalNode: (device, mode) => window.tetherApp.recoverLocalNode(device, mode),
     hubRequest: (request) => window.tetherApp.hubRequest(request),
     sftpRelay: typeof window.tetherApp.sftpRelay === "function" ? (request) => window.tetherApp.sftpRelay(request) : void 0,
     filesRequest: (request) => window.tetherApp.filesRequest(request),

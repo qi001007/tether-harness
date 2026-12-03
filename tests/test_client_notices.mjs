@@ -10,9 +10,22 @@ import {
   normalizeClientBootstrapPayload,
   noticeDismissKey,
   resolveUpdateNotesModalState,
+  settingsReleaseNotes,
   safeNoticeActionUrl,
   selectVisibleNotices,
 } from '../packages/tether-ui/src/client-notices.js'
+
+test('settings keeps matching release notes after install and excludes stale or cross-channel updates', () => {
+  const meta = { channel: 'stable', latest_version: '1.0.1', release_notes: '  节点更新  ' }
+  const app = { channel: 'stable', current_version: '1.0.0', latest_version: '1.0.1', update_available: true }
+  const expected = { version: '1.0.1', notes: '节点更新' }
+  assert.deepEqual(settingsReleaseNotes(app, meta), expected)
+  assert.deepEqual(settingsReleaseNotes(null, meta, '1.0.1'), expected)
+  assert.equal(settingsReleaseNotes({ ...app, from_cache: true }, meta), null)
+  assert.equal(settingsReleaseNotes({ ...app, channel: 'beta' }, meta), null)
+  assert.equal(settingsReleaseNotes(app, { ...meta, latest_version: '1.0.2' }), null)
+  assert.deepEqual(settingsReleaseNotes({ ...app, release_notes: '安装包说明' }, null), { version: '1.0.1', notes: '安装包说明' })
+})
 
 test('compareClientVersions orders releases and prereleases accurately', () => {
   assert.equal(compareClientVersions('0.5.19', '0.5.18'), 1)

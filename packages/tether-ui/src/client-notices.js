@@ -136,6 +136,18 @@ export function selectVisibleNotices(notices, dismissedKeys) {
   return { banners, modals, toasts }
 }
 
+export function settingsReleaseNotes(app, meta, installedVersion) {
+  const current = String(installedVersion || app?.current_version || '').trim()
+  const confirmed = app?.update_available && !app.check_error && !app.stale && !app.from_cache
+  const version = String((confirmed && app.latest_version) || current).trim()
+  if (!version) return null
+  const sameChannel = !app?.channel || !meta?.channel || app.channel === meta.channel
+  const matching = sameChannel && version === String(meta?.latest_version || meta?.version || '').trim()
+  const notes = (confirmed && app.latest_version === version && String(app.release_notes || '').trim())
+    || (matching && String(meta.release_notes || '').trim())
+  return notes ? { version, notes } : null
+}
+
 export function resolveUpdateNotesModalState({
   updateInfo = null,
   releaseMeta = null,

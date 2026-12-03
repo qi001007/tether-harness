@@ -23,6 +23,7 @@ import {
   normalizeClientBootstrapPayload,
   noticeDismissKey,
   resolveUpdateNotesModalState,
+  settingsReleaseNotes,
   selectVisibleNotices,
   createClientNoticesComponents
 } from './client-notices.js'
@@ -1062,7 +1063,7 @@ export function buildTablePreview({ name, text, sourceTruncated, rowLimit, colum
 
 export function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onRemoteDone, host, C, Glyph,
                                      originProduct: requestedOriginProduct, triggerLabel = '', disabled = false, busy = false,
-                                     alwaysVisible = false, onJobChange, refreshKey }) {
+                                     alwaysVisible = false, onJobChange, refreshKey, deviceProgress }) {
   const apiRef = React.useRef(api)
   apiRef.current = api
   const mountedRef = React.useRef(true)
@@ -1268,11 +1269,14 @@ export function MinimalUpdateButton({ React, h, api, post, deviceId, localDevice
   if (job && !showsJob(job)) return null
   if (!available && !job && !(alwaysVisible && !summary)) return null
   const jobFailed = !!(job && ['error', 'failed', 'cancelled'].includes(job.status))
-  const percent = Math.max(0, Math.min(100, Number(job && job.progress && job.progress.percent) || 0))
+  const liveDownload = job?.status === 'downloading' && deviceProgress?.phase === 'downloading'
+  const progress = liveDownload ? deviceProgress : job?.progress
+  const percent = Math.max(0, Math.min(100, Math.round(Number(progress?.percent) || 0)))
   const statusText = job ? ((job.progress && job.progress.step) || labels[job.status] || '更新中') : '准备更新'
   const activeJob = !!(job && !['done', 'error', 'failed', 'cancelled'].includes(job.status))
   const hasOpenJob = !!(job && job.status !== 'done')
-  const statusLabel = jobFailed ? '更新失败' : (activeJob ? statusText + ' ' + percent + '%' : statusText)
+  const statusLabel = liveDownload ? updateProgressText(progress)
+    : jobFailed ? '更新失败' : (activeJob ? statusText + ' ' + percent + '%' : statusText)
   const progressRing = (value, color) => {
     const radius = 6
     const circumference = 2 * Math.PI * radius
@@ -5985,6 +5989,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setUpdateToastRaw(normalizeToastValue(value, level))
       }, [])
       const [showAppSettings, setShowAppSettings] = React.useState(() => standaloneWindowKind === 'settings')
+      const [settingsSection, setSettingsSection] = React.useState(() => standaloneSection || 'general')
+      const readingUpdateNotes = standaloneWindowKind === 'settings' && settingsSection === 'update'
       const [showHub, setShowHub] = React.useState(false)
       const [desktopAppVersion, setDesktopAppVersion] = React.useState('')
       const [localNodeRecovery, setLocalNodeRecovery] = React.useState('')
@@ -6033,7 +6039,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         return () => { active = false }
       }, [host])
       React.useEffect(() => {
-        if (standaloneWindowKind) return undefined
+        if (standaloneWindowKind && !readingUpdateNotes) return undefined
         let alive = true
         const applyBootstrapData = (data) => {
           if (!alive || !data || typeof data !== 'object') return false
@@ -6068,14 +6074,14 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             applyBootstrapData(data)
           } catch (_) { /* older hub / transient offline stays quiet */ }
         }
-        const bootTimer = setTimeout(() => { void pullBootstrap() }, 1200)
+        const bootTimer = setTimeout(() => { void pullBootstrap() }, readingUpdateNotes ? 0 : 1200)
         const intervalTimer = setInterval(() => { void pullBootstrap() }, 5 * 60 * 1000)
         return () => {
           alive = false
           clearTimeout(bootTimer)
           clearInterval(intervalTimer)
         }
-      }, [host, standaloneWindowKind, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.channel])
+      }, [host, standaloneWindowKind, readingUpdateNotes, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.latest_version, updateInfo?.app?.channel])
       const deviceSnapshot = state || hubUnavailableLocalState(state, appLocalDevice, desktopPlatform)
       const [localDsh, setLocalDsh] = React.useState(null)
       const [dshBusy, setDshBusy] = React.useState('')
@@ -6105,7 +6111,6 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       accountAvatarRef.current = accountAvatar
       const accountPendingRef = React.useRef(null)
       const [windowMaximized, setWindowMaximized] = React.useState(false)
-      const [settingsSection, setSettingsSection] = React.useState(() => standaloneSection || 'general')
       const permissionsVisible = showAppSettings && settingsSection === 'permissions'
       const permissionsVisibleRef = React.useRef(false)
       permissionsVisibleRef.current = permissionsVisible
@@ -10046,6 +10051,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               React, h, api, post, deviceId: item.device_id, localDeviceId: localId,
               onRemoteDone: async () => { await loadState(true); await refreshUpdateCenter(true) },
               host, C, Glyph, originProduct: remoteOrigin, refreshKey: updateRefreshing,
+              deviceProgress: updateProgressFor(infos),
               disabled: !item.online, busy: run?.state === 'running',
               onJobChange: (job) => trackDeviceUpdateJob(key, job)
             })
@@ -10073,6 +10079,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             .filter((item) => item.device_id !== localId && connected.has(item.device_id))
             .map((item) => makeRow(item, false, '')),
           refreshing: updateRefreshing,
+          release: host.kind === 'app' ? settingsReleaseNotes(updateInfo?.app, clientBootstrap.release_meta, desktopAppVersion) : null,
           onRefresh: () => { void refreshUpdateCenter(true) },
           onUpdate: (row) => {
             if (!row) return

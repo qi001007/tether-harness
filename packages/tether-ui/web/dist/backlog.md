@@ -1,5 +1,7 @@
 # Generated Web bundle change log
 
+- 2026-12-03 从当前共享源码重建，包含更新入口、设备恢复、下载进度和版本说明。没有替换已发布的 1.0.1 文件。
+
 - 2026-11-12: Rebuilt from shared source after the empty Codeg header fix, preserving the F157 authentication recovery flow. Installed bundle is 8,208,989 B, SHA-256 `45B71E8A9B4D71181110FD6DE54F3E0A77DC9128D3ED734692C98758AF5965EA`; actual installed APP UI reload and normal Open Codeg action confirmed guest y=40 matching main y=40 (previously 83). APP process was not restarted; restart/expiry QA remains pending.
 - 2026-11-12: Rebuilt `app.js` with the authenticated Hub file route and restored transfer UI; Node v24.22.1 build succeeded, 8,202,984 B, SHA-256 `37A2FF04F8AB2F192798D7A968F267244C1367E119B9A8112E86688E80390240`. Bidirectional `transferFile` QA passed between DESKTOP-LOCAL 0.5.2 and LAPTOP-01 0.4.11; read-back SHA-256 matched for both 4,259,967 B Chinese text files. QA samples retained under `D:\Tether\work\codex-transfer-qa-20261112-a7ad7a5f9480` on both devices.
 - 2026-10-30: Rebuilt `app.js` with update response arbitration, stale/cache provenance, and visible stale or failed update states.

@@ -37809,6 +37809,18 @@ function selectVisibleNotices(notices, dismissedKeys) {
   return { banners, modals, toasts }
 }
 
+function settingsReleaseNotes(app, meta, installedVersion) {
+  const current = String(installedVersion || app?.current_version || '').trim()
+  const confirmed = app?.update_available && !app.check_error && !app.stale && !app.from_cache
+  const version = String((confirmed && app.latest_version) || current).trim()
+  if (!version) return null
+  const sameChannel = !app?.channel || !meta?.channel || app.channel === meta.channel
+  const matching = sameChannel && version === String(meta?.latest_version || meta?.version || '').trim()
+  const notes = (confirmed && app.latest_version === version && String(app.release_notes || '').trim())
+    || (matching && String(meta.release_notes || '').trim())
+  return notes ? { version, notes } : null
+}
+
 function resolveUpdateNotesModalState({
   updateInfo = null,
   releaseMeta = null,
@@ -44643,7 +44655,10 @@ function createSettingsPanel(React) {
           title: '刷新', 'aria-label': '刷新更新状态', className: 'tether-hover',
           style: { marginLeft: 'auto', width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: sub, cursor: update && update.refreshing ? 'default' : 'pointer' }
         }, Glyph ? h('span', { className: update && update.refreshing ? 'tether-spin' : '', style: { display: 'grid', placeItems: 'center' } }, h(Glyph, { name: 'refresh', size: 16 })) : '↻')),
-      updateGroups.length ? updateGroups : h('div', { style: { fontSize: 12, color: mute } }, '没有已连接的设备'))
+      updateGroups.length ? updateGroups : h('div', { style: { fontSize: 12, color: mute } }, '没有已连接的设备'),
+      update?.release && h('section', { key: update.release.version, className: 'tether-view-enter', style: { display: 'grid', gap: 8 } },
+        groupTitle(update.release.version + ' 更新说明'),
+        h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12.5, lineHeight: 1.65, color: sub, background: panel, padding: 14, borderRadius: 10 } }, update.release.notes)))
     const uninstallSection = h('div', { style: { display: 'grid', gap: 10, maxWidth: 520 } },
       h('div', { style: { fontSize: 14, fontWeight: 600, color: ink } }, '卸载 Tether'),
       h('button', {
@@ -52444,7 +52459,7 @@ function buildTablePreview({ name, text, sourceTruncated, rowLimit, columnLimit 
 
 function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onRemoteDone, host, C, Glyph,
                                      originProduct: requestedOriginProduct, triggerLabel = '', disabled = false, busy = false,
-                                     alwaysVisible = false, onJobChange, refreshKey }) {
+                                     alwaysVisible = false, onJobChange, refreshKey, deviceProgress }) {
   const apiRef = React.useRef(api)
   apiRef.current = api
   const mountedRef = React.useRef(true)
@@ -52650,11 +52665,14 @@ function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onR
   if (job && !showsJob(job)) return null
   if (!available && !job && !(alwaysVisible && !summary)) return null
   const jobFailed = !!(job && ['error', 'failed', 'cancelled'].includes(job.status))
-  const percent = Math.max(0, Math.min(100, Number(job && job.progress && job.progress.percent) || 0))
+  const liveDownload = job?.status === 'downloading' && deviceProgress?.phase === 'downloading'
+  const progress = liveDownload ? deviceProgress : job?.progress
+  const percent = Math.max(0, Math.min(100, Math.round(Number(progress?.percent) || 0)))
   const statusText = job ? ((job.progress && job.progress.step) || labels[job.status] || '更新中') : '准备更新'
   const activeJob = !!(job && !['done', 'error', 'failed', 'cancelled'].includes(job.status))
   const hasOpenJob = !!(job && job.status !== 'done')
-  const statusLabel = jobFailed ? '更新失败' : (activeJob ? statusText + ' ' + percent + '%' : statusText)
+  const statusLabel = liveDownload ? updateProgressText(progress)
+    : jobFailed ? '更新失败' : (activeJob ? statusText + ' ' + percent + '%' : statusText)
   const progressRing = (value, color) => {
     const radius = 6
     const circumference = 2 * Math.PI * radius
@@ -57367,6 +57385,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setUpdateToastRaw(normalizeToastValue(value, level))
       }, [])
       const [showAppSettings, setShowAppSettings] = React.useState(() => standaloneWindowKind === 'settings')
+      const [settingsSection, setSettingsSection] = React.useState(() => standaloneSection || 'general')
+      const readingUpdateNotes = standaloneWindowKind === 'settings' && settingsSection === 'update'
       const [showHub, setShowHub] = React.useState(false)
       const [desktopAppVersion, setDesktopAppVersion] = React.useState('')
       const [localNodeRecovery, setLocalNodeRecovery] = React.useState('')
@@ -57415,7 +57435,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         return () => { active = false }
       }, [host])
       React.useEffect(() => {
-        if (standaloneWindowKind) return undefined
+        if (standaloneWindowKind && !readingUpdateNotes) return undefined
         let alive = true
         const applyBootstrapData = (data) => {
           if (!alive || !data || typeof data !== 'object') return false
@@ -57450,14 +57470,14 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             applyBootstrapData(data)
           } catch (_) { /* older hub / transient offline stays quiet */ }
         }
-        const bootTimer = setTimeout(() => { void pullBootstrap() }, 1200)
+        const bootTimer = setTimeout(() => { void pullBootstrap() }, readingUpdateNotes ? 0 : 1200)
         const intervalTimer = setInterval(() => { void pullBootstrap() }, 5 * 60 * 1000)
         return () => {
           alive = false
           clearTimeout(bootTimer)
           clearInterval(intervalTimer)
         }
-      }, [host, standaloneWindowKind, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.channel])
+      }, [host, standaloneWindowKind, readingUpdateNotes, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.latest_version, updateInfo?.app?.channel])
       const deviceSnapshot = state || hubUnavailableLocalState(state, appLocalDevice, desktopPlatform)
       const [localDsh, setLocalDsh] = React.useState(null)
       const [dshBusy, setDshBusy] = React.useState('')
@@ -57487,7 +57507,6 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       accountAvatarRef.current = accountAvatar
       const accountPendingRef = React.useRef(null)
       const [windowMaximized, setWindowMaximized] = React.useState(false)
-      const [settingsSection, setSettingsSection] = React.useState(() => standaloneSection || 'general')
       const permissionsVisible = showAppSettings && settingsSection === 'permissions'
       const permissionsVisibleRef = React.useRef(false)
       permissionsVisibleRef.current = permissionsVisible
@@ -61428,6 +61447,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
               React, h, api, post, deviceId: item.device_id, localDeviceId: localId,
               onRemoteDone: async () => { await loadState(true); await refreshUpdateCenter(true) },
               host, C, Glyph, originProduct: remoteOrigin, refreshKey: updateRefreshing,
+              deviceProgress: updateProgressFor(infos),
               disabled: !item.online, busy: run?.state === 'running',
               onJobChange: (job) => trackDeviceUpdateJob(key, job)
             })
@@ -61455,6 +61475,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             .filter((item) => item.device_id !== localId && connected.has(item.device_id))
             .map((item) => makeRow(item, false, '')),
           refreshing: updateRefreshing,
+          release: host.kind === 'app' ? settingsReleaseNotes(updateInfo?.app, clientBootstrap.release_meta, desktopAppVersion) : null,
           onRefresh: () => { void refreshUpdateCenter(true) },
           onUpdate: (row) => {
             if (!row) return
