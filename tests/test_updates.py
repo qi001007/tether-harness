@@ -1967,7 +1967,7 @@ def test_manifest_disk_cache_is_used_when_the_network_fails(artifact_server: Art
 
 def test_artifact_source_order_comes_from_the_hub_policy(
         artifact_server: ArtifactServer, tmp_path: Path, monkeypatch) -> None:
-    """Hub manifests prefer their mirror by default and honor explicit source policy."""
+    """The Hub can serve the manifest while the release host serves all package bytes."""
     archive = make_zip("app", version="0.2.1")
     sha = hashlib.sha256(archive).hexdigest()
     manifest_url = artifact_server.base + "/releases/manifest"
@@ -2009,14 +2009,14 @@ def test_artifact_source_order_comes_from_the_hub_policy(
     def artifacts_of(requests: list[str]) -> list[str]:
         return [url for url in requests if url != manifest_url]
 
-    prepared, requests = prepare_with_sources("origin", {"/official.zip"})
+    prepared, requests = prepare_with_sources("origin", {"/official.zip", f"/releases/artifacts/{sha}"})
     assert prepared["ok"] is True, prepared
-    assert artifacts_of(requests) == [hub_url, official_url]
+    assert artifacts_of(requests) == [official_url]
     assert prepared["served_by"] == "origin"
 
     prepared, requests = prepare_with_sources("hub_only", {f"/releases/artifacts/{sha}"})
     assert prepared["ok"] is True, prepared
-    assert artifacts_of(requests) == [hub_url]
+    assert artifacts_of(requests) == [official_url, hub_url]
     assert prepared["served_by"] == "hub_mirror"
 
     prepared, requests = prepare_with_sources("env", {f"/releases/artifacts/{sha}"}, "/mirror")
@@ -2619,7 +2619,7 @@ def test_prefetch_honours_the_hub_window_and_spreads_devices(flaky_server, tmp_p
     assert max(offsets) - min(offsets) <= 1800
 
 
-def test_default_source_plan_prefers_the_hub_mirror(tmp_path: Path, monkeypatch) -> None:
+def test_default_source_plan_prefers_github_even_with_a_hub_manifest(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("TETHER_UPDATE_ARTIFACT_MIRROR", raising=False)
     manager = UpdateManager(tmp_path / "install", "node",
                             manifest_url="https://hub.test/releases/manifest",
@@ -2630,7 +2630,7 @@ def test_default_source_plan_prefers_the_hub_mirror(tmp_path: Path, monkeypatch)
 
     plan = manager._artifact_sources(item, {"components": {"node": item}})
 
-    assert [kind for kind, _url in plan] == ["hub_mirror", "origin"]
+    assert [kind for kind, _url in plan] == ["origin", "hub_mirror"]
 
 def test_unreachable_hub_still_falls_through_to_the_origin(
         flaky_server, tmp_path: Path, monkeypatch) -> None:

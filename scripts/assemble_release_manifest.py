@@ -285,8 +285,8 @@ def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_
         # Native installers have distinct update clients, formats and size limits.
         signed.update(url=actual["url"], installers=targets)
     seed["components"]["node"]["debian"] = debian
-    # Older clients default to GitHub even when the Hub has preheated this exact hash.
-    seed.setdefault("artifact_sources", ["explicit_mirror", "hub_mirror", "origin"])
+    # Keep bulk downloads off the control server, including on older clients.
+    seed.setdefault("artifact_sources", ["explicit_mirror", "origin", "hub_mirror"])
     del seed["signature"]
     return seed
 
