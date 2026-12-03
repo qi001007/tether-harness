@@ -19,6 +19,15 @@ const appVbsSource = read('apps/tether-app/Tether-App.vbs')
 const nodeAgentSource = read('tether/node/agent.py')
 const appRestartSource = read('tether/node/app_restart.py')
 
+test('a failed release lookup must not hide the version already running on the device', async () => {
+  const { displayedUpdateVersion, updateInfoAfterCheck } = await import('../packages/tether-ui/src/app.js')
+  const failed = updateInfoAfterCheck({ current_version: '0.5.17' }, { failed: true, error: 'timeout' })
+  assert.equal(displayedUpdateVersion(failed, '1.0.1'), '1.0.1')
+  assert.equal(displayedUpdateVersion(failed, ''), '0.5.17')
+  assert.equal(displayedUpdateVersion({ current_version: '1.0.1' }, '0.5.17'), '1.0.1')
+  assert.equal(failed.check_error, 'timeout')
+})
+
 test('one click checks the desktop target, then finishes downloads before the first install', () => {
   assert.match(source, /const appSummary = product === 'desktop' \? infoFor\('app'\)[\s\S]*?const appQuarantinedHint = product === 'desktop' && updatePayloadQuarantined\('app', appSummary\)[\s\S]*?updateAction\('app', 'check', undefined, null\)[\s\S]*?const appQuarantined = product === 'desktop' && updatePayloadQuarantined\('app', appCheck\)[\s\S]*?const appAdoptsNode = !appQuarantined && windowsAppUpdateAdoptsNode\(host, localDevice\?\.platform, appCheck\)/)
   assert.match(source, /const updateNode = localDevice\?\.capabilities\?\.node_self_update_enabled !== false && !appAdoptsNode[\s\S]*?const plan = product === 'desktop'\s*\? \[\.\.\.\(updateNode \? \[\{ component: 'node', scope: nodeScope \}\] : \[\]\), \.\.\.\(appQuarantined \? \[\] : \[\{ component: 'app', scope: null \}\]\)\]\s*: \[\{ component: 'localPlugin', scope: null \}\]/,

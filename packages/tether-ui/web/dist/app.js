@@ -204509,6 +204509,10 @@ function updateAuthorityBase(updateInfo, deviceId, component) {
 function isUpdateInfoStale(info) {
   return !!(info && (info.stale === true || info.from_cache === true || info.check_error));
 }
+function displayedUpdateVersion(info, reported) {
+  if (reported && isUpdateInfoStale(info)) return reported;
+  return info?.current_version || reported || "";
+}
 function updateTriggerState(updateInfo, updateErrors, refreshing = false, devices = null, running = false) {
   if (running) return "checking";
   const statuses = [];
@@ -211658,6 +211662,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       const task2 = (async () => {
         try {
           const checks = [];
+          if (force) checks.push(loadState(true));
           if (host && host.kind === "app") checks.push(automaticUpdateCheck("app", null, force));
           if (host && host.kind === "dsh") checks.push(automaticUpdateCheck("localPlugin", null, force));
           (state && state.devices || []).forEach((item) => {
@@ -215875,7 +215880,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         const deviceProgress = updateProgressFor(infos);
         const products = components.map((component, index) => ({
           label: component === "app" ? "APP" : component === "plugin" ? "\u63D2\u4EF6" : "Node",
-          current: infos[index].current_version || fallbackVersion(caps, component) || "",
+          current: displayedUpdateVersion(infos[index], fallbackVersion(caps, component)),
           latest: infos[index].latest_version || ""
         }));
         const key = local ? "product:" + product2 : "device:" + item.device_id;
@@ -215915,7 +215920,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           online: !!item.online,
           products,
           updateAction: updateAction2,
-          updateReason: local && !item.online ? "\u672C\u673A Node \u79BB\u7EBF\uFF0C\u4ECD\u53EF\u66F4\u65B0\u684C\u9762 APP" : appUpdateUnavailable ? "\u8BF7\u5148\u542F\u52A8\u76EE\u6807\u684C\u9762 APP \u540E\u518D\u66F4\u65B0" : !local && hasApp && appCheckFailed ? nodeOrigin ? "APP \u68C0\u67E5\u5931\u8D25\uFF0C\u5F53\u524D\u4EC5\u53EF\u68C0\u67E5 Node" : "APP \u68C0\u67E5\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u91CD\u8BD5" : appQuarantined ? "APP 0.5.14 \u5DF2\u6682\u505C\u5206\u53D1\uFF0C\u7B49 0.5.15 \u4FEE\u590D\uFF1BNode \u53EF\u5355\u72EC\u66F4\u65B0" : !local && !hasApp && !updateOrigin ? "\u6B64\u8BBE\u5907\u5C1A\u672A\u62A5\u544A\u53EF\u7528\u7684 Node \u81EA\u66F4\u65B0\u80FD\u529B" : "",
+          updateReason: local && !item.online ? "\u672C\u673A Node \u79BB\u7EBF\uFF0C\u4ECD\u53EF\u66F4\u65B0\u684C\u9762 APP" : appUpdateUnavailable ? "\u8BF7\u5148\u542F\u52A8\u76EE\u6807\u684C\u9762 APP \u540E\u518D\u66F4\u65B0" : !local && hasApp && appCheckFailed ? nodeOrigin ? "\u672A\u80FD\u68C0\u67E5 APP \u65B0\u7248\u672C\uFF0C\u4ECD\u53EF\u68C0\u67E5 Node" : "\u672A\u80FD\u68C0\u67E5 APP \u65B0\u7248\u672C\uFF0C\u8BF7\u5237\u65B0\u91CD\u8BD5" : appQuarantined ? "APP 0.5.14 \u5DF2\u6682\u505C\u5206\u53D1\uFF0C\u7B49 0.5.15 \u4FEE\u590D\uFF1BNode \u53EF\u5355\u72EC\u66F4\u65B0" : !local && !hasApp && !updateOrigin ? "\u6B64\u8BBE\u5907\u5C1A\u672A\u62A5\u544A\u53EF\u7528\u7684 Node \u81EA\u66F4\u65B0\u80FD\u529B" : "",
           available: (local || !!updateOrigin) && infos.some((info) => info && info.update_available === true && !isUpdateInfoStale(info)),
           running: run?.state === "running",
           progressText: local ? run?.state === "running" ? updateProgressLabel(infos, "\u6B63\u5728\u66F4\u65B0\u2026") : "" : deviceUpdateJobProgress(run?.job, deviceProgress).label,

@@ -51732,6 +51732,11 @@ function isUpdateInfoStale(info) {
   return !!(info && (info.stale === true || info.from_cache === true || info.check_error))
 }
 
+function displayedUpdateVersion(info, reported) {
+  if (reported && isUpdateInfoStale(info)) return reported
+  return info?.current_version || reported || ''
+}
+
 function updateTriggerState(updateInfo, updateErrors, refreshing = false, devices = null, running = false) {
   if (running) return 'checking'
   const statuses = []
@@ -57976,6 +57981,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const task = (async () => {
           try {
             const checks = []
+            if (force) checks.push(loadState(true))
             if (host && host.kind === 'app') checks.push(automaticUpdateCheck('app', null, force))
             if (host && host.kind === 'dsh') checks.push(automaticUpdateCheck('localPlugin', null, force))
             ;((state && state.devices) || []).forEach((item) => {
@@ -61437,7 +61443,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const deviceProgress = updateProgressFor(infos)
           const products = components.map((component, index) => ({
             label: component === 'app' ? 'APP' : component === 'plugin' ? '插件' : 'Node',
-            current: infos[index].current_version || fallbackVersion(caps, component) || '',
+            current: displayedUpdateVersion(infos[index], fallbackVersion(caps, component)),
             latest: infos[index].latest_version || ''
           }))
           const key = local ? 'product:' + product : 'device:' + item.device_id
@@ -61470,7 +61476,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             updateAction,
             updateReason: local && !item.online ? '本机 Node 离线，仍可更新桌面 APP'
               : appUpdateUnavailable ? '请先启动目标桌面 APP 后再更新'
-              : !local && hasApp && appCheckFailed ? (nodeOrigin ? 'APP 检查失败，当前仅可检查 Node' : 'APP 检查失败，请刷新重试')
+              : !local && hasApp && appCheckFailed ? (nodeOrigin ? '未能检查 APP 新版本，仍可检查 Node' : '未能检查 APP 新版本，请刷新重试')
               : appQuarantined ? 'APP 0.5.14 已暂停分发，等 0.5.15 修复；Node 可单独更新'
                 : (!local && !hasApp && !updateOrigin ? '此设备尚未报告可用的 Node 自更新能力' : ''),
             available: (local || !!updateOrigin) && infos.some((info) => info && info.update_available === true && !isUpdateInfoStale(info)),
