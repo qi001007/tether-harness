@@ -847,6 +847,29 @@ def test_node_update_waits_for_acceptance_then_commits(
     assert not backup.exists() and not prepared_dir.exists() and not transaction.exists()
 
 
+def test_deep_update_state_keeps_long_assets_through_restart_and_rollback(artifact_server, tmp_path):
+    root = tmp_path / "node"
+    seed_version(root)
+    relative = "tether/node/bin/agents-runtime/web/_next/static/media/font-cyrillic-ext-v1.woff2"
+    target = root / relative
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"old-font")
+    state = tmp_path / ("s" * max(1, 159 - len(str(tmp_path))))
+    archive = make_zip("node", extra={relative: b"new-font"})
+    url = install_manifest(artifact_server, "node", archive)
+    manager = UpdateManager(root, "node", manifest_url=url, state_dir=state)
+    prepared = manager.prepare()
+    assert prepared["ok"], prepared.get("error_code")
+    pid = prepared["prepared_id"]
+    assert len(str(state / "prepared" / pid / relative)) > 260
+    assert manager.apply(pid)["status"] == "awaiting_acceptance"
+    assert target.read_bytes() == b"new-font"
+    restarted = UpdateManager(root, "node", manifest_url=url, state_dir=state)
+    assert restarted.rollback(pid)["ok"]
+    assert target.read_bytes() == b"old-font"
+    assert not (state / "prepared" / pid).exists()
+
+
 def test_node_transaction_rolls_back_after_manager_recreation(
         artifact_server: ArtifactServer, tmp_path: Path) -> None:
     root = tmp_path / "install"

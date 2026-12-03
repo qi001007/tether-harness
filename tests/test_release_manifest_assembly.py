@@ -192,12 +192,18 @@ def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, mon
     assert manifest["components"]["plugin"]["sha256"] == module.digest(plugin_zip)
     assert manifest["components"]["app"]["rollout"] == seed["components"]["app"]["rollout"]
     assert manifest["withdrawn"] == seed["withdrawn"]
-    for slot in ("platforms", "debian"):
+    for slot in ("installers", "debian"):
         assert len(manifest["components"]["node"][slot]) == 2
         for entry in manifest["components"]["node"][slot].values():
             path = dist / entry["url"].split("/")[-1]
             assert entry["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
-    assert len(manifest["components"]["app"]["platforms"]) == 4
+    assert len(manifest["components"]["app"]["installers"]) == 4
+    from tether.updater_core.manifest import resolve_component_artifact
+    for component in ("app", "node"):
+        item = manifest["components"][component]
+        assert "platforms" not in item
+        for platform in item["installers"]:
+            assert resolve_component_artifact(item, platform_key=platform)["url"] == item["url"]
     mac_feed = yaml.safe_load((dist / f"{feed}-mac.yml").read_bytes())
     assert {entry["url"] for entry in mac_feed["files"]} == {
         f"Tether-{version}-macos-x64.zip", f"Tether-{version}-macos-arm64.zip"}

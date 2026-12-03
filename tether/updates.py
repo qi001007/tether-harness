@@ -290,7 +290,7 @@ def _semver(value: Any) -> tuple[int, int, int, tuple[str, ...]]:
 
 
 def _tree_path(path: Path) -> Path:
-    """A venv snapshot can exceed MAX_PATH even when its root is short."""
+    """Staged assets and backups can exceed MAX_PATH even when their roots are short."""
     if os.name != "nt":
         return path
     absolute = os.path.abspath(path)
@@ -782,6 +782,8 @@ class UpdateManager:
         self.profile = profile
         self.dsh_home = Path(dsh_home or (Path.home() / ".dsh")).expanduser().resolve()
         self.state_dir = Path(state_dir or (self.root / ".runtime" / "updates")).expanduser().resolve()
+        self._prepared_dir = _tree_path(self.state_dir / "prepared")
+        self._backups_dir = _tree_path(self.state_dir / "backups")
         self.device = _safe_device(device)
         self.installation_device = installation_device or device or os.environ.get("TETHER_DEVICE") or socket.gethostname()
         self.app_binding_required = bool(app_binding_required)
@@ -930,7 +932,7 @@ class UpdateManager:
             raise UpdateError("download_failed") from None
 
     def _download_dir(self) -> Path:
-        return self.state_dir / "downloads"
+        return _tree_path(self.state_dir / "downloads")
 
     @staticmethod
     def _artifact_key(sha256: Any) -> str:
@@ -1260,6 +1262,12 @@ class UpdateManager:
         source = url or self.manifest_url
         body, withdrawn_header = self._fetch_manifest(_resolve_latest_manifest_url(source), timeout=timeout)
         manifest = _json_object(body)
+        self.validate_manifest(manifest, source=source)
+        # Withdrawal headers are transport metadata and must not enter signature verification.
+        return merge_withdrawn(manifest, parse_withdrawn_header(withdrawn_header))
+
+    def validate_manifest(self, manifest: dict[str, Any], *, source: str = "") -> None:
+        """Check the exact same signed payload during release assembly and on the device."""
         if type(manifest.get("schema")) is not int or manifest.get("schema") != 1:
             raise UpdateError("unsupported_manifest")
         channel = manifest.get("channel", "stable")
@@ -1346,9 +1354,6 @@ class UpdateManager:
             dev_loopback = not self._allow_unsigned_explicit and self._is_loopback_http_url(source)
             if not (exc.code == "signature_missing" and (self._allow_unsigned or dev_loopback)):
                 raise UpdateError(exc.code) from None
-        # Merge only after verification: the header is transport, not signed content,
-        # and folding it in earlier would make a forged header look authenticated.
-        return merge_withdrawn(manifest, parse_withdrawn_header(withdrawn_header))
 
     def _load_disk_manifest(self, max_age: float) -> dict[str, Any] | None:
         try:
@@ -2464,7 +2469,7 @@ class UpdateManager:
             self._write_progress("preparing", 65, target_version)
             prepared_id = uuid.uuid4().hex
             self.state_dir.mkdir(parents=True, exist_ok=True)
-            prepared_root = self.state_dir / "prepared" / prepared_id
+            prepared_root = self._prepared_dir / prepared_id
             prepared_root.mkdir(parents=True, exist_ok=False)
             staged = ([] if debian_package is not None
                       else self._validate_archive(archive_path, item, prepared_root))
@@ -2630,7 +2635,7 @@ class UpdateManager:
     def _load_prepared(self, prepared_id: str) -> tuple[Path, dict[str, Any], list[tuple[Path, Path, str]]]:
         if not re.fullmatch(r"[a-f0-9]{32}", prepared_id):
             raise UpdateError("invalid_prepared_id")
-        prepared_root = self.state_dir / "prepared" / prepared_id
+        prepared_root = self._prepared_dir / prepared_id
         try:
             record = _json_object((prepared_root / "prepared.json").read_bytes())
         except OSError:
@@ -2668,7 +2673,7 @@ class UpdateManager:
                 or os.environ.get("TETHER_NODE_UPDATE_OWNER", "").strip().lower() != "deb_package_manager"
                 or not re.fullmatch(r"[a-f0-9]{32}", prepared_id)):
             raise UpdateError("debian_package_invalid")
-        prepared_root = self.state_dir / "prepared" / prepared_id
+        prepared_root = self._prepared_dir / prepared_id
         try:
             record = _json_object((prepared_root / "prepared.json").read_bytes())
         except (OSError, UpdateError):
@@ -2749,10 +2754,10 @@ class UpdateManager:
         return path, record
 
     def _validate_node_transaction_targets(self, record: dict[str, Any]) -> list[tuple[Path, Path | None]]:
-        backup_dir = self.state_dir / "backups" / "node" / str(record["id"])
+        backup_dir = self._backups_dir / "node" / str(record["id"])
         try:
             backup_root = backup_dir.resolve(strict=False)
-            backups = self.state_dir / "backups"
+            backups = self._backups_dir
             node_backups = backups / "node"
             backup_parent = node_backups.resolve(strict=False)
             if (backup_root.parent != backup_parent or backup_dir.is_symlink()
@@ -2788,6 +2793,10 @@ class UpdateManager:
                     raise UpdateError("transaction_state_invalid")
                 backup = Path(backup_value)
                 try:
+                    # Older Windows transactions stored ordinary absolute paths.
+                    if not backup.is_absolute() or ".." in backup.parts:
+                        raise ValueError
+                    backup = _tree_path(backup)
                     backup.absolute().relative_to(backup_dir)
                     if backup.is_symlink() or not backup.resolve(strict=False).is_relative_to(backup_root):
                         raise ValueError
@@ -2865,9 +2874,9 @@ class UpdateManager:
             if record["state"] not in {"awaiting_acceptance", "committing"}:
                 raise UpdateError("transaction_state_invalid")
             self._validate_node_transaction_targets(record)
-            backup_dir = self.state_dir / "backups" / "node" / prepared_id
+            backup_dir = self._backups_dir / "node" / prepared_id
             completed = path.parent.parent / "completed"
-            prepared_dir = self.state_dir / "prepared" / prepared_id
+            prepared_dir = self._prepared_dir / prepared_id
             if prepared_dir.is_symlink():
                 raise UpdateError("transaction_path_invalid")
             if completed.is_symlink():
@@ -2928,7 +2937,7 @@ class UpdateManager:
                 raise UpdateError("transaction_state_invalid")
             targets = self._validate_node_transaction_targets(record)
             success = self._rollback(targets)
-            if not self._restore_node_venv(self.state_dir / "backups" / "node" / prepared_id, record.get("python_venv")):
+            if not self._restore_node_venv(self._backups_dir / "node" / prepared_id, record.get("python_venv")):
                 success = False
             if not success:
                 record["state"] = "recovery_required"
@@ -2942,11 +2951,11 @@ class UpdateManager:
                 "id": prepared_id, "component": "node", "from_version": record["from_version"],
                 "to_version": record["to_version"], "state": "rolled_back",
             }, indent=2).encode("utf-8"))
-            prepared_dir = self.state_dir / "prepared" / prepared_id
+            prepared_dir = self._prepared_dir / prepared_id
             if prepared_dir.is_symlink():
                 raise UpdateError("transaction_path_invalid")
             shutil.rmtree(prepared_dir, ignore_errors=True)
-            shutil.rmtree(_tree_path(self.state_dir / "backups" / "node" / prepared_id), ignore_errors=True)
+            shutil.rmtree(self._backups_dir / "node" / prepared_id, ignore_errors=True)
             shutil.rmtree(path.parent)
             return {"ok": True, "component": "node", "prepared_id": prepared_id,
                     "from_version": record["from_version"], "version": record["to_version"],
@@ -3013,7 +3022,7 @@ class UpdateManager:
             if self.component == "node" and self._node_transaction_path(prepared_id).exists():
                 raise UpdateError("update_busy")
             base = self.dsh_home if self.component == "plugin" else self.root
-            backup_dir = self.state_dir / "backups" / self.component / prepared_id
+            backup_dir = self._backups_dir / self.component / prepared_id
             if backup_dir.exists():
                 # A failed attempt keeps its backups for manual recovery; a
                 # retry must not reuse the directory or mkdir(exist_ok=False)
@@ -3376,7 +3385,7 @@ class UpdateManager:
                                     break
                 except OSError:
                     node_transaction = None
-            prepared_dir = self.state_dir / "prepared"
+            prepared_dir = self._prepared_dir
             prepared: list[dict[str, str]] = []
             if prepared_dir.is_dir():
                 for path in prepared_dir.iterdir():

@@ -205,8 +205,8 @@ def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_
 
     seed = json.loads((output / "tether-update.json").read_text(encoding="utf-8"))
     verify_signature(seed)
-    if not notes or len(notes) > 16000:
-        raise ValueError("release notes must contain 1 to 16000 characters")
+    if not notes or len(notes) > 8192:
+        raise ValueError("release notes must contain 1 to 8192 characters")
     seed["release_notes"] = notes
     plugin_version = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))["components"]["plugin"]
     mac_feeds = []
@@ -281,7 +281,9 @@ def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_
         actual = assembled["components"][kind]
         if any(signed[key] != actual[key] for key in ("version", "size", "sha256")):
             raise ValueError(f"{kind} ZIP differs from signed component manifest")
-        signed.update(url=actual["url"], platforms=targets)
+        # 'platforms' is reserved for replacements that the ZIP updater can extract.
+        # Native installers have distinct update clients, formats and size limits.
+        signed.update(url=actual["url"], installers=targets)
     seed["components"]["node"]["debian"] = debian
     del seed["signature"]
     return seed
@@ -311,6 +313,7 @@ def main() -> int:
 
     if args.command == "matrix":
         from scripts.build_release import release_private_key
+        from tether.updates import UpdateManager
 
         manifest = collect_matrix(args.inputs, args.dist, args.version, args.channel, args.base_url,
                                   args.notes.read_text(encoding="utf-8-sig").strip())
@@ -319,6 +322,9 @@ def main() -> int:
             raise SystemExit("TETHER_RELEASE_PRIVATE_KEY is required")
         manifest["signature"] = base64.b64encode(key.sign(canonical_bytes(manifest))).decode("ascii")
         verify_signature(manifest)
+        client = UpdateManager(ROOT, allow_unsigned=False)
+        client.channel = args.channel
+        client.validate_manifest(manifest)
         problems = validate(manifest)
         if problems:
             raise SystemExit("\n".join(problems))
