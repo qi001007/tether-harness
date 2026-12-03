@@ -51,6 +51,7 @@ test('standalone adoption retries transient failures, rechecks serially and star
   let activeReads = 0
   let copies = 0
   const settings = {
+    systemRoot: root,
     dataDir: path.join(root, 'migration-retry-fixture'), resources: root, nodeMode: 'external', device: 'a', updated: true,
     app: { getPath: () => 'Tether.exe', quit: () => calls.push('quit') },
     log: (message) => logs.push(message),
@@ -98,6 +99,7 @@ test('standalone adoption refuses mismatched or busy devices and stops after thr
   for (const scenario of ['wrong_plan_device', 'wrong_owner', 'owner_changed', 'busy', 'offline']) {
     let reads = 0
     await finishStandaloneUpgrade({
+      systemRoot: root,
       dataDir: path.join(root, 'migration-refusal-fixture'), resources: root, nodeMode: 'external', device: 'a', updated: true,
       app: { getPath: () => 'Tether.exe' },
       log: () => {},

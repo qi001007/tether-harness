@@ -9,6 +9,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -1607,12 +1608,22 @@ def test_legacy_install_without_component_version_uses_known_020_baseline(tmp_pa
     assert result["current_version"] == "0.2.0"
 
 
+@pytest.fixture
+def release_workspace():
+    # Full Codeg asset paths exceed MAX_PATH under pytest's per-test directory on Windows.
+    scratch = Path(__file__).resolve().parents[1] / ".scratch"
+    scratch.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="up-", dir=scratch) as folder:
+        yield Path(folder)
+
+
 def test_built_release_archives_prepare_and_apply_for_all_components(
-    artifact_server: ArtifactServer, tmp_path: Path, tmp_path_factory, monkeypatch
+    artifact_server: ArtifactServer, release_workspace: Path, monkeypatch
 ) -> None:
     import importlib.util
     import re
 
+    tmp_path = release_workspace
     repository = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location("build_release_integration", repository / "scripts" / "build_release.py")
     assert spec and spec.loader
@@ -1656,7 +1667,7 @@ def test_built_release_archives_prepare_and_apply_for_all_components(
     }), encoding="utf-8")
     node = UpdateManager(node_root, "node", dsh_home=tmp_path / "node-empty-dsh",
                          manifest_url=manifest_url,
-                         state_dir=tmp_path_factory.mktemp("release-state"))
+                         state_dir=tmp_path / "release-state")
     node_prepared = node.prepare()
     assert node_prepared["ok"] is True, node_prepared
     node_result = node.apply(node_prepared["prepared_id"])

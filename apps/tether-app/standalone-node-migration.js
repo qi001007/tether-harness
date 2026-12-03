@@ -58,12 +58,12 @@ async function retryPreflight(run, onUnavailable, wait) {
 
 async function finishStandaloneUpgrade({
   app, dataDir, resources, device, nodeMode, updated, read, restoreLoginStart, log,
-  execImpl = exec, spawnImpl = spawn, wait = delay
+  execImpl = exec, spawnImpl = spawn, wait = delay, systemRoot = process.env.SystemRoot
 }) {
   const stateFile = path.join(dataDir, 'private', 'standalone-node-migration.json')
   const adopting = updated && nodeMode === 'external'
   if (!adopting && (nodeMode !== 'managed' || !fs.existsSync(stateFile))) return
-  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const script = path.join(resources, 'tools', 'migrate-standalone-node.ps1')
   const args = (action) => ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', script, '-Action', action, '-AppExe', app.getPath('exe'), '-AppDataDir', dataDir]
