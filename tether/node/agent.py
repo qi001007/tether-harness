@@ -1600,7 +1600,9 @@ class Node:
             endpoint, data=body, method="POST",
             headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
         )
-        limits = {"status": 5.0, "check": 45.0, "prepare": 300.0, "apply": 150.0}
+        # Electron's prepare response waits for the entire installer download.
+        # Match the Hub's UPDATE_PREPARE_TIMEOUT, including on older desktop apps.
+        limits = {"status": 5.0, "check": 45.0, "prepare": 3600.0, "apply": 150.0}
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), _RejectUpdateBridgeRedirects())
         try:

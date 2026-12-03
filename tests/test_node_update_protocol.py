@@ -357,6 +357,26 @@ def test_external_app_bridge_registration_verifies_identity_and_persists_no_secr
             replacement_thread.join(timeout=2)
 
 
+def test_app_download_uses_hub_prepare_deadline_without_slowing_status(tmp_path, monkeypatch):
+    import io
+    import urllib.request
+
+    node = _bridge_node(tmp_path / "data")
+    node.app_update_owner = "app_installer"
+    node.app_update_bridge_url = "http://127.0.0.1:18891/v1/update"
+    node.app_update_bridge_token = os.urandom(32).hex()
+    limits = {}
+
+    def respond(self, request, *, timeout):
+        limits[json.loads(request.data)["action"]] = timeout
+        return io.BytesIO(b'{"ok":true}')
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", respond)
+    for action in ("prepare", "status"):
+        node._app_update_bridge_request_sync(action)
+    assert limits == {"prepare": 3600, "status": 5}
+
+
 def test_app_bridge_rejects_invalid_or_mismatched_replacement_without_losing_binding(tmp_path, monkeypatch):
     node = _bridge_node(tmp_path / "data")
     node.app_update_owner = "app_installer"
