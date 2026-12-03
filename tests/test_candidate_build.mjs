@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import os from 'node:os'
@@ -8,6 +8,9 @@ import test from 'node:test'
 import { builderTargetArgs, pruneManagedCandidateOutputs, replaceCandidateOutputSetting, verifyCandidatePlugin, writeCandidateOwnershipMarker } from '../desktop/packaging/build-candidate.mjs'
 
 const root = new URL('../', import.meta.url)
+// macOS aliases /var to /private/var. Start from the physical temp directory
+// so these fixtures exercise links inside each run, not an OS-level alias.
+const tempRoot = realpathSync.native(os.tmpdir())
 const read = path => readFileSync(new URL(path, root), 'utf8')
 const buildScript = read('desktop/packaging/build-candidate.mjs')
 const require = createRequire(import.meta.url)
@@ -50,7 +53,7 @@ test('candidate builder validates manifest semver and synchronized versions', ()
 })
 
 test('candidate packaging verifies the local plugin archive against its metadata', t => {
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'tether-candidate-plugin-'))
+  const directory = mkdtempSync(path.join(tempRoot, 'tether-candidate-plugin-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const asset = 'tether-plugin-1.0.0.zip'
   const bytes = Buffer.from('local plugin ZIP')
@@ -125,7 +128,7 @@ test('builder diagnostic configuration files are omitted from candidate hashes',
 })
 
 test('candidate output marker records a platform-independent owning run path', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'tether-candidate-marker-'))
+  const root = mkdtempSync(path.join(tempRoot, 'tether-candidate-marker-'))
   try {
     const run = path.join(root, 'r11')
     mkdirSync(run)
@@ -143,7 +146,7 @@ test('candidate output marker records a platform-independent owning run path', (
 })
 
 test('same legal candidate run marker is reusable by multiple platform builds', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'tether-candidate-multiplatform-'))
+  const root = mkdtempSync(path.join(tempRoot, 'tether-candidate-multiplatform-'))
   try {
     const run = path.join(root, 'r11')
     mkdirSync(run)
@@ -160,7 +163,7 @@ test('same legal candidate run marker is reusable by multiple platform builds', 
 })
 
 test('successful candidate cleanup removes only older valid direct-child runs', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'tether-candidate-prune-'))
+  const root = mkdtempSync(path.join(tempRoot, 'tether-candidate-prune-'))
   try {
     const addRun = (name, marker = {}) => {
       const run = path.join(root, name)
@@ -201,7 +204,7 @@ test('successful candidate cleanup removes only older valid direct-child runs', 
 })
 
 test('ownership marker creation refuses unmarked data and rejects marker links', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'tether-candidate-marker-safe-'))
+  const root = mkdtempSync(path.join(tempRoot, 'tether-candidate-marker-safe-'))
   try {
     const unmarked = path.join(root, 'unmarked')
     mkdirSync(unmarked)
@@ -229,7 +232,7 @@ test('ownership marker creation refuses unmarked data and rejects marker links',
 })
 
 test('candidate cleanup never follows a linked or reparse-point directory', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'tether-candidate-link-'))
+  const root = mkdtempSync(path.join(tempRoot, 'tether-candidate-link-'))
   try {
     const target = path.join(root, 'target')
     mkdirSync(target)
@@ -251,7 +254,7 @@ test('candidate cleanup never follows a linked or reparse-point directory', () =
 })
 
 test('repeated failed candidate runs converge to current plus the latest managed run', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'tether-candidate-failed-runs-'))
+  const root = mkdtempSync(path.join(tempRoot, 'tether-candidate-failed-runs-'))
   try {
     const names = ['r10', 'r11', 'r12', 'r13', 'r14']
     for (const [index, name] of names.entries()) {
@@ -275,7 +278,7 @@ test('repeated failed candidate runs converge to current plus the latest managed
 })
 
 test('default candidate root is never treated as a managed run', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'tether-candidate-root-'))
+  const root = mkdtempSync(path.join(tempRoot, 'tether-candidate-root-'))
   try {
     mkdirSync(path.join(root, 'windows-x64'))
     assert.deepEqual(pruneManagedCandidateOutputs({
@@ -364,7 +367,7 @@ function writeFakeAsar(file, modules) {
 }
 
 test('packaged runtime guard rejects a runtime without pnpm and an asar without a listed module', async () => {
-  const workspace = mkdtempSync(path.join(os.tmpdir(), 'tether-packaged-runtime-'))
+  const workspace = mkdtempSync(path.join(tempRoot, 'tether-packaged-runtime-'))
   try {
     const resources = path.join(workspace, 'resources')
     const runtime = path.join(resources, 'tether-runtime')
