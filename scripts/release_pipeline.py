@@ -456,6 +456,31 @@ def stage_publish(version: str, channel: str, approve: bool, *, commit: str = ""
     return 0 if ok else 1
 
 
+def check_public_feed(version: str) -> None:
+    """Read both public endpoints without the owner's credentials."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tether.release import verify_signature
+
+    base = os.environ["TETHER_HUB_URL"].strip().rstrip("/")
+    with urllib.request.urlopen(base + "/releases/manifest", timeout=30) as response:
+        if (response.headers.get("X-Tether-Manifest-Pinned") != version
+                or response.headers.get("X-Tether-Manifest-Stale") == "1"):
+            raise ValueError("Unexpected distribution")
+        manifest = json.load(response)
+    verify_signature(manifest)
+    with urllib.request.urlopen(base + "/api/client/bootstrap", timeout=30) as response:
+        bootstrap = json.load(response)
+    meta = bootstrap.get("release_meta") or {}
+    if (any(manifest["components"][name]["version"] != version for name in ("app", "node"))
+            or meta.get("latest_version") != version):
+        raise ValueError("Unexpected client version")
+    if manifest.get("release_notes") and (
+            not (meta.get("release_notes") or meta.get("highlights"))
+            or bootstrap["flags"].get("update_notes_modal_enabled") is False):
+        raise ValueError("Missing update notification")
+
+
 def stage_pin(version: str, channel: str, approve: bool) -> int:
     if not approve:
         _record(version, "pin", "refused", target=version,
@@ -469,18 +494,35 @@ def stage_pin(version: str, channel: str, approve: bool) -> int:
 
     status, payload = _hub("POST", "/api/releases/pin", body)
     if status in (404, 409) and reason(payload) in {"manifest_not_found", "version_not_cached"}:
-        # A newly published preview may be indexed only after release discovery.
-        status, payload = _hub("POST", "/api/releases/refresh", {})
-        if status == 200:
-            status, payload = _hub("POST", "/api/releases/pin", body)
+        # GitHub's latest redirect can lag behind a newly published tag.
+        for delay in (0, 5, 10, 20, 30, 45, 60, 60, 60):
+            if delay:
+                time.sleep(delay)
+            status, payload = _hub("POST", "/api/releases/refresh", {})
+            if status != 200:
+                break
+            if (payload.get("upstream_latest_version") == version
+                    or version in payload.get("cached_versions", [])):
+                status, payload = _hub("POST", "/api/releases/pin", body)
+                break
+        else:
+            _record(version, "pin", "failed", reason="Target version not yet visible on the Hub")
+            return 1
     if status == 409 and reason(payload) == "version_artifacts_not_cached":
         status, payload = _hub("POST", "/api/releases/prepare", body)
         if status == 200:
             status, payload = _hub("POST", "/api/releases/pin", body)
-    ok = status == 200
-    _record(version, "pin", "success" if ok else "failed", http=status,
-            detail=str(payload)[:200] if not ok else "")
-    return 0 if ok else 1
+    if status != 200:
+        _record(version, "pin", "failed", http=status, reason=reason(payload))
+        return 1
+    try:
+        check_public_feed(version)
+    except Exception as exc:
+        _record(version, "pin", "failed", http=status, reason="Pin accepted but public feed not verified",
+                error=type(exc).__name__)
+        return 1
+    _record(version, "pin", "success", http=status, public_feed_verified=True)
+    return 0
 
 
 def run_chain(version: str, channel: str, until: str, approve: set[str], ref: str,
@@ -528,7 +570,9 @@ def run_chain(version: str, channel: str, until: str, approve: set[str], ref: st
     if refused:
         print(f"\n未执行（缺批准）：{', '.join(refused)}。重跑并加 --approve {','.join(refused)}")
         return 2
-    if "publish" not in approve or "pin" not in approve:
+    if until == "publish":
+        print(f"已公开 {_tag(version, channel)}，尚未切换 Hub 更新源。")
+    elif until != "pin" and "build" not in approve:
         print("\n本轮没有对外可见的动作。要发布/切 pin，重跑并加 --approve publish,pin。")
     return 0
 

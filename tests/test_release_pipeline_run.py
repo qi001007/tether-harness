@@ -59,6 +59,7 @@ def calls(monkeypatch, tmp_path):
 
     monkeypatch.setattr(pipeline, "_github", fake_github)
     monkeypatch.setattr(pipeline, "_hub", fake_hub)
+    monkeypatch.setattr(pipeline, "check_public_feed", lambda version: log.append(("public", version)))
     return log
 
 
@@ -139,6 +140,7 @@ def test_approved_chain_publishes_then_pins(calls) -> None:
     assert _run(calls, until="pin", approve={"build", "publish", "pin"}) == 0
     assert ("github", "PATCH", "/repos/o/r/releases/7") in calls
     assert ("hub", "POST", "/api/releases/pin", {"version": "0.5.16"}) in calls
+    assert calls[-1] == ("public", "0.5.16")
     state = json.loads((Path(pipeline.ROOT) / ".scratch/release-run/0.5.16/state.json")
                        .read_text(encoding="utf-8"))
     assert state["stages"]["pin"]["status"] == "success"
@@ -222,8 +224,30 @@ def test_pin_recovers_only_from_actionable_cache_errors(calls, monkeypatch, repl
         assert body == ({} if action == "refresh" else {"version": "0.5.16"})
         seen.append(action)
         status, code = next(replies)
+        if action == "refresh" and status == 200:
+            return status, {"cached_versions": ["0.5.16"]}
         return status, {"detail": {"code": code}} if code else {}
 
     monkeypatch.setattr(pipeline, "_hub", request)
     assert pipeline.stage_pin("0.5.16", "preview", True) == result
     assert seen == paths
+
+
+def test_pin_waits_for_latest_and_rejects_an_inconsistent_public_feed(calls, monkeypatch):
+    replies = iter([(404, {"detail": {"code": "manifest_not_found"}}),
+                    (200, {"upstream_latest_version": "0.5.15"}),
+                    (200, {"upstream_latest_version": "0.5.16"}), (200, {})])
+    seen = []
+
+    def request(method, path, body):
+        seen.append(path.rsplit("/", 1)[-1])
+        return next(replies)
+
+    def inconsistent(version):
+        raise ValueError("Old notification version")
+
+    monkeypatch.setattr(pipeline, "_hub", request)
+    monkeypatch.setattr(pipeline, "check_public_feed", inconsistent)
+    monkeypatch.setattr(pipeline.time, "sleep", lambda _: None)
+    assert pipeline.stage_pin("0.5.16", "stable", True) == 1
+    assert seen == ["pin", "refresh", "refresh", "pin"]
