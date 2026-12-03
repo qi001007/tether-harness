@@ -630,6 +630,7 @@ try {
       updater.checkForUpdates = async () => {
         feeds++
         if (scenario === 'feed') throw new Error('net::ERR_CONNECTION_CLOSED')
+        if (scenario === 'feed-recovery' && mode === 'system') throw new Error('net::ERR_CONNECTION_CLOSED')
         updater.updateInfoAndProvider = { info: selected, provider: publicProvider }
         return { isUpdateAvailable: true, updateInfo: selected, cancellationToken: token }
       }
@@ -758,6 +759,16 @@ try {
         packagedService.windowsNetworkMode = 'system'
         await assert.rejects(packagedService.check(), { code: 'ERR_CONNECTION_CLOSED' })
         assert.deepEqual(readReceipt().attempts.map(({ stage, network_mode }) => [stage, network_mode]), [['check', 'system']])
+        select('feed-recovery')
+        const beforeRecovery = feeds
+        publicProvider.baseUrl = new URL('https://github.com')
+        publicProvider.baseApiUrl = new URL('https://api.github.com')
+        updater.clientPromise = Promise.resolve(publicProvider)
+        await Promise.all([packagedService.check(), packagedService.prepare()])
+        assert.equal(feeds - beforeRecovery, 2)
+        assert.equal(mode, 'system')
+        assert.equal(readReceipt().attempts.at(-1).network_mode, 'direct')
+        assert.equal(readReceipt().attempts.at(-1).error_code, 'ok')
       } finally {
         fs.createWriteStream = originalWriteStream
       }

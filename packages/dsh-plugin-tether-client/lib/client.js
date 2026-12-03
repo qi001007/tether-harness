@@ -52149,9 +52149,10 @@ function updateCheckCacheKey(key, authority, generation = 0) {
   return safeServiceAddress(authority) + '@' + generation + ':' + key
 }
 
-// The plugin updater caps status/check at 20 s internally; the renderer has to
-// wait longer than that or a slow first check is reported as a failure.
+// APP checks can retry a disconnected GitHub feed within the Hub's 45 s limit.
+// The plugin updater has its own 20 s deadline. Local status reads remain short.
 function localUpdateWaitMs(component) {
+  if (component === 'app') return 46500
   return component === 'localPlugin' ? 22000 : 6500
 }
 
@@ -57703,7 +57704,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const localAuthority = host
           return commitUpdateResponse(component, action, scope, localAuthority,
             async () => {
-              const result = await withUpdateTimeout(action === 'status' ? host.updates.status() : host.updates.check(), 6000)
+              const result = await withUpdateTimeout(action === 'status' ? host.updates.status() : host.updates.check(),
+                action === 'status' ? 6000 : localUpdateWaitMs(component))
               if (result && result.ok === false) throw new Error(result.message || result.error || (action === 'status' ? 'APP 更新状态读取失败' : 'APP 更新检查失败'))
               return result
             }, action === 'status' ? updateInfoAfterStatus : undefined, () => host === localAuthority)
@@ -57732,7 +57734,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           ? updatesPath(component, scope.deviceId).replace('/updates?', '/updates/status?')
           : updatesPath(component, scope.deviceId)
         return commitUpdateResponse(component, action, scope, requestBase, async () => {
-          const result = await withUpdateTimeout(api(requestPath, { signal: AbortSignal.timeout(6000) }, requestBase), 6500)
+          const wait = statusAction ? 6500 : localUpdateWaitMs(component)
+          const result = await withUpdateTimeout(api(requestPath, { signal: AbortSignal.timeout(wait - 500) }, requestBase), wait)
           if (result && result.ok === false) throw new Error(result.message || result.error || (statusAction ? '目标设备更新状态读取失败' : '目标设备更新检查失败'))
           return { ...result, authorityBase: requestBase }
         }, action === 'status' ? updateInfoAfterStatus : undefined,

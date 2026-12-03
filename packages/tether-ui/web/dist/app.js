@@ -204875,6 +204875,7 @@ function updateCheckCacheKey(key, authority, generation = 0) {
   return safeServiceAddress(authority) + "@" + generation + ":" + key;
 }
 function localUpdateWaitMs(component) {
+  if (component === "app") return 46500;
   return component === "localPlugin" ? 22e3 : 6500;
 }
 function validateWorkspaceResponse(data) {
@@ -211355,7 +211356,10 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           scope,
           localAuthority,
           async () => {
-            const result = await withUpdateTimeout(action === "status" ? host.updates.status() : host.updates.check(), 6e3);
+            const result = await withUpdateTimeout(
+              action === "status" ? host.updates.status() : host.updates.check(),
+              action === "status" ? 6e3 : localUpdateWaitMs(component)
+            );
             if (result && result.ok === false) throw new Error(result.message || result.error || (action === "status" ? "APP \u66F4\u65B0\u72B6\u6001\u8BFB\u53D6\u5931\u8D25" : "APP \u66F4\u65B0\u68C0\u67E5\u5931\u8D25"));
             return result;
           },
@@ -211397,7 +211401,8 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         scope,
         requestBase,
         async () => {
-          const result = await withUpdateTimeout(api2(requestPath, { signal: AbortSignal.timeout(6e3) }, requestBase), 6500);
+          const wait = statusAction ? 6500 : localUpdateWaitMs(component);
+          const result = await withUpdateTimeout(api2(requestPath, { signal: AbortSignal.timeout(wait - 500) }, requestBase), wait);
           if (result && result.ok === false) throw new Error(result.message || result.error || (statusAction ? "\u76EE\u6807\u8BBE\u5907\u66F4\u65B0\u72B6\u6001\u8BFB\u53D6\u5931\u8D25" : "\u76EE\u6807\u8BBE\u5907\u66F4\u65B0\u68C0\u67E5\u5931\u8D25"));
           return { ...result, authorityBase: requestBase };
         },

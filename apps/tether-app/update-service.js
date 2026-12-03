@@ -706,15 +706,39 @@ class UpdateService {
   async selectWindowsUpdate(refresh) {
     const updater = this.electronUpdater
     const session = this.updaterSession()
-    const mode = this.windowsNetworkMode
+    let mode = this.windowsNetworkMode
     const location = await this.windowsUpdateLocation()
-    const started = performance.now()
+    let started = performance.now()
+    const attempts = []
+    const recordFailure = (code) => attempts.push({ stage: 'check', network_mode: mode,
+      download_method: 'unknown', payload_bytes: null, duration_ms: Math.round(performance.now() - started), error_code: code })
     let cancellationToken
     try {
       await session.setProxy({ mode })
       await session.closeAllConnections()
       if (refresh || !this.electronUpdateInfo) {
-        const checked = await updater.checkForUpdates()
+        let checked
+        try {
+          checked = await updater.checkForUpdates()
+        } catch (error) {
+          const code = windowsUpdateErrorCode(error)
+          if (mode !== 'system' || !RETRYABLE_WINDOWS_TRANSPORT.has(code)) throw error
+          const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider')
+          const feed = await updater.clientPromise
+          if (!(feed instanceof GitHubProvider) || feed.baseUrl?.origin !== 'https://github.com'
+              || feed.baseApiUrl?.origin !== 'https://api.github.com') throw error
+          recordFailure(code)
+          mode = 'direct'
+          started = performance.now()
+          try {
+            await session.closeAllConnections()
+            await session.setProxy({ mode })
+            checked = await updater.checkForUpdates()
+          } finally {
+            await session.setProxy({ mode: this.windowsNetworkMode })
+            await session.closeAllConnections()
+          }
+        }
         if (this.windowsInstalling) return
         const info = checked?.isUpdateAvailable ? checked.updateInfo : null
         const provider = info && updater.updateInfoAndProvider.provider
@@ -731,9 +755,9 @@ class UpdateService {
       }
     } catch (error) {
       const code = windowsUpdateErrorCode(error)
+      recordFailure(code)
       this.saveWindowsReceipt({ started_at: new Date().toISOString(), from_version: this.app.getVersion(), target_version: null,
-        attempts: [{ stage: 'check', network_mode: mode, download_method: 'unknown', payload_bytes: null,
-          duration_ms: Math.round(performance.now() - started), error_code: code }] }, 'failed', code)
+        attempts }, 'failed', code)
       throw Object.assign(new Error(`APP 更新检查失败（${code}）`), { code })
     }
     if (this.windowsInstalling || (this.electronDownloaded && this.windowsPreparedFile === this.stagedWindowsInstaller())) return
@@ -743,7 +767,7 @@ class UpdateService {
     if (!this.electronUpdateInfo) return
     this.clearElectronApplyFailure()
     this.windowsReceipt = { started_at: new Date().toISOString(), from_version: this.app.getVersion(),
-      target_version: this.electronUpdateInfo.version, status: 'downloading', attempts: [] }
+      target_version: this.electronUpdateInfo.version, status: 'downloading', attempts }
     try {
       ensureWindowsUpdateCacheSpace(this.electronUpdateInfo, 2, location)
     } catch (error) {
@@ -751,12 +775,11 @@ class UpdateService {
       throw error
     }
     const { CancellationToken } = require('builder-util-runtime')
-    return { session, target: this.windowsTarget, cancellationToken: cancellationToken || new CancellationToken() }
+    return { session, target: this.windowsTarget, cancellationToken: cancellationToken || new CancellationToken(), checkedMode: mode }
   }
 
-  async downloadWindowsUpdate({ session, target, cancellationToken }) {
+  async downloadWindowsUpdate({ session, target, cancellationToken, checkedMode }) {
     const updater = this.electronUpdater
-    const mode = this.windowsNetworkMode
     const info = this.electronUpdateInfo
     const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider')
     const { CancellationError } = require('builder-util-runtime')
@@ -766,7 +789,9 @@ class UpdateService {
       && /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/releases\/download\/[^?#]+\.exe$/i.test(target.url)
     const executor = updater.httpExecutor
     const originalDownload = executor?.download
-    this.startWindowsAttempt(mode)
+    const mode = this.windowsNetworkMode
+    const useDirect = publicInstaller && checkedMode === 'direct' && mode === 'system'
+    this.startWindowsAttempt(useDirect ? 'direct' : mode)
     if (publicInstaller) {
       executor.download = async (url, destination, options) => {
         const installer = url.href === target.url && options.sha512 === target.sha512
@@ -774,25 +799,23 @@ class UpdateService {
         const transfer = () => downloadWindowsPayload(executor, url, destination, options, (bytes) => {
           this.windowsAttempt.payload_bytes = (this.windowsAttempt.payload_bytes ?? 0) + bytes
         })
-        try {
-          return await transfer()
-        } catch (error) {
-          if (!installer || mode !== 'system' || cancellationToken.cancelled
-              || !RETRYABLE_WINDOWS_TRANSPORT.has(windowsUpdateErrorCode(error))) throw error
-          this.finishWindowsAttempt(error)
-          this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'downloading')
+        if (!useDirect) {
+          try {
+            return await transfer()
+          } catch (error) {
+            if (!installer || mode !== 'system' || cancellationToken.cancelled
+                || !RETRYABLE_WINDOWS_TRANSPORT.has(windowsUpdateErrorCode(error))) throw error
+            this.finishWindowsAttempt(error)
+            this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'downloading')
+          }
         }
-        // The failed transfer has drained its requests, closed the writer and removed the partial file.
         await session.closeAllConnections()
         if (cancellationToken.cancelled) throw new CancellationError()
         try {
           await session.setProxy({ mode: 'direct' })
           if (cancellationToken.cancelled) throw new CancellationError()
-          this.startWindowsAttempt('direct', 'full')
+          if (!this.windowsAttempt) this.startWindowsAttempt('direct', 'full')
           return await transfer()
-        } catch (error) {
-          this.finishWindowsAttempt(error)
-          throw error
         } finally {
           try { await session.setProxy({ mode }) }
           finally { await session.closeAllConnections() }
