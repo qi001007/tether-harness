@@ -696,16 +696,27 @@ class Node:
             await self.ws.close()
 
     async def _heartbeat(self) -> None:
-        while True:
-            await asyncio.sleep(2)
-            try:
-                app_fields = await asyncio.to_thread(self._app_heartbeat_fields)
+        # Probe while waiting for the next tick. An APP restart can leave the
+        # bridge busy, but the Node itself is still online.
+        probe = None
+        try:
+            while True:
+                if probe is None:
+                    probe = asyncio.create_task(asyncio.to_thread(self._app_heartbeat_fields))
+                await asyncio.sleep(2)
+                app_fields = {}
+                if probe.done():
+                    app_fields = probe.result()
+                    probe = None
                 relay = await asyncio.to_thread(self.fs._sftp_relay_heartbeat_fields)
                 await self._send({"type": "heartbeat", "ts": time.time(),
                                   "hardware_info_protocol": HARDWARE_INFO_PROTOCOL, **app_fields, **relay})
-            except Exception as exc:  # noqa: BLE001 - a dead socket is handled by the reconnect loop
-                log(f"[ws] heartbeat send failed: {exc!r}")
-                return
+        except Exception as exc:  # noqa: BLE001 - a dead socket is handled by the reconnect loop
+            log(f"[ws] heartbeat send failed: {exc!r}")
+        finally:
+            if probe is not None:
+                probe.cancel()
+                await asyncio.gather(probe, return_exceptions=True)
 
     async def _watch_loop_lag(self) -> None:
         while True:

@@ -934,6 +934,32 @@ def test_node_restart_is_deferred_when_the_app_update_is_prepared(tmp_path, monk
     node.store.db.close()
 
 
+def test_app_restart_does_not_hold_back_node_heartbeat():
+    from types import SimpleNamespace
+
+    node = object.__new__(Node)
+    release = threading.Event()
+    node._app_heartbeat_fields = lambda: (release.wait(6), {"app_version": "1.0.1"})[1]
+    node.fs = SimpleNamespace(_sftp_relay_heartbeat_fields=lambda: {"sftp_relay_networks": []})
+
+    async def exercise():
+        sent = asyncio.Queue()
+        node._send = sent.put
+        heartbeat = asyncio.create_task(node._heartbeat())
+        try:
+            first = await asyncio.wait_for(sent.get(), 3)
+            assert first["type"] == "heartbeat" and "app_version" not in first
+            assert first["sftp_relay_networks"] == []
+            release.set()
+            assert (await asyncio.wait_for(sent.get(), 3))["app_version"] == "1.0.1"
+        finally:
+            release.set()
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
+
+    asyncio.run(exercise())
+
+
 def test_update_prepare_does_not_block_message_receiver_or_cancel_heartbeat(tmp_path, monkeypatch):
     node = _node(tmp_path, monkeypatch)
     manager = FakeUpdateManager()
