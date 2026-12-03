@@ -842,6 +842,7 @@ def test_node_update_waits_for_acceptance_then_commits(
 
     assert committed["ok"] is True, committed
     assert committed["status"] == "committed"
+    assert manager.status()["last_download"]["source"] == "origin"
     assert target.read_bytes() == b"new-node"
     assert _json_object((state / "applied-node.json").read_bytes())["restart_required"] is False
     assert not backup.exists() and not prepared_dir.exists() and not transaction.exists()
@@ -2423,6 +2424,9 @@ def test_verified_artifact_is_reused_without_a_second_download(flaky_server, tmp
 
     assert manager.prepare()["ok"] is True
     assert (manager._download_dir() / sha).is_file()
+    receipt = manager.status()["prepared"][0]["download"]
+    assert receipt["source"] == "cache" and receipt["package_bytes"] == len(archive)
+    assert receipt["elapsed_ms"] >= 0 and receipt["failed_attempts"] == 0
 
 
 def test_disk_space_shortage_stops_download_before_first_byte(flaky_server, tmp_path: Path, monkeypatch) -> None:

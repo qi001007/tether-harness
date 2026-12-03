@@ -2474,12 +2474,14 @@ class UpdateManager:
                     self._write_progress("downloading", percent,
                                          f"{received}/{expected}" if expected else str(received))
 
+            download_start = time.monotonic()
             if debian_package is None:
                 served = self._download_artifact(item, limit=MAX_ARCHIVE_BYTES,
                                                  manifest=manifest, progress=download_progress)
             else:
                 served = self._download_artifact(debian_package, limit=MAX_DEB_BYTES,
                                                  manifest=manifest, progress=download_progress)
+            download_ms = round((time.monotonic() - download_start) * 1000)
             archive_path = served["path"]
             self._write_progress("preparing", 65, target_version)
             prepared_id = uuid.uuid4().hex
@@ -2499,6 +2501,8 @@ class UpdateManager:
                 "sha256": item["sha256"], "size": item["size"],
                 "debian_package": debian_package,
                 "served_by": served["served_by"], "source_attempts": served["attempts"],
+                "download": {"source": served["served_by"], "elapsed_ms": download_ms,
+                             "package_bytes": (debian_package or item)["size"], "failed_attempts": len(served["attempts"])},
                 "profile": self.profile if self.component == "plugin" else None,
                 "files": [{"path": entry[2], "sha256": _sha256_path(entry[0]),
                            "size": entry[0].stat().st_size,
@@ -3114,6 +3118,8 @@ class UpdateManager:
                     if binding:
                         applied_record["pid"] = binding["pid"]
                         applied_record["process_started_at"] = binding["process_started_at"]
+            if record.get("download"):
+                applied_record["download"] = record["download"]
             if dsh_pid:
                 applied_record["dsh_pid"] = dsh_pid
             for path, content in (
@@ -3422,10 +3428,14 @@ class UpdateManager:
                     except UpdateError:
                         continue
                     prepared.append({"prepared_id": str(record.get("id") or ""),
-                                     "to_version": to_version})
+                                     "to_version": to_version,
+                                     **({"download": record["download"]} if record.get("download") else {})})
             restart_required = False
+            last_download = None
             try:
                 applied = _json_object((self.state_dir / f"applied-{self.component}.json").read_bytes())
+                if applied.get("component") == self.component and applied.get("version") == installed:
+                    last_download = applied.get("download")
                 restart_required = applied.get("component") == self.component and applied.get("restart_required") is True
                 if restart_required and self.component == "app" and self._app_restart_cleared(applied):
                     restart_required = False
@@ -3512,6 +3522,8 @@ class UpdateManager:
                       "prepared": prepared, "restart_required": restart_required,
                       "installed_latest": installed_latest, "checkout": self._checkout_info(),
                       "error": ""}
+            if last_download:
+                result["last_download"] = last_download
             if self.component == "node":
                 result["transaction"] = node_transaction
                 last_terminal = self._latest_completed_transaction()
