@@ -27,6 +27,16 @@ jobs:
           python-version: '3.11'
       - name: Install package
         run: python -m pip install -e . pytest
+      - name: Check macOS service, terminal and rollback paths before packaging
+        if: runner.os == 'macOS'
+        timeout-minutes: 8
+        run: |
+          python -m pip install pytest-asyncio httpx cryptography
+          python -m pytest -vv --tb=short -o faulthandler_timeout=45 --durations=5 \
+            tests/test_dsh_rpc.py::test_native_on_demand_deadline_covers_host_login_and_mux \
+            tests/test_service_access_manager.py tests/test_sftp_relay.py tests/test_sftp_relay_client.py \
+            tests/test_sftpgo_grants.py tests/test_terminal.py tests/test_transfer_jobs_tuning.py \
+            tests/test_update_rollback_script.py
       - name: POSIX PTY test
         run: python -m pytest tests/test_terminal_posix.py -q
       - name: Installer prerequisite check
