@@ -250,6 +250,7 @@ test('remote update can move to background, restore details, and close errors wi
     }
     if (path.endsWith('/update/retry')) {
       retryCalls += 1
+      if (retryCalls === 1) throw new Error('设备仍在恢复')
       jobStatus = 'running'
       return { job_id: 'job-048', status: 'running' }
     }
@@ -324,7 +325,12 @@ test('remote update can move to background, restore details, and close errors wi
     const retry = walk(renderer.output(), (node) => node.type === 'button' && node.children.includes('重试'))
     assert.ok(retry, 'closing the error details preserves the existing retry action')
     await retry.props.onClick()
-    assert.equal(retryCalls, 1, 'retry reuses the failed job')
+    renderer.render()
+    assert.ok(walk(renderer.output(), node => node.props?.role === 'alert' && node.children.includes('设备仍在恢复')))
+    await walk(renderer.output(), node => node.type === 'button' && node.children.includes('重试')).props.onClick()
+    renderer.render()
+    assert.equal(walk(renderer.output(), node => node.props?.role === 'dialog'), null)
+    assert.equal(retryCalls, 2, 'retry reuses the failed job')
     assert.equal(applyCalls, 1, 'retry never starts a duplicate update job')
   } finally {
     renderer.dispose()

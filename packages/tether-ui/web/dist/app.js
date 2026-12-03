@@ -205345,11 +205345,10 @@ function MinimalUpdateButton({
       setError("\u5F53\u524D\u66F4\u65B0\u4EFB\u52A1\u7F3A\u5C11\u6807\u8BC6\uFF0C\u65E0\u6CD5\u5B89\u5168\u91CD\u8BD5\u3002\u8BF7\u91CD\u65B0\u68C0\u67E5\u66F4\u65B0\u72B6\u6001\u3002");
       return;
     }
-    if (disabled || busy || !["error", "failed", "cancelled"].includes(job.status)) return;
+    if (disabled || busy || job.error?.retryable === false || !["error", "failed", "cancelled"].includes(job.status)) return;
     const release = beginDeviceUpdate(hubUrl, deviceId);
     if (!release) return;
     setError("");
-    setDetailsOpen(false);
     setSubmitting(true);
     try {
       const retried = await apiRef.current(devicePath + "/update/retry", {
@@ -205357,6 +205356,7 @@ function MinimalUpdateButton({
         body: JSON.stringify({ job_id: retryJobId })
       }, hubUrl);
       if (!isCurrentScope()) return;
+      setDetailsOpen(false);
       if (retried && retried.job_id) markUpdateJobStarted(hubUrl, deviceId, retried.job_id);
       setJob(retried);
       notifyJobChange(retried);
@@ -205375,6 +205375,7 @@ function MinimalUpdateButton({
   if (job && !showsJob(job)) return null;
   if (!available && !job && !(alwaysVisible && !summary)) return null;
   const jobFailed = !!(job && ["error", "failed", "cancelled"].includes(job.status));
+  const failureText = error || jobFailed && (job.error?.detail || "\u66F4\u65B0\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u68C0\u67E5\u8BBE\u5907\u72B6\u6001\u3002");
   const liveDownload = job?.status === "downloading" && deviceProgress?.phase === "downloading";
   const progress2 = liveDownload ? deviceProgress : job?.progress;
   const percent2 = Math.max(0, Math.min(100, Math.round(Number(progress2?.percent) || 0)));
@@ -205451,7 +205452,7 @@ function MinimalUpdateButton({
       h3("span", { style: { flex: "1 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, statusText),
       h3("span", { className: "tether-num" }, percent2 + "%")
     ),
-    error ? h3("div", { role: "alert", style: { color: C2.red, fontSize: 12, textAlign: "left" } }, error) : null,
+    failureText ? h3("div", { role: "alert", style: { color: C2.red, fontSize: 12, textAlign: "left" } }, failureText) : null,
     h3(
       "div",
       { style: { display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 } },
@@ -205461,7 +205462,7 @@ function MinimalUpdateButton({
         className: "tether-dialog-btn-cancel",
         style: { borderRadius: 6, cursor: "pointer" }
       }, jobFailed ? "\u5173\u95ED" : "\u540E\u53F0\u66F4\u65B0") : null,
-      jobFailed ? h3("button", {
+      jobFailed && job.error?.retryable !== false ? h3("button", {
         type: "button",
         disabled: disabled || busy || submitting,
         onClick: retry,

@@ -1238,17 +1238,17 @@ export function MinimalUpdateButton({ React, h, api, post, deviceId, localDevice
       setError('当前更新任务缺少标识，无法安全重试。请重新检查更新状态。')
       return
     }
-    if (disabled || busy || !['error', 'failed', 'cancelled'].includes(job.status)) return
+    if (disabled || busy || job.error?.retryable === false || !['error', 'failed', 'cancelled'].includes(job.status)) return
     const release = beginDeviceUpdate(hubUrl, deviceId)
     if (!release) return
     setError('')
-    setDetailsOpen(false)
     setSubmitting(true)
     try {
       const retried = await apiRef.current(devicePath + '/update/retry', {
         method: 'POST', body: JSON.stringify({ job_id: retryJobId })
       }, hubUrl)
       if (!isCurrentScope()) return
+      setDetailsOpen(false)
       if (retried && retried.job_id) markUpdateJobStarted(hubUrl, deviceId, retried.job_id)
       setJob(retried)
       notifyJobChange(retried)
@@ -1269,6 +1269,7 @@ export function MinimalUpdateButton({ React, h, api, post, deviceId, localDevice
   if (job && !showsJob(job)) return null
   if (!available && !job && !(alwaysVisible && !summary)) return null
   const jobFailed = !!(job && ['error', 'failed', 'cancelled'].includes(job.status))
+  const failureText = error || (jobFailed && (job.error?.detail || '更新失败，请刷新检查设备状态。'))
   const liveDownload = job?.status === 'downloading' && deviceProgress?.phase === 'downloading'
   const progress = liveDownload ? deviceProgress : job?.progress
   const percent = Math.max(0, Math.min(100, Math.round(Number(progress?.percent) || 0)))
@@ -1310,14 +1311,14 @@ export function MinimalUpdateButton({ React, h, api, post, deviceId, localDevice
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, color: C.sub, fontSize: 12 } },
       h('span', { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, statusText),
       h('span', { className: 'tether-num' }, percent + '%')),
-    error ? h('div', { role: 'alert', style: { color: C.red, fontSize: 12, textAlign: 'left' } }, error) : null,
+    failureText ? h('div', { role: 'alert', style: { color: C.red, fontSize: 12, textAlign: 'left' } }, failureText) : null,
     h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 } },
       jobFailed || activeJob ? h('button', {
         type: 'button', onClick: () => setDetailsOpen(false),
         className: 'tether-dialog-btn-cancel',
         style: { borderRadius: 6, cursor: 'pointer' }
       }, jobFailed ? '关闭' : '后台更新') : null,
-      jobFailed ? h('button', {
+      jobFailed && job.error?.retryable !== false ? h('button', {
         type: 'button', disabled: disabled || busy || submitting, onClick: retry,
         className: 'tether-dialog-btn-primary',
         style: { borderRadius: 6, background: C.blue, color: '#fff', cursor: 'pointer' }
