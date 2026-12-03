@@ -3018,7 +3018,10 @@ class UpdateManager:
                 # A failed attempt keeps its backups for manual recovery; a
                 # retry must not reuse the directory or mkdir(exist_ok=False)
                 # turns every retry into apply_failed.
-                backup_dir.rename(backup_dir.with_name(backup_dir.name + f"-{int(time.time())}-{uuid.uuid4().hex}"))
+                # Keep the retry suffix short so retained files remain accessible
+                # in Explorer on Windows systems with legacy path limits.
+                retry = backup_dir.with_name(f"{backup_dir.name}-{int(time.time())}-{uuid.uuid4().hex[:16]}")
+                _tree_path(backup_dir).rename(_tree_path(retry))
             backup_dir.mkdir(parents=True, exist_ok=False)
             transaction_path = None
             transaction: dict[str, Any] | None = None
