@@ -796,7 +796,9 @@ def test_native_on_demand_deadline_covers_host_login_and_mux(tmp_path, monkeypat
     started = threading.Event()
     release_host = threading.Event()
     reached = threading.Event()
-    monkeypatch.setattr(agent, "NATIVE_DSH_START_TIMEOUT", 0.40)
+    # Allow a loaded runner to open the second connection. The upper bound
+    # still rejects a fresh timeout budget after the login stage.
+    monkeypatch.setattr(agent, "NATIVE_DSH_START_TIMEOUT", 1.20)
 
     def process_request(connection, request):
         if request.path == "/api/remote.mux":
@@ -805,7 +807,7 @@ def test_native_on_demand_deadline_covers_host_login_and_mux(tmp_path, monkeypat
             reached.set()
             release_host.wait(3)
         else:
-            time.sleep(0.22)
+            time.sleep(0.66)
         response = connection.respond(HTTPStatus.SEE_OTHER, "")
         response.headers["Location"] = "/"
         response.headers["Set-Cookie"] = COOKIE
@@ -839,7 +841,7 @@ def test_native_on_demand_deadline_covers_host_login_and_mux(tmp_path, monkeypat
             elapsed = time.monotonic() - begin
             assert (status, body["detail"]["code"]) == (502, "dsh_start_timeout")
             assert reached.is_set()
-            assert 0.35 <= elapsed < 0.55
+            assert 1.10 <= elapsed < 1.55
         finally:
             release_host.set()
     thread.join(timeout=4)

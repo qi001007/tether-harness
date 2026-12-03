@@ -1277,6 +1277,9 @@ class TerminalService:
                 session.pty.cancel_io()
             except Exception:
                 pass
+        # On macOS close(master) waits for a concurrent read(master). Stop
+        # the writers first so the reader gets EOF before closing the master.
+        self._kill(session.process, session.pid)
         if session.fd is not None:
             fd = session.fd
             session.fd = None
@@ -1284,7 +1287,6 @@ class TerminalService:
                 os.close(fd)
             except OSError:
                 pass
-        self._kill(session.process, session.pid)
         if session.herdr:
             with session.herdr.lock:
                 self._stop_herdr(session.herdr, Path(session.cwd))

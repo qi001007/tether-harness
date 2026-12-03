@@ -1,5 +1,6 @@
 import base64
 import os
+import threading
 import time
 
 import pytest
@@ -36,4 +37,12 @@ def test_posix_pty_runs_a_command_and_resizes(tmp_path) -> None:
         assert resized["cols"] == 80
         assert resized["rows"] == 20
     finally:
-        terminal.stop({"session_id": session["session_id"]})
+        # The shell is idle and its reader is blocked in read(2).
+        live = terminal.sessions[session["session_id"]]
+        closer = threading.Thread(target=terminal.stop, args=({"session_id": session["session_id"]},), daemon=True)
+        closer.start()
+        closer.join(timeout=10)
+        assert not closer.is_alive(), "closing an idle PTY stalled"
+        live.reader.join(timeout=2)
+        assert not live.reader.is_alive()
+        assert live.fd is None and live.process.poll() is not None

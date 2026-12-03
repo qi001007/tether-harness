@@ -143,7 +143,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pytest -q --deselect tests/test_updates.py::test_built_release_archives_prepare_and_apply_for_all_components
+          python -m pytest -vv --tb=short -o faulthandler_timeout=60 --deselect tests/test_updates.py::test_built_release_archives_prepare_and_apply_for_all_components
           node --test --test-force-exit tests/test_*.mjs
           node --test --test-force-exit tests/test_*.cjs
       - name: Install pinned desktop packaging tools
