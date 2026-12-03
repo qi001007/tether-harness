@@ -57,3 +57,4 @@
 - 2026-11：`release_pipeline.py` 的 `status`/`plan` 只读校验版本与矩阵，`bump --version X.Y.Z` 默认 dry-run、`--write` 同步 version.json、APP package.json、package-lock 两处 version、pyproject.toml 并自检，`build`/`promote` 仍明确拒绝；不触发 workflow、不发布。
 
 - 2026-11-27 发布检查收敛为五项，补入 Node 回滚工具。构建输出包含两个 LF 安装脚本。
+- 2026-12-04 · 发布自动化按 GitHub 调度返回的任务编号轮询，同名重试不再替代原构建。

@@ -185,6 +185,26 @@ def test_build_reuses_existing_draft(calls, monkeypatch) -> None:
     assert calls == [("github", "GET", "/repos/o/r/releases?per_page=100")]
 
 
+@pytest.mark.parametrize("run_id", [17, None])
+def test_build_polls_only_its_own_dispatch(calls, monkeypatch, run_id) -> None:
+    observed = []
+    def request(method, path, body=None):
+        if path.endswith("/releases?per_page=100"):
+            return 200, []
+        if method == "POST":
+            assert body["return_run_details"] is True
+            return (200, {"workflow_run_id": run_id}) if run_id else (204, None)
+        assert path == "/repos/o/r/actions/runs/17"
+        observed.append(path)
+        if len(observed) == 1:
+            return 200, {"id": 18, "status": "completed", "conclusion": "success"}
+        return 200, {"id": 17, "status": "completed", "conclusion": "cancelled"}
+
+    monkeypatch.setattr(pipeline, "_github", request)
+    assert STAGE_BUILD("0.5.16", "preview", "main", False, 0, 2) == 1
+    assert len(observed) == (2 if run_id else 0)
+
+
 def test_state_file_flags_anomalies_only(calls) -> None:
     pipeline._record("0.5.17", "build", "success", run_id=1)
     path = Path(pipeline.ROOT) / ".scratch/release-run/0.5.17/state.json"

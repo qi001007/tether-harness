@@ -361,34 +361,32 @@ def stage_build(version: str, channel: str, ref: str, sign: bool, poll: float, t
         _record(version, "build", "existing", tag=tag, url=release.get("html_url", ""))
         return 0
     _record(version, "build", "running", workflow="release-matrix.yml", tag=tag)
-    dispatched = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     status, payload = _github("POST", f"/repos/{repo}/actions/workflows/release-matrix.yml/dispatches",
-                              {"ref": ref, "inputs": {"version": version, "channel": channel,
+                              {"ref": ref, "return_run_details": True,
+                               "inputs": {"version": version, "channel": channel,
                                                       "sign": "true" if sign else "false"}})
     if status not in (200, 204):
         _record(version, "build", "failed", http=status, detail=str(payload)[:200])
         return 1
+    run_id = payload.get("workflow_run_id") if isinstance(payload, dict) else None
+    if type(run_id) is not int or run_id <= 0:
+        _record(version, "build", "unverified", http=status, tag=tag,
+                reason="Dispatch accepted without a run ID. Inspect Actions before retrying.")
+        return 1
+    _record(version, "build", "running", run_id=run_id, tag=tag)
     deadline = time.monotonic() + timeout
-    run: dict = {}
     while time.monotonic() < deadline:
         time.sleep(poll)
-        status, listed = _github("GET", f"/repos/{repo}/actions/workflows/release-matrix.yml/runs?event=workflow_dispatch"
-                                        "&per_page=20")
-        items = (listed or {}).get("workflow_runs", []) if status == 200 else []
-        candidate = next((item for item in items
-                          if item.get("display_title") == f"Tether {version} {channel}"
-                          and item.get("created_at", "") >= dispatched),
-                         None)
-        if candidate is None:
+        status, run = _github("GET", f"/repos/{repo}/actions/runs/{run_id}")
+        if status != 200 or not isinstance(run, dict) or run.get("id") != run_id:
             continue
-        run = candidate
         print(f"  run {run['id']} status={run.get('status')} "
               f"https://github.com/{repo}/actions/runs/{run['id']}")
         if run.get("status") == "completed":
             conclusion = str(run.get("conclusion"))
             _record(version, "build", conclusion, run_id=run["id"], url=run.get("html_url"))
             return 0 if conclusion in CONCLUSION_OK else 1
-    _record(version, "build", "timeout", run_id=run.get("id"))
+    _record(version, "build", "timeout", run_id=run_id)
     return 1
 
 
