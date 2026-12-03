@@ -8,9 +8,16 @@ from tether.node.web_apps import OpenCodeWeb
 
 
 def _fake_server(monkeypatch, engine: OpenCodeWeb) -> None:
+    # HTTPServer resolves the machine's host name before it starts listening.
+    # Use the same HTTP handler without depending on the runner's DNS.
+    server = (
+        "import http.server, socketserver, sys\n"
+        "with socketserver.TCPServer(('127.0.0.1', int(sys.argv[1])), "
+        "http.server.SimpleHTTPRequestHandler) as httpd:\n"
+        "    httpd.serve_forever()\n"
+    )
     monkeypatch.setattr(engine, "_binary", lambda: sys.executable)
-    monkeypatch.setattr(engine, "_argv", lambda binary, port: [
-        binary, "-m", "http.server", str(port), "--bind", "127.0.0.1"])
+    monkeypatch.setattr(engine, "_argv", lambda binary, port: [binary, "-I", "-c", server, str(port)])
 
 
 def test_start_registers_and_stop_unregisters(tmp_path, monkeypatch) -> None:

@@ -6,6 +6,8 @@ on:
     branches-ignore: ['codex/tether-050-preview-20261108']
     paths:
       - 'tether/node/terminal.py'
+      - 'tether/node/web_apps.py'
+      - 'tests/test_web_apps.py'
       - 'tests/test_terminal_posix.py'
       - 'laptop/install-node.sh'
       - 'version.json'
@@ -36,7 +38,7 @@ jobs:
             tests/test_dsh_rpc.py::test_native_on_demand_deadline_covers_host_login_and_mux \
             tests/test_service_access_manager.py tests/test_sftp_relay.py tests/test_sftp_relay_client.py \
             tests/test_sftpgo_grants.py tests/test_terminal.py tests/test_transfer_jobs_tuning.py \
-            tests/test_update_rollback_script.py
+            tests/test_update_rollback_script.py tests/test_web_apps.py
       - name: POSIX PTY test
         run: python -m pytest tests/test_terminal_posix.py -q
       - name: Installer prerequisite check
