@@ -1217,8 +1217,8 @@ export function createSettingsPanel(React) {
         h('div', { style: { flex: '1 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 13, color: ink, fontWeight: 'var(--tether-strong, 500)', flex: '0 0 auto', maxWidth: '42%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name || '—'),
           chips,
-          !row.running && row.updateReason ? h('span', { style: { color: mute, fontSize: 11, flex: '1 0 100%' } }, row.updateReason) : null,
-          row.running && row.progressText ? h('span', { style: { color: mute, fontSize: 11, flex: '1 0 100%' } }, row.progressText) : null),
+          row.progressText || row.updateReason
+            ? h('span', { style: { color: mute, fontSize: 11, flex: '1 0 100%' } }, row.progressText || row.updateReason) : null),
         h('span', { style: { width: 28, flex: '0 0 28px', display: 'grid', placeItems: 'center' } }, action))
     }
     const updateGroup = (key, label, rows) => rows.length

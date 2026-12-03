@@ -177016,8 +177016,7 @@ function createSettingsPanel(React6) {
           { style: { flex: "1 1 auto", minWidth: 0, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" } },
           h3("span", { style: { fontSize: 13, color: ink, fontWeight: "var(--tether-strong, 500)", flex: "0 0 auto", maxWidth: "42%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, row.name || "\u2014"),
           chips,
-          !row.running && row.updateReason ? h3("span", { style: { color: mute, fontSize: 11, flex: "1 0 100%" } }, row.updateReason) : null,
-          row.running && row.progressText ? h3("span", { style: { color: mute, fontSize: 11, flex: "1 0 100%" } }, row.progressText) : null
+          row.progressText || row.updateReason ? h3("span", { style: { color: mute, fontSize: 11, flex: "1 0 100%" } }, row.progressText || row.updateReason) : null
         ),
         h3("span", { style: { width: 28, flex: "0 0 28px", display: "grid", placeItems: "center" } }, action)
       );
@@ -204591,6 +204590,27 @@ function updateProgressLabel(infos, fallback2 = "\u66F4\u65B0\u4E2D") {
   const progress2 = updateProgressFor(infos);
   return progress2 ? updateProgressText(progress2) : fallback2;
 }
+function deviceUpdateJobProgress(job, deviceProgress) {
+  if (!job) return { text: "", percent: 0, label: "" };
+  const labels = {
+    queued: "\u51C6\u5907\u66F4\u65B0",
+    checking: "\u68C0\u67E5\u7248\u672C",
+    downloading: "\u4E0B\u8F7D\u66F4\u65B0",
+    applying: "\u5B89\u88C5\u66F4\u65B0",
+    restarting: "\u91CD\u542F\u5E76\u9A8C\u8BC1",
+    waiting_reconnect: "\u7B49\u5F85\u56DE\u8FDE\u9A8C\u6536",
+    done: "\u66F4\u65B0\u5B8C\u6210",
+    error: "\u66F4\u65B0\u5931\u8D25"
+  };
+  const liveDownload = job.status === "downloading" && deviceProgress?.phase === "downloading";
+  const progress2 = liveDownload ? deviceProgress : job.progress;
+  const percent2 = Math.max(0, Math.min(100, Math.round(Number(progress2?.percent) || 0)));
+  const text2 = job.status === "restarting" ? labels.restarting : job.progress?.step || labels[job.status] || "\u66F4\u65B0\u4E2D";
+  if (job.status === "done") return { text: text2, percent: percent2, label: text2 };
+  if (["error", "failed", "cancelled"].includes(job.status)) return { text: text2, percent: percent2, label: labels.error };
+  const label = liveDownload ? updateProgressText(progress2) : text2 + " " + percent2 + "%";
+  return { text: text2, percent: percent2, label };
+}
 function updateCardStateForInfos(infos, options = {}) {
   const list2 = (infos || []).filter(Boolean);
   const stale = list2.some(isUpdateInfoStale);
@@ -205203,15 +205223,6 @@ function MinimalUpdateButton({
     setDetailsOpen(false);
     setSubmitting(false);
   }, [devicePath]);
-  const labels = {
-    queued: "\u51C6\u5907\u66F4\u65B0",
-    checking: "\u68C0\u67E5\u7248\u672C",
-    downloading: "\u4E0B\u8F7D\u66F4\u65B0",
-    applying: "\u5B89\u88C5\u66F4\u65B0",
-    restarting: "\u91CD\u542F\u5E76\u9A8C\u8BC1",
-    done: "\u66F4\u65B0\u5B8C\u6210",
-    error: "\u66F4\u65B0\u5931\u8D25"
-  };
   React6.useEffect(() => {
     if (!hubUrl || !devicePath) return void 0;
     let cancelled = false;
@@ -205259,7 +205270,8 @@ function MinimalUpdateButton({
         const next2 = currentDeviceUpdateJob(summary, await apiRef.current(devicePath + "/update/job", { method: "GET" }, hubUrl));
         if (cancelled) return;
         setJob(next2);
-        notifyObservedJob(next2);
+        if (next2?.status === "done" && next2.job_id === job.job_id && showsJob(job)) notifyJobChange(next2);
+        else notifyObservedJob(next2);
         const doneKey = devicePath + ":" + String(next2 && next2.job_id || job && job.job_id || "");
         if (next2 && next2.status === "done" && doneJobRef.current !== doneKey) {
           doneJobRef.current = doneKey;
@@ -205376,13 +205388,9 @@ function MinimalUpdateButton({
   if (!available && !job && !(alwaysVisible && !summary)) return null;
   const jobFailed = !!(job && ["error", "failed", "cancelled"].includes(job.status));
   const failureText = error || jobFailed && (job.error?.detail || "\u66F4\u65B0\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u68C0\u67E5\u8BBE\u5907\u72B6\u6001\u3002");
-  const liveDownload = job?.status === "downloading" && deviceProgress?.phase === "downloading";
-  const progress2 = liveDownload ? deviceProgress : job?.progress;
-  const percent2 = Math.max(0, Math.min(100, Math.round(Number(progress2?.percent) || 0)));
-  const statusText = job ? job.progress && job.progress.step || labels[job.status] || "\u66F4\u65B0\u4E2D" : "\u51C6\u5907\u66F4\u65B0";
+  const { text: statusText, percent: percent2, label: statusLabel } = deviceUpdateJobProgress(job, deviceProgress);
   const activeJob = !!(job && !["done", "error", "failed", "cancelled"].includes(job.status));
   const hasOpenJob = !!(job && job.status !== "done");
-  const statusLabel = liveDownload ? updateProgressText(progress2) : jobFailed ? "\u66F4\u65B0\u5931\u8D25" : activeJob ? statusText + " " + percent2 + "%" : statusText;
   const progressRing = (value, color2) => {
     const radius = 6;
     const circumference = 2 * Math.PI * radius;
@@ -211683,8 +211691,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         setUpdateRun(key, { state: "error", message: job.error && (job.error.detail || job.error.code) || "\u66F4\u65B0\u5931\u8D25" });
         return;
       }
-      if (job.status === "done") setUpdateRun(key, { state: "done" });
-      else setUpdateRun(key, { state: "running" });
+      setUpdateRun(key, { state: job.status === "done" ? "done" : "running", job });
     };
     const anyUpdateRunning = Object.values(updateRuns).some((run) => run && run.state === "running");
     const applyDshUpdate = async () => {
@@ -211833,6 +211840,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       const failed = infos.some((info, index) => !!(updateErrors.devices[item.device_id] || {})[componentNames[index]] || !!(info && info.check_error));
       const card = updateCardStateForInfos(infos, { running, error: run?.state === "error" ? run.message : "", failed });
       const active2 = running;
+      const progressText = deviceUpdateJobProgress(run?.job, updateProgressFor(infos)).label;
       const updateAction2 = updateOrigin ? h3(MinimalUpdateButton, {
         React: React6,
         h: h3,
@@ -211866,7 +211874,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 4 } },
           h3("strong", { style: { fontSize: 13 } }, item.name || item.device_id),
           h3("span", { style: { color: C2.mute, fontSize: 11 } }, item.name && item.name !== item.device_id ? item.device_id : ""),
-          h3("span", { style: { marginLeft: "auto" } }, !item.online ? pill("\u79BB\u7EBF", C2.mute) : active2 ? pill(updateProgressLabel(infos), C2.amber) : pill(card.pill, updateToneColor(card.tone)))
+          h3("span", { style: { marginLeft: "auto" } }, !item.online ? pill("\u79BB\u7EBF", C2.mute) : active2 ? pill(progressText, C2.amber) : pill(card.pill, updateToneColor(card.tone)))
         ),
         h3(
           "div",
@@ -211877,7 +211885,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         h3(
           "div",
           { style: { marginTop: 8 } },
-          updateAction2 || (active2 ? pill(updateProgressLabel(infos), C2.amber) : !item.online ? btn("\u79BB\u7EBF", () => {
+          updateAction2 || (active2 ? pill(progressText, C2.amber) : !item.online ? btn("\u79BB\u7EBF", () => {
           }, { primary: true, disabled: true }) : card.action === "update" ? h3("button", {
             type: "button",
             disabled: true,
@@ -215864,6 +215872,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         const components = local ? product2 === "desktop" ? ["app", "node"] : ["plugin"] : [...hasApp ? ["app"] : [], ...caps.node_version ? ["node"] : []];
         const updateOrigin = local ? "" : deviceUpdateOrigin(caps);
         const infos = components.map((component) => scopedInfo(item.device_id, component));
+        const deviceProgress = updateProgressFor(infos);
         const products = components.map((component, index) => ({
           label: component === "app" ? "APP" : component === "plugin" ? "\u63D2\u4EF6" : "Node",
           current: infos[index].current_version || fallbackVersion(caps, component) || "",
@@ -215892,7 +215901,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           Glyph,
           originProduct: remoteOrigin,
           refreshKey: updateRefreshing,
-          deviceProgress: updateProgressFor(infos),
+          deviceProgress,
           disabled: !item.online,
           busy: run?.state === "running",
           onJobChange: (job) => trackDeviceUpdateJob(key, job)
@@ -215909,7 +215918,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           updateReason: local && !item.online ? "\u672C\u673A Node \u79BB\u7EBF\uFF0C\u4ECD\u53EF\u66F4\u65B0\u684C\u9762 APP" : appUpdateUnavailable ? "\u8BF7\u5148\u542F\u52A8\u76EE\u6807\u684C\u9762 APP \u540E\u518D\u66F4\u65B0" : !local && hasApp && appCheckFailed ? nodeOrigin ? "APP \u68C0\u67E5\u5931\u8D25\uFF0C\u5F53\u524D\u4EC5\u53EF\u68C0\u67E5 Node" : "APP \u68C0\u67E5\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u91CD\u8BD5" : appQuarantined ? "APP 0.5.14 \u5DF2\u6682\u505C\u5206\u53D1\uFF0C\u7B49 0.5.15 \u4FEE\u590D\uFF1BNode \u53EF\u5355\u72EC\u66F4\u65B0" : !local && !hasApp && !updateOrigin ? "\u6B64\u8BBE\u5907\u5C1A\u672A\u62A5\u544A\u53EF\u7528\u7684 Node \u81EA\u66F4\u65B0\u80FD\u529B" : "",
           available: (local || !!updateOrigin) && infos.some((info) => info && info.update_available === true && !isUpdateInfoStale(info)),
           running: run?.state === "running",
-          progressText: updateProgressLabel(infos, "\u6B63\u5728\u66F4\u65B0\u2026"),
+          progressText: local ? run?.state === "running" ? updateProgressLabel(infos, "\u6B63\u5728\u66F4\u65B0\u2026") : "" : deviceUpdateJobProgress(run?.job, deviceProgress).label,
           error: run && run.state === "error" ? run.message || "\u66F4\u65B0\u5931\u8D25" : ""
         };
       };

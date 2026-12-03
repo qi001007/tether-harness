@@ -127,6 +127,9 @@ test('device update buttons submit in parallel and suppress a duplicate click in
   const live = { phase: 'downloading', percent: 7 }
   assert.equal(render('SERVER', 'node', true, download, false, live).button.props.title, '下载更新包 7%')
   assert.match(render('SERVER', 'node', true, { ...download, status: 'applying' }, false, live).button.props.title, /20%$/)
+  const restarting = { ...download, status: 'restarting', progress: { step: '重启 Node', percent: 65 } }
+  const installed = { phase: 'installed', percent: 100 }
+  assert.equal(render('SERVER', 'node', true, restarting, false, installed).button.props.title, '重启并验证 65%')
   const claimedLaptop = render('LAPTOP-01', 'app', true)
   assert.equal(claimedLaptop.button.props.disabled, true)
   await claimedLaptop.button.props.onClick()
@@ -136,6 +139,18 @@ test('device update buttons submit in parallel and suppress a duplicate click in
   assert.equal(currentDeviceUpdateJob({ update_available: true, target_version: '0.5.11' }, failedOldJob), failedOldJob)
   assert.match(source, /topbarUpdateOrigin = host\?\.kind === 'dsh' \? 'plugin' : deviceUpdateOriginFor\(updateInfo, deviceId, selectedUpdateTarget\?\.capabilities\)/)
   assert.match(source, /originProduct: topbarUpdateOrigin,[\s\S]*?busy: deviceUpdateRunning\(deviceId\)/)
+})
+
+test('remote update progress follows Hub acceptance after the component is installed', async () => {
+  const { deviceUpdateJobProgress } = await import('../packages/tether-ui/src/app.js')
+  const installed = { phase: 'installed', percent: 100 }
+  assert.equal(deviceUpdateJobProgress(null, installed).label, '')
+  assert.equal(deviceUpdateJobProgress({ status: 'restarting', progress: { step: '重启 Node', percent: 65 } }, installed).label,
+    '重启并验证 65%')
+  assert.equal(deviceUpdateJobProgress({ status: 'waiting_reconnect', progress: { percent: 65 } }, installed).label,
+    '等待回连验收 65%')
+  assert.equal(deviceUpdateJobProgress({ status: 'done', progress: { percent: 100 } }, installed).label, '更新完成')
+  assert.equal(deviceUpdateJobProgress({ status: 'error', progress: { percent: 65 } }, installed).label, '更新失败')
 })
 
 test('external Node configuration skips spawn and exposes local API only after explicit validation', () => {

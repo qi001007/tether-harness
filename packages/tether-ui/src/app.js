@@ -418,6 +418,22 @@ export function updateProgressLabel(infos, fallback = '更新中') {
   return progress ? updateProgressText(progress) : fallback
 }
 
+export function deviceUpdateJobProgress(job, deviceProgress) {
+  if (!job) return { text: '', percent: 0, label: '' }
+  const labels = {
+    queued: '准备更新', checking: '检查版本', downloading: '下载更新', applying: '安装更新',
+    restarting: '重启并验证', waiting_reconnect: '等待回连验收', done: '更新完成', error: '更新失败'
+  }
+  const liveDownload = job.status === 'downloading' && deviceProgress?.phase === 'downloading'
+  const progress = liveDownload ? deviceProgress : job.progress
+  const percent = Math.max(0, Math.min(100, Math.round(Number(progress?.percent) || 0)))
+  const text = job.status === 'restarting' ? labels.restarting : job.progress?.step || labels[job.status] || '更新中'
+  if (job.status === 'done') return { text, percent, label: text }
+  if (['error', 'failed', 'cancelled'].includes(job.status)) return { text, percent, label: labels.error }
+  const label = liveDownload ? updateProgressText(progress) : text + ' ' + percent + '%'
+  return { text, percent, label }
+}
+
 export function updateCardStateForInfos(infos, options = {}) {
   const list = (infos || []).filter(Boolean)
   const stale = list.some(isUpdateInfoStale)
@@ -1105,10 +1121,6 @@ export function MinimalUpdateButton({ React, h, api, post, deviceId, localDevice
     setDetailsOpen(false)
     setSubmitting(false)
   }, [devicePath])
-  const labels = {
-    queued: '准备更新', checking: '检查版本', downloading: '下载更新',
-    applying: '安装更新', restarting: '重启并验证', done: '更新完成', error: '更新失败'
-  }
   React.useEffect(() => {
     if (!hubUrl || !devicePath) return undefined
     let cancelled = false
@@ -1154,7 +1166,8 @@ export function MinimalUpdateButton({ React, h, api, post, deviceId, localDevice
         const next = currentDeviceUpdateJob(summary, await apiRef.current(devicePath + '/update/job', { method: 'GET' }, hubUrl))
         if (cancelled) return
         setJob(next)
-        notifyObservedJob(next)
+        if (next?.status === 'done' && next.job_id === job.job_id && showsJob(job)) notifyJobChange(next)
+        else notifyObservedJob(next)
         const doneKey = devicePath + ':' + String((next && next.job_id) || (job && job.job_id) || '')
         if (next && next.status === 'done' && doneJobRef.current !== doneKey) {
           doneJobRef.current = doneKey
@@ -1270,14 +1283,9 @@ export function MinimalUpdateButton({ React, h, api, post, deviceId, localDevice
   if (!available && !job && !(alwaysVisible && !summary)) return null
   const jobFailed = !!(job && ['error', 'failed', 'cancelled'].includes(job.status))
   const failureText = error || (jobFailed && (job.error?.detail || '更新失败，请刷新检查设备状态。'))
-  const liveDownload = job?.status === 'downloading' && deviceProgress?.phase === 'downloading'
-  const progress = liveDownload ? deviceProgress : job?.progress
-  const percent = Math.max(0, Math.min(100, Math.round(Number(progress?.percent) || 0)))
-  const statusText = job ? ((job.progress && job.progress.step) || labels[job.status] || '更新中') : '准备更新'
+  const { text: statusText, percent, label: statusLabel } = deviceUpdateJobProgress(job, deviceProgress)
   const activeJob = !!(job && !['done', 'error', 'failed', 'cancelled'].includes(job.status))
   const hasOpenJob = !!(job && job.status !== 'done')
-  const statusLabel = liveDownload ? updateProgressText(progress)
-    : jobFailed ? '更新失败' : (activeJob ? statusText + ' ' + percent + '%' : statusText)
   const progressRing = (value, color) => {
     const radius = 6
     const circumference = 2 * Math.PI * radius
@@ -6607,8 +6615,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           setUpdateRun(key, { state: 'error', message: (job.error && (job.error.detail || job.error.code)) || '更新失败' })
           return
         }
-        if (job.status === 'done') setUpdateRun(key, { state: 'done' })
-        else setUpdateRun(key, { state: 'running' })
+        setUpdateRun(key, { state: job.status === 'done' ? 'done' : 'running', job })
       }
       const anyUpdateRunning = Object.values(updateRuns).some((run) => run && run.state === 'running')
       const applyDshUpdate = async () => {
@@ -6730,6 +6737,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           || !!(info && info.check_error))
         const card = updateCardStateForInfos(infos, { running, error: run?.state === 'error' ? run.message : '', failed })
         const active = running
+        const progressText = deviceUpdateJobProgress(run?.job, updateProgressFor(infos)).label
         const updateAction = updateOrigin
           ? h(MinimalUpdateButton, {
             React, h, api, post, deviceId: item.device_id, localDeviceId: appLocalDevice,
@@ -6749,13 +6757,13 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             h('strong', { style: { fontSize: 13 } }, item.name || item.device_id),
             h('span', { style: { color: C.mute, fontSize: 11 } }, item.name && item.name !== item.device_id ? item.device_id : ''),
             h('span', { style: { marginLeft: 'auto' } }, !item.online ? pill('离线', C.mute)
-              : active ? pill(updateProgressLabel(infos), C.amber)
+               : active ? pill(progressText, C.amber)
                 : pill(card.pill, updateToneColor(card.tone)))),
           h('div', { style: { color: C.sub, fontSize: 12, lineHeight: '19px' } },
             versionRows.map((text) => h('div', { key: text }, text))),
           null,
           h('div', { style: { marginTop: 8 } },
-            updateAction || (active ? pill(updateProgressLabel(infos), C.amber)
+            updateAction || (active ? pill(progressText, C.amber)
               : !item.online ? btn('离线', () => {}, { primary: true, disabled: true })
                 : card.action === 'update'
                   ? h('button', {
@@ -10030,6 +10038,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             : [...(hasApp ? ['app'] : []), ...(caps.node_version ? ['node'] : [])]
           const updateOrigin = local ? '' : deviceUpdateOrigin(caps)
           const infos = components.map((component) => scopedInfo(item.device_id, component))
+          const deviceProgress = updateProgressFor(infos)
           const products = components.map((component, index) => ({
             label: component === 'app' ? 'APP' : component === 'plugin' ? '插件' : 'Node',
             current: infos[index].current_version || fallbackVersion(caps, component) || '',
@@ -10052,7 +10061,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               React, h, api, post, deviceId: item.device_id, localDeviceId: localId,
               onRemoteDone: async () => { await loadState(true); await refreshUpdateCenter(true) },
               host, C, Glyph, originProduct: remoteOrigin, refreshKey: updateRefreshing,
-              deviceProgress: updateProgressFor(infos),
+              deviceProgress,
               disabled: !item.online, busy: run?.state === 'running',
               onJobChange: (job) => trackDeviceUpdateJob(key, job)
             })
@@ -10070,7 +10079,9 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 : (!local && !hasApp && !updateOrigin ? '此设备尚未报告可用的 Node 自更新能力' : ''),
             available: (local || !!updateOrigin) && infos.some((info) => info && info.update_available === true && !isUpdateInfoStale(info)),
             running: run?.state === 'running',
-            progressText: updateProgressLabel(infos, '正在更新…'),
+            progressText: local
+              ? (run?.state === 'running' ? updateProgressLabel(infos, '正在更新…') : '')
+              : deviceUpdateJobProgress(run?.job, deviceProgress).label,
             error: run && run.state === 'error' ? (run.message || '更新失败') : ''
           }
         }
