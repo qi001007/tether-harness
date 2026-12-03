@@ -7,7 +7,8 @@ import vm from 'node:vm'
 import antigravityBrowserAuth from '../apps/tether-app/antigravity-browser-auth.js'
 import dshWebNavigation from '../apps/tether-app/dsh-web-navigation.js'
 
-const main = fs.readFileSync(new URL('../apps/tether-app/main.js', import.meta.url), 'utf8')
+// Snippet boundaries must match both Windows checkouts and LF source trees.
+const main = fs.readFileSync(new URL('../apps/tether-app/main.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const shared = fs.readFileSync(new URL('../packages/tether-ui/src/app.js', import.meta.url), 'utf8')
 
 test('only an active CodeG grant can attach the packaged Herdr preload', () => {
