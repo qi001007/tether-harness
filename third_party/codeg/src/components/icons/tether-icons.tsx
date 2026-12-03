@@ -1,12 +1,10 @@
 import type { SVGProps } from "react"
 import { cn } from "@/lib/utils"
+import { TETHER_PANEL_OUTLINE, TETHER_PANEL_LEFT_DIVIDER } from "@/lib/tether-panel-icon.mjs"
 
 export const TETHER_NAV_ICON_CLASS = "size-[var(--tether-icon-nav,1.125rem)]"
 
 export const TETHER_TOOLBAR_ICON_CLASS = "size-4"
-
-const PANEL_OUTLINE =
-  "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"
 
 type TetherIconProps = SVGProps<SVGSVGElement> & {
   strokeWidth?: number
@@ -38,8 +36,8 @@ function TetherSvg({
 export function TetherPanelLeftIcon(props: TetherIconProps) {
   return (
     <TetherSvg {...props}>
-      <path d={PANEL_OUTLINE} />
-      <path d="M9 4v16" />
+      <path d={TETHER_PANEL_OUTLINE} />
+      <path d={TETHER_PANEL_LEFT_DIVIDER} />
     </TetherSvg>
   )
 }
@@ -47,7 +45,7 @@ export function TetherPanelLeftIcon(props: TetherIconProps) {
 export function TetherPanelRightIcon(props: TetherIconProps) {
   return (
     <TetherSvg {...props}>
-      <path d={PANEL_OUTLINE} />
+      <path d={TETHER_PANEL_OUTLINE} />
       <path d="M15 4v16" />
     </TetherSvg>
   )

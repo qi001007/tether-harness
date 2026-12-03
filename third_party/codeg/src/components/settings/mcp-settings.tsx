@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   Check,
   Globe,
@@ -816,7 +816,7 @@ function McpServerIcon({
   )
 }
 
-export function McpSettings() {
+export function McpSettings({ loadingFallback }: { loadingFallback?: ReactNode } = {}) {
   const t = useTranslations("McpSettings")
   const ime = useImeGuard()
   const mcpT = useMemo(() => t as unknown as McpTranslator, [t])
@@ -998,7 +998,7 @@ export function McpSettings() {
     loadMarketProvidersRef.current = loadMarketProviders
   }, [loadMarketProviders])
 
-  const loadInitial = useCallback(async () => {
+  const loadInitial = useCallback(async (isCurrent: () => boolean) => {
     setLoading(true)
     setLoadingError(null)
     setMarketProvidersError(null)
@@ -1011,6 +1011,7 @@ export function McpSettings() {
         mcpListMarketplaces(),
       ])
 
+      if (!isCurrent()) return
       if (scanResult.status === "fulfilled") {
         const scan = scanResult.value
         setInstalledServers(scan.servers)
@@ -1028,14 +1029,16 @@ export function McpSettings() {
         reportMarketProvidersError(marketResult.reason)
       }
     } finally {
-      setLoading(false)
+      if (isCurrent()) setLoading(false)
     }
   }, [applyMarketProviders, mcpT, reportMarketProvidersError])
 
   useEffect(() => {
-    loadInitial().catch((err) => {
-      console.error("[Settings] load MCP settings failed:", err)
+    let current = true
+    loadInitial(() => current).catch((err) => {
+      if (current) console.error("[Settings] load MCP settings failed:", err)
     })
+    return () => { current = false }
   }, [loadInitial])
 
   useEffect(() => {
@@ -1460,6 +1463,7 @@ export function McpSettings() {
   ])
 
   if (loading) {
+    if (loadingFallback) return loadingFallback
     return (
       <div className="h-full flex items-center justify-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin" />

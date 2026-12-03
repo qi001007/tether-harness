@@ -67,6 +67,7 @@ export function createElectronHost({ apiBase = '' } = {}) {
         return result
       },
       open: (targetId, serviceId) => window.tetherApp.workbenchOpen(targetId, serviceId),
+      openCodegSettings: (targetId) => window.tetherApp.workbenchOpenCodegSettings(targetId),
       accountStatus: (targetId, instance, grantId) => window.tetherApp.workbenchAccountStatus(targetId, instance, grantId),
       openLegacyCodeg: (targetId) => window.tetherApp.workbenchOpenLegacyCodeg(targetId),
       openDshSurface: (targetId) => window.tetherApp.workbenchOpenDshSurface(targetId),

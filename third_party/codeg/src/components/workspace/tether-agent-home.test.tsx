@@ -17,6 +17,7 @@ import type { AcpAgentInfo, PreflightResult } from "@/lib/types"
 
 type MockAgent = Pick<AcpAgentInfo, "agent_type" | "name" | "enabled" | "available" | "env"> & {
   distribution_type: string
+  installed_version?: string | null
 }
 
 const herdrProbe = vi.fn()
@@ -45,7 +46,7 @@ const mocks = vi.hoisted(() => ({
     available: true,
     env: {},
     distribution_type: "system",
-  },
+  } as MockAgent,
   switchAgent: {
     agent_type: "codex",
     name: "Codex",
@@ -129,8 +130,10 @@ vi.mock("@/hooks/use-acp-agents", async () => {
         ...extraAgents,
       ], [agent, switchAgent, includeSwitchAgent, extraAgents])
       const [published, setPublished] = useState<{ fixture: MockAgent[]; agents: MockAgent[] }>()
+      const roster = published?.fixture === fixture ? published.agents : fixture
+      const agentsWithVersions = useMemo(() => roster.map((agent) => ({ installed_version: "1.0.0", ...agent })), [roster])
       return {
-        agents: published?.fixture === fixture ? published.agents : fixture,
+        agents: agentsWithVersions,
         refresh: mocks.refreshAgents,
         refreshRoster: async () => {
           const agents = await mocks.acpListAgents()
@@ -583,6 +586,20 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     await waitFor(() => expect(mocks.acpPreflight).toHaveBeenCalled())
     expect(mocks.acpPreflight).not.toHaveBeenCalledWith("custom:team-review", expect.anything())
   })
+  it("does not show a passed preflight as ready when no structured runtime was found", async () => {
+    const previous = mocks.agent
+    mocks.agent = { ...previous, installed_version: null }
+    try {
+      renderHome("en")
+      await waitFor(() => expect(mocks.acpPreflight).toHaveBeenCalledWith("codex", false))
+      expect(screen.getByRole("button", { name: "Structured" })).toBeDisabled()
+      expect(screen.queryByText("Ready", { exact: true })).not.toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Terminal" })).toBeEnabled()
+    } finally {
+      mocks.agent = previous
+    }
+  })
+
   it("keeps structured launch closed and launches nothing while preflight is pending or fails", async () => {
     let resolvePreflight: ((value: PreflightResult) => void) | null = null
     mocks.acpPreflight.mockImplementationOnce(
@@ -1268,4 +1285,96 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       }
     }
   })
+
+  it("keeps uninstalled Copilot a single CLI row with the target picker and official install guide", async () => {
+    let platform: "win32" | "darwin" = "win32"
+    const requests: Array<{ fresh?: boolean }> = []
+    const listeners = new Set<(reply: unknown) => void>()
+    window.__tetherNodeCliBridge = {
+      send: ({ id, command, args }) => {
+        if (command !== "list") throw new Error("opening the catalog must not start an agent")
+        requests.push({ fresh: args.fresh === true })
+        queueMicrotask(() => listeners.forEach((listener) => listener({ id, ok: true, data: [{
+          id: "copilot", name: "GitHub Copilot CLI", available: false, platform,
+          installation: { cli_path: "", ide_path: "", adapter_path: "", configurable: true, selected: false, on_path: false },
+        }, ...(platform === "win32" ? [{
+          id: "codex", name: "Codex", available: true, platform,
+          installation: { cli_path: "D:/tools/codex.cmd", ide_path: "", adapter_path: "", configurable: true, selected: false, on_path: true },
+        }] : [])] })))
+      },
+      onReply: (listener) => {
+        const receive = listener as (reply: unknown) => void
+        listeners.add(receive)
+        return () => { listeners.delete(receive) }
+      },
+    }
+    try {
+      renderHome("en")
+      const [entry] = await screen.findAllByRole("button", { name: /GitHub Copilot CLI.*CLI only/ })
+      expect(screen.getAllByRole("button", { name: /GitHub Copilot CLI/ })).toHaveLength(1)
+      expect(screen.getByText("D:/tools/codex.cmd")).toHaveAttribute("title", "D:/tools/codex.cmd")
+      fireEvent.click(entry)
+      expect(screen.getByRole("button", { name: "Project CLI terminal" })).toBeDisabled()
+      expect(screen.getByRole("button", { name: "Select CLI" })).toBeEnabled()
+      expect(screen.getByRole("link", { name: "Install guide" })).toHaveAttribute("href", expect.stringContaining("docs.github.com/"))
+      expect(screen.queryByRole("button", { name: "Structured" })).not.toBeInTheDocument()
+      const help = screen.getByText("Find the CLI").closest("details")
+      expect(help).not.toHaveAttribute("open")
+      expect(help).toHaveTextContent("where.exe copilot.cmd copilot.exe")
+      expect(help).not.toHaveTextContent("command -v")
+      platform = "darwin"
+      mocks.requestedProjectId = null
+      fireEvent.click(screen.getByRole("button", { name: "Detect again" }))
+      await waitFor(() => expect(requests[requests.length - 1]).toEqual({ fresh: true }))
+      await waitFor(() => expect(help).toHaveTextContent("command -v copilot"))
+      expect(help).not.toHaveTextContent("where.exe")
+      const embedded = window as Window & { __tetherEmbeddedHost?: boolean }
+      embedded.__tetherEmbeddedHost = true
+      const chooseCli = screen.getByRole("button", { name: "Select CLI" })
+      const pickerRequest = () => new URLSearchParams(window.location.hash.slice(1))
+      const cancelPicker = () => window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "tether:pick-folder-result", id: pickerRequest().get("request_id"), cancelled: true },
+      }))
+      fireEvent.click(chooseCli)
+      expect(pickerRequest().get("pick_kind")).toBe("file")
+      expect(pickerRequest().has("pick_purpose")).toBe(false)
+      cancelPicker()
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "tether:host-capabilities", agentCliPathPicker: true },
+      }))
+      fireEvent.click(chooseCli)
+      expect(pickerRequest().get("pick_purpose")).toBe("agent-cli")
+      cancelPicker()
+    } finally {
+      delete window.__tetherNodeCliBridge
+      delete window.__tetherHostCapabilities
+      delete (window as Window & { __tetherEmbeddedHost?: boolean }).__tetherEmbeddedHost
+      window.sessionStorage.removeItem("tether_embedded_host")
+      window.history.replaceState(null, "", window.location.pathname + window.location.search)
+    }
+  })
+
+
+  it("switches directly to the latest detail panel and replaces the extension content in place", async () => {
+    renderHome("en")
+    const switchPanel = (name: string) => fireEvent.click(screen.getByRole("tab", { name }))
+    switchPanel("Auth & Models")
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("data-agent-panel", "auth")
+    expect(screen.getByTestId("inline-providers")).toBeInTheDocument()
+    switchPanel("MCP & Skills")
+    expect(screen.queryByTestId("inline-providers")).not.toBeInTheDocument()
+    expect(screen.getByRole("tabpanel")).toHaveClass("tether-agent-detail-enter")
+    const initial = screen.getByTestId("inline-mcp").closest("[data-agent-extension]")
+    const frame = initial?.parentElement
+    fireEvent.click(screen.getByRole("button", { name: "Skills" }))
+    expect(screen.queryByTestId("inline-mcp")).not.toBeInTheDocument()
+    expect(screen.getByTestId("inline-skills").closest("[data-agent-extension]")?.parentElement).toBe(frame)
+    fireEvent.click(screen.getByRole("button", { name: "MCP Servers" }))
+    expect(screen.queryByTestId("inline-skills")).not.toBeInTheDocument()
+    expect(screen.getByTestId("inline-mcp").closest("[data-agent-extension]")?.parentElement).toBe(frame)
+    switchPanel("Launch")
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("data-agent-panel", "launch")
+    expect(screen.queryByTestId("inline-mcp")).not.toBeInTheDocument()
+  })
+
 })

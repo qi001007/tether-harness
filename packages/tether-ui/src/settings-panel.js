@@ -3,7 +3,9 @@ import { createUiControls } from './ui-controls.js'
 
 const CROP_VIEW = 240
 const AVATAR_OUTPUT = 256
-const STANDARD_SHELLS = ['system', 'pwsh', 'powershell', 'cmd', 'bash', 'zsh']
+const AGENT_SETTINGS_LABELS = {
+  preferences: '多 Agent 提及与提醒', editor: '字体与排版', delegation: '多 Agent 委派', terminal: '默认终端与命令着色',
+}
 
 export function readCodegPreferenceOverrides(storage) {
   const result = {}
@@ -66,15 +68,123 @@ export function createSettingsPanel(React) {
     style: { width: 16, height: 16, borderRadius: 999, background: '#fff', boxShadow: '0 1px 2px rgba(16,24,40,.24)', transition: 'transform 140ms ease' }
   }))
 
+  function AgentSettingsPane({ kind, target, openAgentSettings, editorPreferences, onEditorPreferences }) {
+    const frame = React.useRef(null)
+    const loadTimeout = React.useRef(null)
+    const [retry, setRetry] = React.useState(0)
+    const [surface, setSurface] = React.useState(null)
+    const [ready, setReady] = React.useState(false)
+    const [error, setError] = React.useState('')
+    const connect = React.useRef(openAgentSettings)
+    connect.current = openAgentSettings
+    React.useEffect(() => {
+      let active = true
+      setSurface(null)
+      setError('')
+      setReady(false)
+      if (!target) {
+        setError('请选择目标设备。')
+        return undefined
+      }
+      loadTimeout.current = setTimeout(() => {
+        if (active) setError('设置加载超时，请检查目标设备及客户端版本。')
+      }, 20000)
+      Promise.resolve().then(() => connect.current(target, kind)).then((next) => {
+        if (active) setSurface(next)
+      }, () => {
+        if (active) setError('无法打开所选设备的多 Agent 设置。')
+      })
+      return () => { active = false; clearTimeout(loadTimeout.current) }
+    }, [kind, target, retry])
+    React.useEffect(() => {
+      if (!surface || !frame.current) return undefined
+      const element = frame.current
+      const origin = new URL(surface.src).origin
+      const hostSettings = { type: 'tether:settings-pane-host',
+        editorPreferences: kind === 'editor' ? editorPreferences() : null,
+        ...readCodegPreferenceOverrides() }
+      try {
+        hostSettings.theme = localStorage.getItem('tether.theme') || 'system'
+        hostSettings.locale = localStorage.getItem('tether.locale') || 'zh_cn'
+      } catch (_) {}
+      const markReady = () => { clearTimeout(loadTimeout.current); setReady(true); setError('') }
+      if (surface.partition) {
+        const receive = (href) => {
+          let url
+          try { url = new URL(href) } catch (_) { return }
+          if (url.origin !== origin || url.pathname !== '/tether-preferences') return
+          if (url.hash === '#tether-settings-ready') {
+            const script = 'location.origin === ' + JSON.stringify(origin)
+              + ' && window.postMessage(' + JSON.stringify(hostSettings) + ', location.origin)'
+            void element.executeJavaScript(script).then(markReady, () => {})
+          } else if (kind === 'editor' && url.hash.startsWith('#tether-settings-editor=')) {
+            try { onEditorPreferences(JSON.parse(decodeURIComponent(url.hash.split('=')[1]))) } catch (_) {}
+          }
+        }
+        const onNavigation = (event) => { if (event.isMainFrame) receive(event.url) }
+        const onLoad = () => { try { receive(element.getURL()) } catch (_) {} }
+        element.addEventListener('did-navigate-in-page', onNavigation)
+        element.addEventListener('did-finish-load', onLoad)
+        onLoad()
+        return () => {
+          element.removeEventListener('did-navigate-in-page', onNavigation)
+          element.removeEventListener('did-finish-load', onLoad)
+        }
+      }
+      const onMessage = (event) => {
+        if (event.source !== element.contentWindow || event.origin !== origin) return
+        const data = event.data
+        if (data?.type === 'tether:settings-pane-ready') {
+          element.contentWindow.postMessage(hostSettings, origin)
+          markReady()
+        } else if (kind === 'editor' && data?.type === 'tether:settings-pane-editor') {
+          onEditorPreferences(data.prefs)
+        }
+      }
+      window.addEventListener('message', onMessage)
+      return () => window.removeEventListener('message', onMessage)
+    }, [surface, kind])
+    return h('div', { style: { position: 'relative', display: 'flex', flex: 1, minHeight: 0 } },
+      surface && h(surface.partition ? 'webview' : 'iframe', {
+        ref: frame, title: AGENT_SETTINGS_LABELS[kind], src: surface.src,
+        ...(surface.partition ? { partition: surface.partition }
+          : { sandbox: 'allow-scripts allow-same-origin allow-forms' }),
+        style: { display: 'flex', width: '100%', flex: 1, minHeight: 0, border: 0,
+          visibility: ready && !error ? 'visible' : 'hidden', background: bg },
+      }),
+      (!ready || error) && h('div', { role: error ? 'alert' : 'status',
+        style: { position: 'absolute', inset: 0, display: 'grid', placeContent: 'center',
+          justifyItems: 'center', gap: 8, background: bg, color: sub, fontSize: 13 } },
+        error || '正在读取设置…',
+        error && target && h('button', { type: 'button', style: secondary, onClick: () => setRetry(retry + 1) }, '重试')))
+  }
+
   function SettingsPanel({ open, onClose, Glyph, accountEmail = '', accountRole = '', accountName = '',
     accountAvatar = '', accountStats = null, onAvatarChange, onAccountNameChange, section = 'general', onSectionChange,
     server = '', adminPortalUrl = '', onOpenAdminConsole, connection = {}, device = {}, versions = {}, update = null, dsh = null, dshBusy = '',
     onDshStart, onDshInstall, extraSections = [],
-    onRefreshConnection, onConfigureConnection, onOpenNetworkLinks, onOpenRelay, onOpenDelegationSettings, onOpenEditorSettings,
-    onOpenAgentPreferences, terminalPreferencesTarget, terminalPreferencesPost,
-    onRestartNode, onLogout, onPasswordChanged, passwordChangeAvailable = true,
+    onRefreshConnection, onConfigureConnection, onOpenNetworkLinks, onOpenRelay,
+    openAgentSettings, editorPreferences, onEditorPreferences, terminalPreferencesTarget, terminalPreferencesPost,
+    onRestartNode, onLogin, loginBusy = false, onLogout, onPasswordChanged, passwordChangeAvailable = true,
     accountSignedIn = true, uninstallAvailable = false, onOpenInstalledApps, permissionsDevicePicker,
-    renderDevicePermissions = null, standalone = false, closeRequested = false, windowControls = null, windowMaximized = false }) {
+    renderDevicePermissions = null, standalone = false, closeRequested = false, windowControls = null }) {
+    const [agentSettings, setAgentSettings] = React.useState(null)
+    const agentSettingsScroll = React.useRef(0)
+    const detail = agentSettings?.section === section && agentSettings?.target === terminalPreferencesTarget
+      ? agentSettings.kind : null
+    const openAgentDetail = (kind) => {
+      agentSettingsScroll.current = layoutRef.current?.querySelector('[data-settings-section]')?.scrollTop || 0
+      setAgentSettings({ kind, section, target: terminalPreferencesTarget })
+    }
+    const returnFromAgentDetail = () => {
+      setAgentSettings(null)
+      requestAnimationFrame(() => {
+        const pane = layoutRef.current?.querySelector('[data-settings-section]')
+        if (!pane) return
+        pane.scrollTop = agentSettingsScroll.current
+        pane.querySelector('[data-agent-settings-kind="' + detail + '"]')?.focus({ preventScroll: true })
+      })
+    }
     const [currentPassword, setCurrentPassword] = React.useState('')
     const [newPassword, setNewPassword] = React.useState('')
     const [confirmPassword, setConfirmPassword] = React.useState('')
@@ -144,23 +254,9 @@ export function createSettingsPanel(React) {
         return raw === 'tray' ? 'minimize' : raw === 'quit' ? 'exit' : raw
       } catch (_) { return 'minimize' }
     })
-    const [defaultShell, setDefaultShell] = React.useState(() => {
-      const value = readCodegPreferenceOverrides().defaultShell
-      return value === null ? 'system' : value
-    })
-    const [customShell, setCustomShell] = React.useState(
-      () => defaultShell && !STANDARD_SHELLS.includes(defaultShell) ? defaultShell : null)
-    const saveDefaultShell = (next) => {
-      setDefaultShell(next)
-      try { localStorage.setItem('tether.defaultShell', next) } catch (_) { /* storage unavailable */ }
-      emitSettingsSync({ defaultShell: next === 'system' ? null : next })
-    }
-    const [colorizeCommandOutput, setColorizeCommandOutput] = React.useState(
-      () => readCodegPreferenceOverrides().colorizeCommandOutput)
     const [targetTerminalPrefs, setTargetTerminalPrefs] = React.useState(null)
     React.useEffect(() => {
-      if (!open || section !== 'general' || !terminalPreferencesTarget || !terminalPreferencesPost
-          || (defaultShell !== undefined && colorizeCommandOutput !== undefined)) return
+      if (!open || section !== 'general' || detail || !terminalPreferencesTarget || !terminalPreferencesPost) return
       let active = true
       const target = terminalPreferencesTarget
       terminalPreferencesPost('/api/devices/' + encodeURIComponent(target) + '/fs/agents_terminal_preferences', {})
@@ -175,10 +271,9 @@ export function createSettingsPanel(React) {
           if (active) setTargetTerminalPrefs({ device_id: target, unavailable: true })
         })
       return () => { active = false }
-    }, [open, section, terminalPreferencesTarget, terminalPreferencesPost, defaultShell, colorizeCommandOutput])
+    }, [open, section, detail, terminalPreferencesTarget, terminalPreferencesPost])
     const targetRead = targetTerminalPrefs?.device_id === terminalPreferencesTarget ? targetTerminalPrefs : null
     const targetTerminal = targetRead?.unavailable ? null : targetRead
-    const inheritedUnavailable = targetRead?.unavailable ? '沿用目标 · 当前值不可读' : '沿用目标 · 待读取'
     const [adminOpening, setAdminOpening] = React.useState(false)
     const [adminError, setAdminError] = React.useState('')
     const navRef = React.useRef(null)
@@ -215,7 +310,9 @@ export function createSettingsPanel(React) {
       if (!open || !el || typeof ResizeObserver !== 'function') return undefined
       const ro = new ResizeObserver((entries) => {
         const w = entries[0] && entries[0].contentRect ? entries[0].contentRect.width : 800
-        setNarrowLayout(w < 580)
+        setNarrowLayout(w < 480)
+        el.style.setProperty('--settings-rail', Math.round(Math.min(216, Math.max(128, w * 0.2))) + 'px')
+        el.style.setProperty('--settings-body', Math.round(Math.min(768, 448 + w * 0.16)) + 'px')
       })
       ro.observe(el)
       return () => ro.disconnect()
@@ -590,7 +687,7 @@ export function createSettingsPanel(React) {
         device.name || device.device_id) : '未绑定'],
       [iconRowLabel('devices', '在线设备'), accountStats ? h('span', { className: 'tether-num' }, String(accountStats.online || 0) + ' / ' + String(accountStats.total || 0)) : '—']
     ])
-    const accountSection = h('div', { style: { display: 'grid', gap: 14, maxWidth: 540 } },
+    const accountSection = h('div', { style: { display: 'grid', gap: 14 } },
       h('input', { ref: avatarInputRef, type: 'file', accept: 'image/*', onChange: loadAvatar, style: { display: 'none' } }),
       profileCard,
       identityCard,
@@ -608,7 +705,10 @@ export function createSettingsPanel(React) {
             type: 'button', onClick: onLogout, className: 'tether-hover',
             style: { marginLeft: 'auto', border: 0, background: 'transparent', padding: '0 6px', height: 30, color: danger, fontSize: 12.5, cursor: 'pointer' }
           }, '安全退出登录'))
-          : h('span', { style: { color: mute, fontSize: 12 } }, '尚未登录')))
+          : typeof onLogin === 'function'
+            ? h('button', { type: 'button', onClick: onLogin, disabled: loginBusy, className: 'tether-hover',
+              style: { ...secondary, height: 30, padding: '0 12px' } }, loginBusy ? '正在登录…' : '登录 Tether')
+            : h('span', { style: { color: mute, fontSize: 12 } }, '尚未登录')))
     const cropModal = crop ? h('div', {
       onPointerDown: (event) => { if (event.target === event.currentTarget) closeCrop() },
       style: { position: 'absolute', inset: 0, zIndex: 80, display: 'grid', placeItems: 'center', padding: 24, background: 'rgba(16,24,40,.42)' }
@@ -785,10 +885,12 @@ export function createSettingsPanel(React) {
       { value: 'dark', label: '暗色' },
       { value: 'system', label: '跟随系统' }
     ]
-    const settingGroupStyle = { borderRadius: 10, padding: '12px 14px', background: panel, display: 'grid', gap: 12 }
-    const settingRowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, minHeight: 32 }
-    const generalSection = h('div', { style: { display: 'grid', gap: 14, maxWidth: 560 } },
+    const settingGroupStyle = { borderRadius: 10, padding: '12px 16px', minWidth: 0, background: panel, display: 'grid', gap: 12 }
+    const settingRowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px 12px', minHeight: 32 }
+    const settingsGridStyle = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 16 }
+    const generalSection = h('div', { style: { display: 'grid', gap: 16 } },
       scopeHeader('常规与外观'),
+      h('div', { 'data-settings-general-grid': true, style: settingsGridStyle },
       h('div', { style: settingGroupStyle },
         h('div', { style: { display: 'grid', gap: 8 } },
           h('span', { style: { fontSize: 13, color: ink } }, '外观'),
@@ -931,76 +1033,22 @@ export function createSettingsPanel(React) {
             }
           })),
         h('div', { style: settingRowStyle },
-          h('span', { style: { fontSize: 13, color: ink } }, '默认终端 Shell'),
-          h(StyledSelect, {
-            value: customShell === null ? defaultShell || 'inherit' : 'custom',
-            ariaLabel: '默认终端 Shell',
-            options: [
-              { value: 'inherit', label: targetTerminal
-                ? '沿用目标：' + (targetTerminal.default_shell || '系统默认')
-                : inheritedUnavailable },
-              { value: 'system', label: '系统默认' },
-              { value: 'pwsh', label: 'PowerShell 7' },
-              { value: 'powershell', label: 'Windows PowerShell' },
-              { value: 'cmd', label: 'CMD' },
-              { value: 'bash', label: 'Bash' },
-              { value: 'zsh', label: 'Zsh' },
-              { value: 'custom', label: '自定义路径' }
-            ],
-            onChange: (next) => {
-              if (next === 'custom') setCustomShell('')
-              else if (next === 'inherit') {
-                setCustomShell(null)
-                setDefaultShell(undefined)
-                try { localStorage.removeItem('tether.defaultShell') } catch (_) { /* storage unavailable */ }
-                emitSettingsSync({})
-              }
-              else {
-                setCustomShell(null)
-                saveDefaultShell(next)
-              }
-            }
-          })),
-        customShell !== null && h('div', { style: settingRowStyle },
-          h('input', {
-            'aria-label': '终端 Shell 可执行文件路径', placeholder: '可执行文件绝对路径',
-            value: customShell,
-            onChange: (event) => setCustomShell(event.target.value),
-            style: field
-          }),
-          h('button', {
-            type: 'button',
-            disabled: !/^(?:[A-Za-z]:[\\/]|[\\]{2}|\/)[^\r\n\0]+$/.test(customShell.trim()),
-            onClick: () => saveDefaultShell(customShell.trim()),
-            style: secondary
-          }, '保存')),
-        h('div', { style: settingRowStyle },
-          h('span', { style: { fontSize: 13, color: ink } }, '命令输出着色'),
-          h(StyledSelect, {
-            value: colorizeCommandOutput === undefined ? 'inherit' : colorizeCommandOutput ? 'on' : 'off',
-            ariaLabel: '命令输出着色',
-            options: [
-              { value: 'inherit', label: targetTerminal
-                ? '沿用目标：' + (targetTerminal.colorize_command_output ? '已开启' : '已关闭')
-                : inheritedUnavailable },
-              { value: 'on', label: '开启' },
-              { value: 'off', label: '关闭' }
-            ],
-            onChange: (next) => saveCodegBooleanPreference(next, setColorizeCommandOutput,
-              'tether.colorizeCommandOutput', 'colorizeCommandOutput')
-          })),
-        onOpenAgentPreferences && h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink } }, AGENT_SETTINGS_LABELS.terminal),
+          h('button', { type: 'button', 'data-agent-settings-kind': 'terminal', 'aria-label': AGENT_SETTINGS_LABELS.terminal,
+            onClick: () => openAgentDetail('terminal'), disabled: !openAgentSettings,
+            style: secondary }, targetTerminal ? (targetTerminal.default_shell || '系统默认') : '设置')),
+        openAgentSettings && h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '多 Agent 提及与提醒'),
           h('button', {
-            type: 'button', onClick: onOpenAgentPreferences, style: secondary
+            type: 'button', 'data-agent-settings-kind': 'preferences', onClick: () => openAgentDetail('preferences'), style: secondary
           }, '设置')),
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '终端与编辑器 · 本机显示偏好'),
           h('button', {
-            type: 'button', onClick: onOpenEditorSettings, disabled: !onOpenEditorSettings,
+            type: 'button', 'data-agent-settings-kind': 'editor', onClick: () => openAgentDetail('editor'), disabled: !openAgentSettings,
             style: secondary
-          }, '字体与排版'))))
-    const connectionSection = h('div', { style: { display: 'grid', gap: 12, maxWidth: 560 } },
+          }, '字体与排版')))))
+    const connectionSection = h('div', { style: { display: 'grid', gap: 12 } },
       scopeHeader('连接与网络'),
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 24 } },
         h('span', { style: { flex: '1 1 auto', fontSize: 12, color: mute } }, '服务器'),
@@ -1026,7 +1074,7 @@ export function createSettingsPanel(React) {
         typeof onOpenRelay === 'function' ? h('button', {
           type: 'button', onClick: onOpenRelay, style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6 }
         }, Glyph ? h(Glyph, { name: 'transfer', size: 13 }) : null, '自动中转') : null))
-    const workspaceSection = h('div', { style: { display: 'grid', gap: 14, maxWidth: 560 } },
+    const workspaceSection = h('div', { style: { display: 'grid', gap: 14 } },
       scopeHeader('工作区与智能体'),
       h('div', { style: settingGroupStyle },
         h('div', {
@@ -1067,7 +1115,7 @@ export function createSettingsPanel(React) {
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '智能体委派 · 当前目标'),
           h('button', {
-            type: 'button', onClick: onOpenDelegationSettings, disabled: !onOpenDelegationSettings,
+            type: 'button', 'data-agent-settings-kind': 'delegation', onClick: () => openAgentDetail('delegation'), disabled: !openAgentSettings,
             style: secondary
           }, '打开 CodeG 设置'))))
     const dshKnown = !!(dsh && typeof dsh.installed === 'boolean')
@@ -1198,8 +1246,8 @@ export function createSettingsPanel(React) {
         style: { ...secondary, justifySelf: 'start', opacity: uninstallBusy ? 0.5 : 1, cursor: uninstallBusy ? 'default' : 'pointer' }
       }, uninstallBusy ? '正在打开…' : '系统已安装应用'))
     const teamSectionEntry = (Array.isArray(extraSections) ? extraSections : []).find((item) => item && item.id === 'teams' && typeof item.render === 'function')
-    const permissionsSection = h('div', { style: { display: 'grid', gap: 16, maxWidth: 620 } },
-      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 } },
+    const permissionsSection = h('div', { style: { display: 'grid', gap: 16, minWidth: 0 } },
+      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 } },
         h('strong', { style: { fontSize: 15, color: ink, fontWeight: 'var(--tether-strong, 600)' } }, '权限与共享'),
         permissionsDevicePicker),
       typeof renderDevicePermissions === 'function' ? renderDevicePermissions() : null,
@@ -1236,10 +1284,13 @@ export function createSettingsPanel(React) {
       className: 'tether-scroll tether-settings-nav',
       style: narrowLayout
         ? { position: 'relative', flex: '0 0 auto', padding: '8px 12px', background: panel, display: 'flex', flexDirection: 'row', gap: 4, overflowX: 'auto' }
-        : { position: 'relative', width: 164, flex: '0 0 auto', padding: '12px 8px', background: panel, display: 'flex', flexDirection: 'column', gap: 4 }
+        : { position: 'relative', width: 'var(--settings-rail, 176px)', boxSizing: 'border-box', flex: '0 0 auto', padding: '12px 8px', background: panel, display: 'flex', flexDirection: 'column', gap: 4, overflowY: 'auto' }
     },
       sections.map((item) => h('button', {
-        key: item.id, type: 'button', onClick: () => { if (item.id !== current.id) onSectionChange(item.id) },
+        key: item.id, type: 'button', onClick: () => {
+          if (detail) setAgentSettings(null)
+          if (item.id !== current.id) onSectionChange(item.id)
+        },
         className: 'tether-hover',
         'data-nav-item': 'true',
         'aria-current': current.id === item.id ? 'page' : undefined,
@@ -1258,14 +1309,25 @@ export function createSettingsPanel(React) {
         closeRequested,
         closeResetKey: standalone ? section : undefined,
         windowControls,
-        windowMaximized,
+        maximizable: false,
         width: 'min(820px, calc(100% - 32px))',
         height: 'min(580px, calc(100% - 32px))',
         ariaLabel: '设置'
       },
         h('div', { ref: layoutRef, style: { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: narrowLayout ? 'column' : 'row', background: panel } },
           nav,
-          h('div', { key: 'pane:' + current.id, className: 'tether-scroll tether-pane-enter', style: { flex: '1 1 auto', minWidth: 0, overflowY: 'auto', padding: narrowLayout ? '16px' : '20px 24px', background: bg, borderTopLeftRadius: narrowLayout ? 0 : 12 } }, current.render()))),
+          detail ? h('div', { key: 'pane:' + detail, className: 'tether-pane-enter', 'data-agent-settings-detail': detail,
+            style: { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: bg,
+              borderTopLeftRadius: narrowLayout ? 0 : 12 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px' } },
+              h('button', { type: 'button', autoFocus: true, style: secondary, onClick: returnFromAgentDetail }, '返回'),
+              h('strong', { style: { color: ink, fontSize: 14 } }, AGENT_SETTINGS_LABELS[detail]),
+              h('span', { style: { marginLeft: 'auto', color: mute, fontSize: 12 } },
+                device?.name || terminalPreferencesTarget)),
+            h(AgentSettingsPane, { kind: detail, target: terminalPreferencesTarget,
+              openAgentSettings, editorPreferences, onEditorPreferences }))
+            : h('div', { key: 'pane:' + current.id, className: 'tether-scroll tether-pane-enter', 'data-settings-section': current.id, style: { flex: '1 1 auto', minWidth: 0, overflowY: 'auto', padding: narrowLayout ? '16px' : '20px clamp(16px, 3vw, 24px)', background: bg, borderTopLeftRadius: narrowLayout ? 0 : 12 } },
+              h('div', { className: 'tether-settings-content' }, current.render())))),
       h(MotionDialog, { onExited: releaseCropUrl }, cropModal),
       h(MotionDialog, null, nameModal),
       h(MotionDialog, null, passwordModal))

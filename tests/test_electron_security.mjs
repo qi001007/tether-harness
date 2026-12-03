@@ -249,24 +249,31 @@ test('settings entries reuse one non-modal child and only deliver new content', 
       panel = this
       windowsOpened.push(options)
       this.visible = options.show !== false
+      this.paintWhileHidden = options.paintWhenInitiallyHidden !== false
+      this.focused = false
       this.minimized = false
       this.webContents = new EventEmitter()
       this.webContents.send = (channel, { section, deviceId }) => sent.push([channel, section, deviceId])
       this.webContents.setWindowOpenHandler = () => {}
     }
-    loadURL(url) { this.url = url }
+    loadURL(url) {
+      this.url = url
+      if (this.visible || this.paintWhileHidden) this.emit('ready-to-show')
+    }
     isDestroyed() { return false }
     isVisible() { return this.visible }
     isMinimized() { return this.minimized }
-    isFocused() { return false }
+    isFocused() { return this.focused }
     isMaximized() { return false }
-    focus() { activations.push('focus') }
-    show() { this.visible = true; activations.push('show') }
-    restore() { this.minimized = false; activations.push('restore') }
+    focus() { this.focused = true; activations.push('focus') }
+    show() { this.visible = true; this.focused = true; activations.push('show') }
+    restore() { this.minimized = false; this.focused = true; activations.push('restore') }
     close() { this.visible = false; this.emit('closed'); activations.push('close') }
   }
   const handlers = new Map()
   const windows = main.slice(main.indexOf('function sendPanelWindowOptions'), main.indexOf('function createTray'))
+  const settingsGuest = main.slice(main.indexOf('function settingsGuestUrl'),
+    main.indexOf('\n}\n', main.indexOf('function bindSettingsGuest')) + 3)
   const ipc = main.slice(main.indexOf("handleTrusted('tether:window-control'"), main.indexOf("handleTrusted('tether:services'"))
   const parent = { isDestroyed: () => false }
   const context = {
@@ -274,15 +281,36 @@ test('settings entries reuse one non-modal child and only deliver new content', 
     PANEL_WINDOW_CONFIGS: { settings: { title: 'Settings', width: 800, height: 600, minWidth: 450, minHeight: 300 } },
     uiOrigin: 'http://127.0.0.1:8080', packaged: false, repoRoot: '.', __dirname: '.', sendWindowStateFor: () => {},
     shotPath: '',
+    nativeWorkbench: { allowCodegPreload: ({ partition }) => partition === 'persist:tether-wb-authorized' },
     handleTrusted: (channel, handler) => handlers.set(channel, handler)
   }
-  vm.runInNewContext(windows + ipc, context)
+  vm.runInNewContext(settingsGuest + '\n' + windows + ipc, context)
   const open = (options, sender) => handlers.get('tether:panel-window-open')({ sender }, { kind: 'settings', ...options })
   await open({ section: 'general' })
   const initialUrl = panel.url
   assert.equal(windowsOpened[0].parent, parent)
   assert.equal(windowsOpened[0].modal, false)
-  assert.equal(panel.isVisible(), false)
+  assert.equal(windowsOpened[0].maximizable, false)
+  assert.equal(windowsOpened[0].fullscreenable, false)
+  assert.equal(windowsOpened[0].resizable, true)
+  assert.equal(handlers.get('tether:window-control')({ sender: panel.webContents }, 'toggle-maximize').ok, false)
+  assert.equal(windowsOpened[0].webPreferences.webviewTag, true)
+  const attach = (src, partition = 'persist:tether-wb-authorized') => {
+    const preferences = { preload: 'untrusted.js', nodeIntegration: true }
+    let denied = false
+    panel.webContents.emit('will-attach-webview', { preventDefault() { denied = true } }, preferences, { src, partition })
+    return { denied, preferences }
+  }
+  assert.equal(attach('https://codeg.example/tether-preferences?kind=terminal', 'persist:other').denied, true)
+  assert.equal(attach('https://codeg.example/workspace').denied, true)
+  assert.equal(attach('https://codeg.example/tether-preferences?kind=terminal&next=/workspace').denied, true)
+  const allowed = attach('https://codeg.example/tether-preferences?kind=terminal')
+  assert.equal(allowed.denied, false)
+  assert.equal(allowed.preferences.nodeIntegration, false)
+  assert.equal(allowed.preferences.preload, undefined)
+  assert.equal(panel.isVisible(), true)
+  assert.deepEqual(activations, ['show'])
+  activations.length = 0
   await open({ kind: 'permissions', deviceId: 'device-a' })
   panel.webContents.emit('did-finish-load')
   await open({ section: 'account' })
@@ -291,10 +319,6 @@ test('settings entries reuse one non-modal child and only deliver new content', 
   assert.deepEqual(activations, [])
   handlers.get('tether:window-control')({ sender: panel.webContents, senderFrame: { url: panel.url } }, 'state')
   assert.deepEqual(sent, [['tether:panel-window-update', 'account', 'device-a']])
-  panel.emit('ready-to-show')
-  assert.deepEqual(activations, ['show'])
-  activations.length = 0
-
   // A sidebar click uses the same dispatcher as an entry from the parent.
   await open({ section: 'permissions' }, panel.webContents)
   assert.equal((await open({ kind: 'permissions', deviceId: 'device-a' })).unchanged, true)
@@ -304,17 +328,24 @@ test('settings entries reuse one non-modal child and only deliver new content', 
     ['tether:panel-window-update', 'account', 'device-a']
   ])
   assert.deepEqual(activations, [])
-  panel.minimized = true
+  panel.focused = false
   await open({ section: 'account' })
+  assert.deepEqual(activations, ['focus'])
+  panel.visible = false
+  await open({ section: 'connection' })
+  assert.deepEqual(activations, ['focus', 'show'])
+  activations.length = 0
+  panel.minimized = true
+  await open({ section: 'connection' })
   assert.deepEqual(activations, ['restore'])
   assert.equal(windowsOpened.length, 1)
   assert.equal(panel.url, initialUrl)
-  assert.equal(sent.length, 3)
+  assert.equal(sent.length, 4)
 
   const result = handlers.get('tether:window-control')({ sender: panel.webContents }, 'close')
   assert.equal(result.visible, false)
   assert.deepEqual(activations, ['restore', 'close'])
-  assert.equal(sent.length, 3)
+  assert.equal(sent.length, 4)
 
   context.shotPath = 'offscreen.png'
   activations.length = 0

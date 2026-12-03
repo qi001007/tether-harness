@@ -13,6 +13,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .agent_installation import cli_launch_environment
+from .agent_registry import resolve_agent_executable
+
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -25,6 +28,8 @@ def resolve_codex_command(executable: str = "") -> list[str]:
     found = shutil.which(selection or "codex")
     if not found and selection and Path(selection).is_absolute() and Path(selection).is_file():
         found = selection
+    if not found and not selection and os.name != "nt":
+        found = resolve_agent_executable("codex")
     if not found and not selection and os.name == "nt":
         for candidate in (
             Path.home() / "AppData/Roaming/npm/codex.cmd",
@@ -120,6 +125,7 @@ class CodexAppServer:
         self.lines: queue.Queue[str | None] = queue.Queue()
         self.stderr: list[str] = []
         env = os.environ.copy()
+        env.update(cli_launch_environment(self.command[0], env, {}))
         env["CODEX_HOME"] = str(self.home)
         env.setdefault("RUST_LOG", "error")
         self.proc = subprocess.Popen(

@@ -38,6 +38,7 @@ from typing import Any
 
 from .dsh_desktop import DshDesktop, DshError
 from .dsh_plugin import DshPluginError, install as install_dsh_plugin
+from .agent_installation import cli_launch_environment
 from .agent_registry import AgentRegistry
 from .agent_accounts import AgentAccounts, CodexCallbackPortBusy
 from .qoder_login import QoderLogin
@@ -98,6 +99,28 @@ HUB_FILE_SCOPE_OPS = {
 }
 HUB_FILE_READ_OPS = {"list", "stat", "read", "preview", "destination_fingerprint", "copy"}
 HUB_FILE_WRITE_OPS = {"destination_fingerprint", "write", "write_chunk", "mkdir", "rename", "copy", "delete"}
+LOCKED_BUSINESS_OPS = {
+    "terminal_start", "terminal_write", "acp_start", "acp_prompt", "acp_reply", "acp_set_model",
+    "agents_runtime_start", "agents_restore_linked_sessions", "agents_test", "agents_install",
+    "agents_save", "agents_delete", "agents_cli_path", "agents_antigravity_cli_path",
+    "agents_account_save", "agents_account_switch", "agents_account_delete",
+    "agents_account_login_start", "agents_account_login_callback", "agents_account_logout",
+    "agents_gemini_key_save", "opencode_start", "magpie_start",
+    "dsh_start", "dsh_repair_auth", "dsh_restart", "dsh_install", "dsh_upgrade",
+    "dsh_web_install", "dsh_web_start", "dsh_web_repair", "dsh_install_plugin", "dsh_account_login",
+    "workspace_create", "workspace_delete", "workspace_rename",
+    "transfer_receive", "transfer_finish", "transfer_job_start", "transfer_job_retry",
+    "transfer_grant_issue", "transfer_grant_renew", "transfer_move_finalize",
+}
+AUDITED_BUSINESS_OPS = {
+    "terminal_start", "terminal_stop", "acp_start", "acp_prompt", "acp_cancel", "acp_stop",
+    "agents_cli_path", "agents_antigravity_cli_path", "agents_restore_linked_sessions",
+    "agents_gemini_key_save", "transfer_send", "transfer_receive", "transfer_finish", "transfer_cancel",
+    "transfer_job_start", "transfer_job_retry", "transfer_job_cancel", "transfer_grant_issue",
+    "transfer_grant_revoke", "service_grant_issue", "service_grant_revoke",
+}
+NATIVE_DSH_MUTATIONS = {"native_dsh_create", "native_dsh_prepare", "native_dsh_prompt",
+                        "native_dsh_archive", "native_dsh_fork", "native_work_mode_connect"}
 PREVIEW_CACHE_MAX_FILES = 96
 PREVIEW_CACHE_MAX_BYTES = 256 * 1024 * 1024
 TEXT_SUFFIXES = {
@@ -269,7 +292,8 @@ class Policy:
         self.device = device
         self.node_workspace = node_workspace.resolve()
         self.workspaces_root = workspaces_root
-        self.dsh_home = (Path(dsh_home).expanduser() if dsh_home is not None else (Path.home() / ".dsh"))
+        self.dsh_home = (Path(dsh_home).expanduser() if dsh_home is not None else (Path.home() / ".dsh")).resolve()
+        self.private_data = path.parent.resolve()
         self.deleted_keys_provider = deleted_keys_provider
         self.data = self._load()
         self.data.setdefault("allowed_roots", [str(self.workspaces_root), str(self.node_workspace)])
@@ -291,19 +315,22 @@ class Policy:
     def public(self) -> dict[str, Any]:
         return {**self.data, "workspaces_root": str(self.workspaces_root),
                 "node_workspace": str(self.node_workspace),
+                "management_scope": "target_local",
                 "writable_roots": [str(p) for p in self.writable_roots()]}
 
     def update(self, body: dict[str, Any]) -> dict[str, Any]:
         mode = body.get("mode")
         if mode not in (None, "default", "custom", "readonly", "locked", "full"):
             raise FsError("mode must be default, custom, readonly, locked or full", "bad_policy")
-        if mode:
-            self.data["mode"] = mode
         roots = body.get("allowed_roots")
         if roots is not None:
             if not isinstance(roots, list) or not all(isinstance(r, str) and r.strip() for r in roots):
                 raise FsError("allowed_roots must be a list of paths", "bad_policy")
-            self.data["allowed_roots"] = [str(Path(r).expanduser().resolve()) for r in roots]
+            roots = [str(Path(r).expanduser().resolve()) for r in roots]
+        if mode:
+            self.data["mode"] = mode
+        if roots is not None:
+            self.data["allowed_roots"] = roots
         self.data["updated_at"] = time.time()
         self.data["updated_by"] = "desktop-settings"
         self._save()
@@ -397,7 +424,7 @@ class Policy:
         roots += [Path(w["path"]) for w in self.dsh_workspaces()]
         return roots
 
-    def _system_deny_write(self, p: Path) -> str | None:
+    def _system_deny_write(self, p: Path, *, moving: bool = False) -> str | None:
         home = Path.home()
         denied = [
             Path(os.environ.get("SystemRoot", r"C:\Windows")),
@@ -409,13 +436,15 @@ class Policy:
             home / ".aws",
             home / ".config",
             home / "AppData",
+            self.dsh_home,
+            self.private_data,
         ]
         if sys.platform.startswith("linux"):
             denied.extend(Path(root) for root in LINUX_SYSTEM_ROOTS)
             if p == Path("/"):
                 return "protected system path: /"
         for root in denied:
-            if _inside(p, root):
+            if _inside(p, root) or (moving and _inside(root, p)):
                 return f"protected system path: {root}"
         return None
 
@@ -424,7 +453,7 @@ class Policy:
             p = p.resolve()
         except OSError:
             pass
-        reason = self._system_deny_write(p)
+        reason = self._system_deny_write(p, moving=op in {"delete", "rename", "workspace_delete", "workspace_rename"})
         if reason:
             return False, reason
         mode = self.data.get("mode") or "default"
@@ -447,11 +476,14 @@ class Policy:
         return False, "read-only: path outside allowed roots (enable full-disk mode in settings)"
 
     def can_read(self, p: Path) -> tuple[bool, str]:
-        home = Path.home()
-        secret_files = [home / ".dsh" / ".credentials.yaml"]
-        for secret in secret_files:
-            if _norm(p) == _norm(secret):
-                return False, "credential store is protected"
+        home = Path.home().resolve()
+        protected = (self.private_data, home / ".ssh", home / ".aws",
+                     self.dsh_home / ".credentials.yaml", home / ".dsh" / ".credentials.yaml",
+                     home / ".codex" / "auth.json", home / ".gemini" / ".env",
+                     home / ".gemini" / "oauth_creds.json")
+        for secret in protected:
+            if _inside(p, secret):
+                return False, "credential or service data is protected"
         return True, ""
 
 
@@ -485,6 +517,7 @@ class Audit:
                     extra TEXT
                 )
             """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_event_time ON audit(ts DESC, id DESC)")
         self._migrate_legacy()
 
     @contextmanager
@@ -516,11 +549,7 @@ class Audit:
                     continue
                 if isinstance(item, dict):
                     self._insert(conn, item)
-            if conn.execute("SELECT COUNT(*) FROM audit").fetchone()[0] > self.max_rows:
-                conn.execute(
-                    "DELETE FROM audit WHERE id <= (SELECT MAX(id) - ? FROM audit)",
-                    (self.max_rows,),
-                )
+            self._prune(conn)
         try:
             self.path.rename(self.path.with_name(self.path.name + ".migrated"))
         except OSError:
@@ -539,10 +568,10 @@ class Audit:
 
     def _prune(self, conn: sqlite3.Connection) -> None:
         row = conn.execute(
-            "SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?", (self.max_rows,)
+            "SELECT ts, id FROM audit ORDER BY ts DESC, id DESC LIMIT 1 OFFSET ?", (self.max_rows,)
         ).fetchone()
         if row is not None:
-            conn.execute("DELETE FROM audit WHERE id <= ?", (row["id"],))
+            conn.execute("DELETE FROM audit WHERE (ts, id) <= (?, ?)", (row["ts"], row["id"]))
 
     def add(self, **entry: Any) -> dict[str, Any]:
         if self.context_provider is not None:
@@ -562,14 +591,16 @@ class Audit:
                 self._prune(conn)
         return item
 
-    def page(self, limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    def page(self, limit: int = 100, offset: int = 0, *, activity_only: bool = False) -> dict[str, Any]:
         limit = max(1, min(int(limit or 100), 5000))
         offset = max(0, int(offset or 0))
+        scope = (" WHERE (phase IS NULL OR phase != 'intent' OR result = 'denied')"
+                 " AND op != 'dsh_account_status'" if activity_only else "")
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM audit ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
+                "SELECT * FROM audit" + scope + " ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?", (limit, offset)
             ).fetchall()
-            total = conn.execute("SELECT COUNT(*) FROM audit").fetchone()[0]
+            total = conn.execute("SELECT COUNT(*) FROM audit" + scope).fetchone()[0]
         entries: list[dict[str, Any]] = []
         for row in rows:
             item = {key: row[key] for key in ("ts", "device", "op", "path", "mode", "phase", "result", "reason")
@@ -600,7 +631,7 @@ class _StreamWriter:
         self.discard_on_abort = discard_on_abort
 
     def write(self, data: bytes) -> None:
-        self.service._write_guard(self.path, "write", bytes=self.total)
+        self.service._write_guard(self.path, "write", record_allowed=False, bytes=self.total)
         self.handle.write(data)
 
     def abort(self) -> None:
@@ -675,7 +706,8 @@ class FsService:
         from .project_sync import get_coordinator
         self.project_sync = get_coordinator(self.agents_runtime, fs_service=self)
         self.transfer_jobs = RcloneJobs(data_dir, target_id=device, resolver=self._resolve,
-                                        read_guard=self._read_guard, write_guard=self._write_guard)
+                                        read_guard=self._read_guard, write_guard=self._write_guard,
+                                        audit_result=self._audit_transfer_job_result)
         self.sftpgo_grants = SftpGoGrants(data_dir, device_id=device, resolve=self._resolve,
                                           read_guard=self._read_guard, write_guard=self._write_guard,
                                           shared_port=SftpServicePort())
@@ -796,19 +828,27 @@ class FsService:
             raise FsError("path must be absolute", "bad_path")
         return p.resolve()
 
-    def _read_guard(self, p: Path) -> None:
+    def _read_guard(self, p: Path, *, record_denied: bool = True) -> None:
+        p = p.resolve()
         self._require_scope_path(p, "read_roots", self._hub_file_scope.get())
         ok, why = self.policy.can_read(p)
         if not ok:
-            self.audit.add(op="read", path=str(p), mode=self.policy.data.get("mode"),
-                           result="denied", error=why)
+            if record_denied:
+                self.audit.add(op="read", path=str(p), mode=self.policy.data.get("mode"),
+                               result="denied", reason=why)
             raise FsError(why, "denied")
 
-    def _write_guard(self, p: Path, op: str, **extra: Any) -> None:
+    def _read_tree_guard(self, p: Path) -> None:
+        for root, directories, files in os.walk(p):
+            for name in directories + files:
+                self._read_guard(Path(root) / name)
+
+    def _write_guard(self, p: Path, op: str, *, record_allowed: bool = True, **extra: Any) -> None:
         self._require_scope_path(p, "write_roots", self._hub_file_scope.get())
         ok, why = self.policy.can_write(p, op=op)
-        self.audit.add(op=op, path=str(p), mode=self.policy.data.get("mode"),
-                       phase="intent", result="allowed" if ok else "denied", reason=why, **extra)
+        if record_allowed or not ok:
+            self.audit.add(op=op, path=str(p), mode=self.policy.data.get("mode"),
+                           phase="intent", result="allowed" if ok else "denied", reason=why, **extra)
         if not ok:
             raise FsError(why, "denied")
 
@@ -845,6 +885,24 @@ class FsService:
         if not any(_inside(resolved, root) for root in roots):
             raise FsError("resolved path is outside this Hub share", "shared_scope_denied")
 
+    def audit_business(self, op: str, result: str, *, source: str = "local", service: str = "",
+                       operation_id: str = "") -> None:
+        try:
+            self.audit.add(op=op, path="", mode=self.policy.data.get("mode"), phase="result",
+                           result=result, source=source, **({"service": service} if service else {}),
+                           **({"operation_id": operation_id} if operation_id else {}))
+        except (OSError, sqlite3.Error):
+            print("[audit] business event could not be stored", file=sys.stderr)
+
+    def _audit_transfer_job_result(self, operation_id: str, state: str) -> None:
+        self.audit_business("transfer_finish", "ok" if state == "completed" else "failed",
+                            source="hub", service="files", operation_id=operation_id)
+
+    def require_unlocked(self, op: str, *, source: str = "local", service: str = "") -> None:
+        if self.policy.data.get("mode") == "locked":
+            self.audit_business(op, "denied", source=source, service=service)
+            raise FsError("目标设备已锁定，禁止执行此操作。", "policy_locked")
+
     def dispatch(self, op: str, args: dict[str, Any], *, trusted_hub: bool = False) -> Any:
         if (op in TRANSFER_PRIVATE_OPS or op in SERVICE_PRIVATE_OPS or op in MESH_PRIVATE_OPS
                 or op in SFTP_RELAY_PRIVATE_OPS) and not trusted_hub:
@@ -852,6 +910,22 @@ class FsService:
         handler = getattr(self, "_op_" + op, None)
         if handler is None:
             raise FsError(f"unknown fs op: {op}", "bad_op")
+        source = "hub" if trusted_hub else "node"
+        authority = args.get("_hub_authority") if trusted_hub else None
+        service = authority.get("service_id") if isinstance(authority, dict) else ""
+        if service not in ("codeg", "dsh", "herdr", "files", "desktop"):
+            service = ""
+        dsh_action = args.get("command") if op == "agents_native_dsh" else None
+        qoder_start = op == "agents_qoder_auth" and args.get("action") == "start"
+        service_access = op in {"service_grant_issue", "service_grant_renew"} and service in {"codeg", "dsh", "herdr"}
+        if (op in LOCKED_BUSINESS_OPS or qoder_start or service_access
+                or (isinstance(dsh_action, str) and dsh_action in NATIVE_DSH_MUTATIONS)):
+            self.require_unlocked(dsh_action or op, source=source, service=service)
+        elif trusted_hub and op == "policy_set":
+            self.audit_business(op, "denied", source=source)
+            raise FsError("权限策略只能从目标设备的本机管理入口修改。", "policy_owner_required")
+        recorded = (op in AUDITED_BUSINESS_OPS or qoder_start
+                    or (isinstance(dsh_action, str) and dsh_action in NATIVE_DSH_MUTATIONS))
         try:
             if op in {"transfer_send", "transfer_receive", "transfer_status", "transfer_cancel", "transfer_finish"}:
                 # Hub and direct API requests share this receiver and its staging directory.
@@ -860,7 +934,15 @@ class FsService:
             else:
                 result = handler(args)
         except DshError as exc:
+            if recorded:
+                self.audit_business(dsh_action or op, "failed", source=source, service=service)
             raise FsError(str(exc), exc.code) from exc
+        except Exception:
+            if recorded:
+                self.audit_business(dsh_action or op, "failed", source=source, service=service)
+            raise
+        if recorded:
+            self.audit_business(dsh_action or op, "ok", source=source, service=service)
         if isinstance(result, dict):
             result.setdefault("device_id", self.policy.device)
         return result
@@ -878,6 +960,10 @@ class FsService:
             return self._dispatch_hub_sftp_relay(op, args, authority)
         if isinstance(authority, dict) and authority.get("kind") == "hub_files" and op not in HUB_FILE_SCOPE_OPS:
             raise FsError("Hub file authority cannot authorize this operation", "trusted_hub_required")
+        if op == "hardware_info":
+            if authority is not None:
+                raise FsError("device owner permission required", "device_owner_required")
+            return self.owner_hardware_info(args)
         if op in HUB_FILE_SCOPE_OPS and isinstance(authority, dict) and authority.get("kind") == "hub_files":
             required = ("actor_id", "target_id", "operation_id", "issued_at", "expires_at")
             now = int(time.time())
@@ -1136,8 +1222,21 @@ class FsService:
     def _mesh_instance_busy(self, network_id: str) -> bool:
         return bool(self._mesh_busy_reasons(network_id))
 
+    def owner_hardware_info(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Used by authenticated local console and owner-only Hub forwarding."""
+        if args and (set(args) != {"refresh"} or not isinstance(args["refresh"], bool)):
+            raise FsError("invalid hardware refresh option", "bad_args")
+        from .hardware_info import HARDWARE_INFO_PROTOCOL, hardware_info
+        return {"device_id": self.device, "hardware_info_protocol": HARDWARE_INFO_PROTOCOL,
+                "hardware": hardware_info(refresh=True) if args.get("refresh") else hardware_info()}
+
     def _op_service_catalog(self, _args: dict[str, Any]) -> dict[str, Any]:
-        return self.service_access.catalog()
+        catalog = self.service_access.catalog()
+        if self.policy.data.get("mode") == "locked":
+            for entry in catalog["services"]:
+                if entry["id"] in {"codeg", "dsh", "herdr"}:
+                    entry.update(state="failed", reason="policy_locked")
+        return catalog
 
     def _op_service_grant_issue(self, args: dict[str, Any]) -> dict[str, Any]:
         authority = args.pop("_hub_authority", {})
@@ -1173,8 +1272,7 @@ class FsService:
         scope = self._hub_file_scope.get()
         for child in sorted(children, key=lambda c: (not c.is_dir(), c.name.lower())):
             try:
-                if scope is not None:
-                    self._read_guard(child)
+                self._read_guard(child, record_denied=False)
                 st = child.stat()
                 item = {"name": child.name, "path": str(child), "dir": child.is_dir(),
                         "size": st.st_size, "mtime": st.st_mtime,
@@ -1239,6 +1337,8 @@ class FsService:
         croc = self._croc_engine()
         source = self._resolve(args.get("path"))
         self._read_guard(source)
+        if source.is_dir():
+            self._read_tree_guard(source)
         sha256 = None
         if args.get("verify_sha256") is True:
             try:
@@ -1715,13 +1815,17 @@ class FsService:
                 raise FsError("agent is not installed on this node", "agent_unavailable")
             if agent_id == "antigravity" and not record.get("antigravity", {}).get("cli_path"):
                 raise FsError("The target needs Antigravity CLI (agy) for a project terminal.", "agent_unavailable")
+            installation = record.get("installation")
+            if installation is not None and not installation.get("cli_path"):
+                raise FsError("The target has no Agent CLI for a project terminal.", "agent_unavailable")
             terminal_args = record.get("terminal_args", record.get("args")) or []
             command = [str(record["command"])] + [str(item) for item in terminal_args]
             args = {**args, "command": command, "shell": "agent"}
             if record.get("cwd"):
                 args["cwd"] = record["cwd"]
-            if record.get("env"):
-                args["env"] = record["env"]
+            launch_env = cli_launch_environment(command[0], self._terminal_node_env(), record.get("env") or {})
+            if launch_env:
+                args["env"] = launch_env
         return self._terminal_dispatch("start", args)
 
     def _terminal_node_env(self) -> dict[str, str]:
@@ -1835,6 +1939,9 @@ class FsService:
         return result
 
     def _agents_runtime_surface(self, result: dict[str, Any]) -> dict[str, Any]:
+        if self.policy.data.get("mode") == "locked":
+            return {**{key: value for key, value in result.items() if key not in {"token", "url", "loopback_url"}},
+                    "policy_blocked": True}
         if not result.get("running"):
             return result
         apps = getattr(self, "apps", None)
@@ -1919,7 +2026,7 @@ class FsService:
             result = start_magpie()
         except ValueError as exc:
             raise FsError(str(exc), "magpie_error") from None
-        self.audit.add(op="magpie_start", path=str(result.get("url") or ""),
+        self.audit.add(op="magpie_start", path="",
                        mode=self.policy.data.get("mode"), phase="result",
                        result="ok" if result.get("gateway_detected") or result.get("verified") else "started")
         return result
@@ -1928,7 +2035,7 @@ class FsService:
         from .magpie_gateway import stop_magpie
 
         result = stop_magpie()
-        self.audit.add(op="magpie_stop", path=str(result.get("url") or ""),
+        self.audit.add(op="magpie_stop", path="",
                        mode=self.policy.data.get("mode"), phase="result", result="ok")
         return result
 
@@ -1953,22 +2060,22 @@ class FsService:
                        phase="result", result="ok", agent=str(args.get("id") or args.get("name") or ""))
         return result
 
-    def _op_agents_antigravity_cli_path(self, args: dict[str, Any]) -> Any:
-        requested = args.get("path")
-        if args.keys() != {"path"} or not isinstance(requested, str) or not Path(requested).is_absolute():
-            raise FsError("Choose an Antigravity CLI executable on the target.", "bad_args")
-        path = self._resolve(requested)
-        self._read_guard(path)
+    def _op_agents_cli_path(self, args: dict[str, Any]) -> Any:
+        agent_id, requested = args.get("id"), args.get("path")
+        if (args.keys() != {"id", "path"} or not isinstance(agent_id, str)
+                or not isinstance(requested, str) or not requested or len(requested) > 4096
+                or "\0" in requested or not Path(requested).is_absolute()):
+            raise FsError("Choose an installed Agent executable on the target.", "bad_args")
+        self._read_guard(self._resolve(requested))
         try:
-            return self.agents.bind_antigravity_cli(path)
+            return self.agents.bind_cli(agent_id, Path(requested))
         except ValueError as exc:
             raise FsError(str(exc), "bad_args") from None
 
-    def _op_agents_delete(self, args: dict[str, Any]) -> Any:
-        result = self.agents.remove(str(args.get("id") or ""))
-        self.audit.add(op="agents_delete", path=str(self.agents.path), mode=self.policy.data.get("mode"),
-                       phase="result", result="ok", agent=str(args.get("id") or ""))
-        return result
+    def _op_agents_antigravity_cli_path(self, args: dict[str, Any]) -> Any:
+        if args.keys() != {"path"}:
+            raise FsError("Choose an Antigravity CLI executable on the target.", "bad_args")
+        return self._op_agents_cli_path({"id": "antigravity", "path": args["path"]})
 
     def _op_agents_qoder_auth(self, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -2151,6 +2258,9 @@ class FsService:
             result.update({"binary": True, "base64": base64.b64encode(chunk).decode("ascii")})
         else:
             result.update({"binary": False, "text": chunk.decode("utf-8", errors="replace")})
+        if offset == 0:
+            self.audit.add(op="read", path=str(p), mode=self.policy.data.get("mode"),
+                           phase="result", result="ok")
         return result
 
     def _file_format(self, path: Path) -> dict[str, Any]:
@@ -2820,7 +2930,7 @@ class FsService:
         if expected_version is not None and expected_version != "absent" and (
                 not isinstance(expected_version, str) or len(expected_version) != 64):
             raise FsError("expected_version must be a SHA-256 digest", "bad_args")
-        self._write_guard(p, "write", bytes=total)
+        self._write_guard(p, "write", record_allowed=False, bytes=total)
         if offset == 0:
             if p.exists() and not overwrite:
                 raise FsError("file exists", "exists")
@@ -2847,7 +2957,7 @@ class FsService:
                     "total": total, "complete": False}
         if part.stat().st_size != total:
             raise FsError("partial transfer is incomplete", "offset_mismatch")
-        self._write_guard(p, "write", bytes=total)
+        self._write_guard(p, "write", record_allowed=False, bytes=total)
         if expected_version == "absent" and p.exists():
             raise FsError("file appeared during upload", "conflict")
         if isinstance(expected_version, str) and expected_version != "absent":
@@ -2923,7 +3033,8 @@ class FsService:
             raise FsError("destination already exists", "exists")
         try:
             if src.is_dir():
-                shutil.copytree(src, dst)
+                self._read_tree_guard(src)
+                shutil.copytree(src, dst, symlinks=True)
             else:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
@@ -3049,13 +3160,25 @@ class FsService:
         return self.policy.public()
 
     def _op_policy_set(self, args: dict[str, Any]) -> dict[str, Any]:
-        policy = self.policy.update(args)
+        with self._sftp_relay_maintenance:
+            if args.get("mode") == "locked" and self.policy.data.get("mode") != "locked":
+                if (self.transfer_jobs.has_active_jobs() or self.sftpgo_grants.has_active_grants()
+                        or self.service_access.has_active_workers()):
+                    self.audit_business("policy_set", "denied")
+                    raise FsError("传输或工作台仍有活动授权。请先结束这些授权再锁定。", "policy_services_active")
+            policy = self.policy.update(args)
         self.audit.add(op="policy", path=str(self.policy.path), mode=policy.get("mode"),
-                       phase="result", result="updated", detail=policy)
+                       phase="result", result="updated", source="local")
         return policy
 
     def _op_audit_list(self, args: dict[str, Any]) -> dict[str, Any]:
-        return self.audit.page(int(args.get("limit") or 100), int(args.get("offset") or 0))
+        offset = int(args.get("offset") or 0)
+        runtime = getattr(self, "agents_runtime", None)
+        if offset <= 0 and runtime is not None:
+            from .codeg_audit import append_codeg_audit
+            append_codeg_audit(runtime.data_dir / "codeg.db", self.audit)
+        return self.audit.page(int(args.get("limit") or 100), offset,
+                               activity_only=args.get("activity_only") is not False)
 
     def _op_dsh_status(self, _args: dict[str, Any]) -> dict[str, Any]:
         return self.dsh_desktop.status()
@@ -3232,9 +3355,6 @@ class FsService:
             result = self._dsh_account_call(args, "get")
         except FsError as exc:
             result = {"device_id": self.policy.device, "state": "unknown", "reason": exc.code}
-        self.audit.add(op="dsh_account_status", path=str(result.get("reason") or "checked"),
-                       mode=self.policy.data.get("mode"), phase="result",
-                       result=str(result.get("state") or "unknown"))
         return result
 
     def _op_dsh_install_plugin(self, _args: dict[str, Any]) -> dict[str, Any]:

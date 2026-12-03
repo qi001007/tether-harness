@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('tetherApp', {
   unsubscribeHubEvents: () => ipcRenderer.invoke('tether:hub-events-unsubscribe'),
   workbenchCatalog: (targetId) => ipcRenderer.invoke('tether:workbench-catalog', targetId),
   workbenchOpen: (targetId, serviceId) => ipcRenderer.invoke('tether:workbench-open', targetId, serviceId),
+  workbenchOpenCodegSettings: (targetId) => ipcRenderer.invoke('tether:workbench-open-codeg-settings', targetId),
   startQoderAccountLogin: (targetId, requestId) => startAccountLogin('tether:qoder-account-login-start', targetId, requestId),
   cancelQoderAccountLogin: (targetId, requestId) => ipcRenderer.invoke('tether:qoder-account-login-cancel', targetId, requestId),
   startCodexAccountLogin: (targetId, profile, mode, requestId) => startAccountLogin('tether:codex-account-login-start', targetId, profile, mode, requestId),

@@ -211,6 +211,7 @@ def _agent_environment(configured: dict[str, str], node_env: dict[str, str],
                        aliases: tuple[str, ...]) -> dict[str, str] | None:
     if not aliases:
         return None
+    from .agent_installation import cli_launch_environment
     from .agent_registry import agent_home
 
     if os.name == "nt":
@@ -230,12 +231,14 @@ def _agent_environment(configured: dict[str, str], node_env: dict[str, str],
     env.update(configured)
     path = _path_join(*paths, str(home), str(home / "bin"), str(home / "node_modules" / ".bin"))
     env["PATH"] = path
-    if any(shutil.which(alias, path=path) for alias in aliases):
-        return env
-    command = _agent_command_path(records or [], aliases)
+    command = next((resolved for alias in aliases if (resolved := shutil.which(alias, path=path))), None)
     if not command:
-        return None
-    env["PATH"] = _path_join(path, str(Path(command).parent))
+        command = _agent_command_path(records or [], aliases)
+        if not command:
+            return None
+        env["PATH"] = _path_join(path, str(Path(command).parent))
+    if os.name != "nt" and "PATH" not in configured:
+        env.update(cli_launch_environment(command, env, {}))
     return env
 
 

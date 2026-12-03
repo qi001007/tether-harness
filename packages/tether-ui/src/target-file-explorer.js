@@ -91,8 +91,8 @@ function sortEntries(entries, sort) {
 export function TargetFileExplorer({
   React, colors, roots = [], rootPath = '', path = '', entries = null,
   loading = false, error = '', selectedPath = '', disabled = false,
-  onRoot, onPath, onSelect, onOpen, onRefresh,
-  singleClickOpens = false, editablePath = false, pathLabel = '路径',
+  onRoot, onPath, onAddress = onPath, onSelect, onOpen, onRefresh,
+  singleClickOpens = false, editablePath = false, pathLabel = '路径', addressPlaceholder = '',
   formatTime = () => '', formatSize = () => '',
   emptyText = '空文件夹', placeholder = '从左侧选择工作区或磁盘',
   searchPlaceholder = '搜索当前目录',
@@ -607,15 +607,16 @@ export function TargetFileExplorer({
             : h('span', { style: { color: C.sub, fontSize: 12 } }, placeholder)),
         editablePath ? h('input', {
           key: path, defaultValue: path || '', spellCheck: false, 'aria-label': pathLabel,
+          placeholder: addressPlaceholder,
           onKeyDown: (event) => {
-            if (event.key === 'Enter' && event.currentTarget.value.trim() && onPath) {
-              onPath(event.currentTarget.value.trim())
+            if (event.key === 'Enter' && !disabled && event.currentTarget.value.trim() && onAddress) {
+              onAddress(event.currentTarget.value.trim())
             }
           },
           style: {
             height: 28, boxSizing: 'border-box', border: 0, borderRadius: 6,
             background: C.soft, color: C.ink, fontSize: 12, padding: '0 8px',
-            outline: 'none', flex: '0 0 220px', minWidth: 100, fontFamily: 'Consolas, monospace'
+            outline: 'none', flex: '0 1 220px', minWidth: 100, fontFamily: 'Consolas, monospace'
           }
         }) : null,
         !compact && path && entries !== null ? h('div', {

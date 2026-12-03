@@ -1,4 +1,6 @@
 import { ICON_METRICS } from './design-tokens.js'
+import { AGENT_ICONS } from './agent-icons.js'
+import { TETHER_PANEL_OUTLINE, TETHER_PANEL_LEFT_DIVIDER } from '../../../third_party/codeg/src/lib/tether-panel-icon.mjs'
 
 // 24px stroke icons shared by the Tether shell and target file picker.
 const GLOBE_PATH = 'M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0ZM2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20Z'
@@ -37,6 +39,7 @@ const TETHER_GLYPHS = {
   search: ['M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21'],
   save: ['M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2ZM7 3v6h9V3M7 21v-7h10v7'],
   plus: ['M12 5v14M5 12h14'],
+  close: ['M6 6l12 12M18 6 6 18'],
   chevronDown: ['m6 9 6 6 6-6'],
   table: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm-2 6h20m-13 0v10m6-10v10'],
   plainText: ['M4 6h16M4 12h16M4 18h10'],
@@ -59,7 +62,9 @@ const TETHER_GLYPHS = {
   terminal: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 4 4 4-4 4m7 0h5'],
   globe: [GLOBE_PATH],
   swap: ['M17 3l4 4-4 4M21 7H3m4 6-4 4 4 4M3 17h18'],
-  panelLeft: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z', 'M9 4v16'],
+  panelLeft: [TETHER_PANEL_OUTLINE, TETHER_PANEL_LEFT_DIVIDER],
+  expand: ['M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5'],
+  shrink: ['M3 8h5V3m8 0v5h5M8 21v-5H3m18 0h-5v5'],
   zoomIn: ['M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21', 'M11 8v6M8 11h6'],
   zoomOut: ['M19 11a8 8 0 1 0-16 0 8 8 0 0 0 16 0Zm-2.3 5.7L21 21', 'M8 11h6'],
   rotateCw: ['M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8', 'M21 3v5h-5'],
@@ -93,6 +98,15 @@ export function createGlyph(React) {
     ? ICON_METRICS.strokeWidth
     : 1.75
   return function Glyph({ name, size = 16, stroke, className, style }) {
+    if (name === 'dsh') {
+      return h('span', {
+        className, 'aria-hidden': true,
+        style: {
+          display: 'inline-block', flexShrink: 0, width: size, height: size, backgroundColor: 'currentColor',
+          mask: 'url("' + AGENT_ICONS.dsh + '") center / contain no-repeat', ...style
+        }
+      })
+    }
     const parts = Object.hasOwn(TETHER_GLYPHS, name) ? TETHER_GLYPHS[name] : []
     return h('svg', {
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',

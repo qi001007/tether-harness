@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from tether.node import console
-from tether.node.fs_service import FsService
+from tether.node.fs_service import FsError, FsService
 
 
 @pytest.fixture()
@@ -67,6 +67,30 @@ def test_local_api_requires_token_and_rejects_other_devices(local_api) -> None:
     assert body["detail"]["code"] == "device_not_found"
     status, body = call(port, "GET", "/state", token=None)
     assert status == 200 and body["device"] == "DEV"
+
+
+def test_hardware_inventory_is_available_only_through_owner_routes(local_api, monkeypatch) -> None:
+    inventory = {"os": "Test OS", "cpu": ["Test CPU"], "memory_bytes": 1024}
+    refreshed = {**inventory, "memory_available_bytes": 512}
+    monkeypatch.setattr("tether.node.hardware_info.hardware_info", lambda refresh=False: refreshed if refresh else inventory)
+    port = local_api["port"]
+    svc = local_api["svc"]
+    route = "/api/devices/DEV/fs/hardware_info"
+    assert call(port, "POST", route, {}, token=None)[0] == 401
+    assert call(port, "POST", route.replace("DEV", "OTHER"), {})[0] == 404
+    assert call(port, "POST", route, {}) == (200, {
+        "device_id": "DEV", "hardware_info_protocol": 1, "hardware": inventory,
+    })
+    assert svc.dispatch_hub("hardware_info", {})["hardware"] == inventory
+    assert svc.dispatch_hub("hardware_info", {"refresh": True})["hardware"] == refreshed
+    assert call(port, "POST", route, {"refresh": True})[1]["hardware"] == refreshed
+    assert call(port, "POST", route, {"refresh": "true"})[0] == 400
+    with pytest.raises(FsError):
+        svc.dispatch("hardware_info", {})
+    with pytest.raises(FsError):
+        svc.dispatch_hub("hardware_info", {}, {"kind": "hub_files"})
+    with pytest.raises(FsError):
+        svc.dispatch_hub("hardware_info", {}, {"kind": "hub_service"})
 
 
 def test_local_api_matches_controller_routes_and_enforces_policy(local_api) -> None:

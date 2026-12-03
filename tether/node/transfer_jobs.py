@@ -227,7 +227,8 @@ class RcloneJobs:
         return instance
 
     def __init__(self, data_dir: Path | str, *, target_id: str, resolver, read_guard, write_guard,
-                 binary: str | None = None) -> None:
+                 binary: str | None = None,
+                 audit_result: Callable[[str, str], None] | None = None) -> None:
         if getattr(self, "_initialized", False):
             return
         self.data_dir = Path(data_dir)
@@ -236,6 +237,7 @@ class RcloneJobs:
         self._resolve = resolver
         self._read_guard = read_guard
         self._write_guard = write_guard
+        self._audit_result = audit_result
         self.socks_proxy_resolver = None
         self._binary = binary or os.environ.get("TETHER_RCLONE") or shutil.which("rclone") or ""
         self._db_path = self.data_dir / "transfer-jobs.sqlite3"
@@ -921,6 +923,8 @@ class RcloneJobs:
                 self._cleanup_credentials(operation_id)
                 shutil.rmtree(dest_root / ".tether-incoming" / operation_id, ignore_errors=True)
                 self._update(operation_id, state=terminal_state, cleanup_done=1, **terminal_updates)
+                if self._audit_result and terminal_state in {"completed", "failed"}:
+                    self._audit_result(operation_id, terminal_state)
             else:
                 current = self._get(operation_id)
                 if current and current["state"] in TERMINAL:

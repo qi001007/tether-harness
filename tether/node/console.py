@@ -138,7 +138,17 @@ class _Handler(BaseHTTPRequestHandler):
         project = (query.get("projectPath") or [None])[0] if body is None else body.get("projectPath")
         allow = ((query.get("allowUnassigned") or [""])[0] == "true" if body is None
                  else body.get("allowUnassigned") is True)
+        operation = None
+        if body is not None:
+            if tail == ["sessions"]:
+                operation = "dsh_native_create"
+            elif len(tail) == 3 and tail[0] == "sessions" and tail[2] in {
+                "prompt", "archive", "rename", "attach", "select-model", "set-plan",
+            }:
+                operation = "dsh_native_" + tail[2]
         try:
+            if operation:
+                self.api.fs.require_unlocked(operation)
             if tail == ["capabilities"] and body is None:
                 result = client.native_capabilities()
             elif tail == ["model-catalog"] and body is None:
@@ -194,11 +204,18 @@ class _Handler(BaseHTTPRequestHandler):
                 self._error(404, "local route not found", "not_found")
                 return
         except DshRpcError as exc:
+            if operation:
+                self.api.fs.audit_business(operation, "failed")
             self._dsh_failure(exc, native=True)
+            return
+        except FsError as exc:
+            self._error(403, str(exc), exc.code)
             return
         except ValueError:
             self._error(400, "native session cursors and limits must be integers", "bad_args")
             return
+        if operation:
+            self.api.fs.audit_business(operation, "ok")
         self._json(200, result)
 
     def _get(self, tail: list[str], query: dict[str, list[str]]) -> None:
@@ -390,6 +407,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._error(404, "local route not found", "not_found")
                 return
             result = self._dispatch("terminal_" + action, body)
+        elif tail == ["fs", "hardware_info"]:
+            try:
+                result = self.api.fs.owner_hardware_info(body)
+            except FsError as exc:
+                self._error(400, str(exc), exc.code)
+                return
         elif len(tail) == 2 and tail[0] == "fs":
             result = self._dispatch(tail[1], body)
         elif tail == ["policy"]:
@@ -405,21 +428,29 @@ class _Handler(BaseHTTPRequestHandler):
             if client is None:
                 return
             try:
+                self.api.fs.require_unlocked("dsh_live_prompt")
                 request_id = body.get("requestId")
                 result = client.prompt(tail[3], str(body.get("text") or ""),
                                        request_id=str(request_id) if request_id else None,
                                        mode=str(body.get("mode") or "queue"))
             except DshRpcError as exc:
+                self.api.fs.audit_business("dsh_live_prompt", "failed")
                 self._dsh_failure(exc)
                 return
+            except FsError as exc:
+                self._error(403, str(exc), exc.code)
+                return
+            self.api.fs.audit_business("dsh_live_prompt", "ok")
         elif tail == ["dsh", "workspaces", "register"]:
             try:
+                self.api.fs.require_unlocked("dsh_workspace_register")
                 sync = getattr(getattr(self.api, "fs", None), "project_sync", None)
                 if sync is not None and body.get("path"):
                     result = sync.create_workspace(str(body.get("path") or ""), str(body.get("title") or ""))
                 else:
                     result = self.api.dsh_sessions.register_workspace(
                         str(body.get("path") or ""), str(body.get("title") or ""))
+                self.api.fs.audit_business("dsh_workspace_register", "ok")
             except FsError as exc:
                 self._error(400, str(exc), exc.code)
                 return

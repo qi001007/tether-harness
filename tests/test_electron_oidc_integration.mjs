@@ -340,7 +340,9 @@ test('installed Windows --device-sign-in displays only the user code and verific
   assert.match(main, /commandLine\.some\(\(argument\)\s*=>\s*argument\s*===\s*'--device-sign-in'\)/)
   assert.match(main, /await openWorkbenchDeviceLogin\(\{ writeResultToStdout: signInIntent\.writeResultToStdout \}\)/)
   assert.match(main, /beginDeviceLogin\(\(\{ userCode, verificationUri, expiresIn \}\) => \{[\s\S]*?JSON\.stringify\(\{ verification_uri: verificationUri, user_code: userCode, expires_in: expiresIn \}\)/)
-  assert.match(main, /webContents\.send\('tether:workbench-login-result', \{ state: 'device_code', userCode, verificationUri \}\)/)
+  assert.match(main, /if \(!parent\) publishWorkbenchLogin\(\{ state: 'device_code', userCode, verificationUri \}\)/)
+  assert.match(main, /openWorkbenchDeviceLogin\(\{ parent: BrowserWindow\.fromWebContents\(event\.sender\)/)
+  assert.match(main, /login\.verificationUri, \{ agentId: 'tether', onCancel: login\.cancel \}/)
   assert.match(shared, /result\.state === 'device_code'[\s\S]*?setDeviceLoginInfo\(\{ userCode: result\.userCode, verificationUri: result\.verificationUri \}\)/)
   assert.doesNotMatch(shared, /result\.deviceCode|result\.device_code/)
   assert.doesNotMatch(preload, /deviceCode|device_code/)
@@ -358,7 +360,8 @@ test('explicit OIDC logout persists disabling legacy bearer and cookie fallback'
   assert.match(main, /const allowLegacyFallback = readHubConfig\(\)\.desktopAuthMode !== 'oidc'/)
   assert.match(main, /if \(allowLegacyFallback && legacyUserToken\)/)
   assert.match(main, /if \(allowLegacyFallback && workbenchLoginSession\)/)
-  assert.match(main, /login\.completion\.then\(async \(\) => \{\s*setDesktopAuthMode\('oidc'\)/)
+  assert.match(main, /login\.completion\.then\(confirmWorkbenchLogin\)/)
+  assert.match(main, /function confirmWorkbenchLogin\(\) \{\s*setDesktopAuthMode\('oidc'\)/)
 })
 
 test('Controller cookie fallback is rejected after explicit OIDC logout', () => {

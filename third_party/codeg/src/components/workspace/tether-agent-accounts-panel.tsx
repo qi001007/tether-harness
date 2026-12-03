@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   Check,
   Copy,
@@ -89,6 +89,7 @@ function quotaToneClass(percent: number): string {
 type AccountPanelProps = {
   agentType: AgentType
   hostBridgeReady: boolean
+  loadingFallback?: ReactNode
   onSwitchState?: (state: "pending" | "ready" | "failed") => void
 }
 
@@ -154,6 +155,7 @@ function TargetAccountPanel({ agentType }: { agentType: AgentType }) {
 function AgentProfilesPanel({
   agentType,
   hostBridgeReady,
+  loadingFallback,
   onSwitchState,
 }: AccountPanelProps) {
   const locale = useLocale()
@@ -161,7 +163,7 @@ function AgentProfilesPanel({
   const accountAgent = resolveTetherAccountAgentId(agentType)
 
   const [data, setData] = useState<TetherAccountsListResult | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(Boolean(loadingFallback && hostBridgeReady && accountAgent))
   const [busyOp, setBusyOp] = useState("")
   const [error, setError] = useState("")
   const [deleteId, setDeleteId] = useState("")
@@ -624,7 +626,7 @@ function AgentProfilesPanel({
             )
           })}
         </div>
-      ) : (
+      ) : loading && !data && loadingFallback ? loadingFallback : (
         <div className="rounded-[8px] tether-agent-detail-inset bg-background/55 px-3 py-2 text-xs text-muted-foreground">
           {loading
             ? zh

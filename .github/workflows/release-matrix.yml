@@ -230,10 +230,16 @@ jobs:
           $node = if ($env:RUNNER_OS -eq 'Windows') { '.runtime/desktop-candidate/components/nodejs/node.exe' } else { '.runtime/desktop-candidate/components/nodejs/bin/node' }
           if (!(Test-Path -LiteralPath $python -PathType Leaf)) { throw "Frozen Python runtime missing: $python" }
 
-          & $python -m tether.node.agent --help
-          if ($LASTEXITCODE -ne 0) { throw "Frozen Python entry check failed with exit $LASTEXITCODE" }
-          & $python -m tether.node.pair_cli --help
-          if ($LASTEXITCODE -ne 0) { throw "Frozen Node pairing entry check failed with exit $LASTEXITCODE" }
+          foreach ($module in 'tether.node.agent', 'tether.node.pair_cli') {
+            if ($env:RUNNER_OS -eq 'Windows') {
+              $proc = Start-Process -FilePath $python -ArgumentList '-m', $module, '--help' -Wait -PassThru -NoNewWindow
+              $code = $proc.ExitCode
+            } else {
+              & $python -m $module --help
+              $code = $LASTEXITCODE
+            }
+            if ($code -ne 0) { throw "Frozen entry check for $module failed with exit $code" }
+          }
           if ('${{ matrix.target }}' -ne 'linux-arm64') {
             & $node --version
             if ($LASTEXITCODE -ne 0) { throw "Bundled Node entry check failed with exit $LASTEXITCODE" }

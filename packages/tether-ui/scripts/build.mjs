@@ -56,6 +56,7 @@ const teamManagement = strip('team-management.js')
 const tabMotion = strip('../../../third_party/codeg/src/lib/tether-tab-motion.mjs')
 const explorerTreeStyle = strip('../../../third_party/codeg/src/lib/tether-explorer-style.mjs')
 const entryIcons = strip('../../../third_party/codeg/src/lib/tether-entry-icon.mjs')
+const panelIcon = strip('../../../third_party/codeg/src/lib/tether-panel-icon.mjs')
 const menuSurface = strip('../../../third_party/codeg/src/lib/tether-menu-surface.mjs')
 const designTokens = strip('design-tokens.js')
 const uiOverlays = strip('ui-overlays.js')
@@ -69,6 +70,7 @@ const dshHost = strip('hosts/dsh.js')
 const transferEngine = strip('transfer.js')
 const transferPage = strip('transfer-page.js')
 const terminalDock = strip('terminal-dock.js')
+const deviceHardware = strip('device-hardware.js')
 const agentIcons = strip('agent-icons.js')
 const agentCache = strip('agent-cache.js')
 const agentAccountCache = strip('agent-account-cache.js')
@@ -103,6 +105,7 @@ ${monacoRuntime}
 ${tabMotion}
 ${explorerTreeStyle}
 ${entryIcons}
+${panelIcon}
 ${menuSurface}
 ${designTokens}
 ${uiOverlays}
@@ -122,6 +125,7 @@ ${teamManagement}
 ${transferEngine}
 ${transferPage}
 ${terminalDock}
+${deviceHardware}
 ${agentIcons}
 ${agentCache}
 ${agentAccountCache}

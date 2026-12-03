@@ -461,7 +461,12 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
       throw new Error('Device sign-in display failed')
     }
     void poll()
-    return { userCode: authorization.user_code, verificationUri: verificationUri.toString(), expiresIn: Number(authorization.expires_in), completion }
+    return { userCode: authorization.user_code, verificationUri: verificationUri.toString(), expiresIn: Number(authorization.expires_in), completion,
+      cancel() {
+        if (deviceLoginAbortController !== controller) return
+        controller.abort()
+        rejectCompletion(new Error('Device sign-in was cancelled'))
+      } }
   }
 
   async function fetchWithAuth(url, init = {}) {

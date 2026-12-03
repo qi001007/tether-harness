@@ -14,15 +14,20 @@ import shutil
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
-from typing import Any
+from sys import platform
+from typing import Any, Callable
 
-from .acp import resolve_executable
+from .acp import EXECUTABLE_SUFFIXES, resolve_executable
+from .agent_installation import (
+    ADAPTERS, IDES, cli_launch_environment, detect_ide, executable_file, install_bin_dirs,
+    matches_cli_name, windows_app_path,
+)
+from .agent_shortcuts import read_agent_shortcuts
 from .antigravity import INSTALL_GUIDE, detect_antigravity, is_antigravity_cli
 
 NO_WINDOW = 0x08000000
-VERSION_TIMEOUT = 1.5
 CACHE_TTL = 30.0
 INSTALL_TIMEOUT = 600.0
 KINDS = ("app-server", "acp", "web", "cli")
@@ -70,7 +75,7 @@ BUILTINS: tuple[dict[str, Any], ...] = (
     {"id": "dsh", "name": "DeepSeek Harness", "commands": ("dsh", "dsh-cli"), "kind": "web",
      "transports": ("workbench",), "icon": "dsh", "color": "#1d4ed8",
      "install": {"kind": "system", "url": "https://deepseek.com/harness"}},
-    {"id": "qoder", "name": "Qoder", "commands": ("qodercli", "qoder", "qoder-cli"), "kind": "acp",
+    {"id": "qoder", "name": "Qoder", "commands": ("qodercli", "qoderclicn", "qoder", "qoder-cli"), "kind": "acp",
      "transports": ("acp", "terminal"), "icon": "qoder", "color": "#7c3aed",
      "install": {"kind": "npm", "package": "@qoder-ai/qodercli"}},
     {"id": "antigravity", "name": "Google Antigravity", "commands": ("agy_acp_server",), "kind": "acp",
@@ -79,7 +84,7 @@ BUILTINS: tuple[dict[str, Any], ...] = (
     {"id": "kiro", "name": "Kiro CLI", "commands": ("kiro-cli",), "kind": "acp",
      "transports": ("acp", "terminal"), "icon": "kiro", "color": "#6d28d9",
      "install": {"kind": "system", "url": "https://kiro.dev"}},
-    {"id": "zcode", "name": "ZCode", "commands": ("zcode", "zcode-acp-server"), "kind": "acp",
+    {"id": "zcode", "name": "ZCode", "commands": ("zcode",), "kind": "acp",
      "transports": ("acp", "terminal"), "icon": "zcode", "color": "#0f766e",
      "install": {"kind": "system", "url": "https://zcode.dev"}},
     {"id": "trae", "name": "TRAE CLI", "commands": ("traecli", "trae"), "kind": "acp",
@@ -91,14 +96,13 @@ BUILTINS: tuple[dict[str, Any], ...] = (
     {"id": "minimax", "name": "MiniMax Code", "commands": ("mcode",), "kind": "acp",
      "transports": ("acp", "terminal"), "icon": "minimax", "color": "#dc2626",
      "install": {"kind": "system", "url": "https://www.minimaxi.com"}},
-    {"id": "copilot", "name": "GitHub Copilot CLI", "commands": ("copilot",), "kind": "acp",
-     "transports": ("acp", "terminal"), "icon": "copilot", "color": "#0891b2",
+    {"id": "copilot", "name": "GitHub Copilot CLI", "commands": ("copilot",), "kind": "cli",
+     "transports": ("terminal",), "icon": "copilot", "color": "#0891b2",
      "install": {"kind": "npm", "package": "@github/copilot"}},
 )
 
 COLORS = ("#2563eb", "#d97706", "#7c3aed", "#0f766e", "#c2410c", "#0891b2", "#be185d", "#111827")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
-_EXECUTABLE_SUFFIXES = (".exe", ".cmd", ".bat", ".com")
 
 
 def _ensure_user_path(home: Path) -> None:
@@ -135,20 +139,21 @@ def agent_home() -> Path:
     return Path("D:/Tether/agents") if os.name == "nt" else Path("/opt/tether/agents")
 
 
-def resolve_agent_executable(name: str) -> str:
-    """PATH first, then the user-level Agent Home used by the install button."""
+def resolve_agent_executable(name: str, *, directories: tuple[Path, ...] | None = None) -> str:
+    """Check PATH and standard install directories for this exact command."""
     found = resolve_executable(name)
-    if found:
-        return found
-    home = agent_home()
-    suffixes = _EXECUTABLE_SUFFIXES + ("",) if os.name == "nt" else ("",)
+    if found and executable_file(path := Path(found)):
+        return str(path)
+    home = agent_home().absolute()
+    suffixes = EXECUTABLE_SUFFIXES if os.name == "nt" else ("",)
     roots = (home, home / "bin", home / "node_modules" / ".bin")
+    roots += install_bin_dirs() if directories is None else directories
     for root in roots:
         for suffix in suffixes:
             candidate = root / (name + suffix)
-            if candidate.is_file():
+            if executable_file(candidate):
                 return str(candidate)
-    return ""
+    return windows_app_path(name + ".exe") if os.name == "nt" else ""
 
 
 class AgentRegistry:
@@ -173,51 +178,69 @@ class AgentRegistry:
                         encoding="utf-8")
         os.replace(temp, self.path)
 
-    def _version(self, command: str) -> str:
-        path = Path(command)
-        if path.suffix.lower() == ".ps1":
-            return ""
-        kwargs: dict[str, Any] = {
-            "stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT,
-            "text": True, "encoding": "utf-8", "errors": "replace", "timeout": VERSION_TIMEOUT,
-        }
-        if os.name == "nt":
-            kwargs["creationflags"] = NO_WINDOW
-        argv = [command, "--version"]
-        if path.suffix.lower() in (".cmd", ".bat"):
-            argv = ["cmd.exe", "/d", "/s", "/c", subprocess.list2cmdline([command, "--version"])]
-        try:
-            result = subprocess.run(argv, **kwargs)
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        line = (result.stdout or "").strip().splitlines()
-        return line[0].strip()[:80] if line else ""
-
     def _install_info(self, spec: dict[str, Any]) -> dict[str, Any]:
         return dict(spec.get("install") or {})
 
-    def _detected(self, spec: dict[str, Any]) -> dict[str, Any] | None:
-        for name in spec["commands"]:
-            path = resolve_agent_executable(name)
-            if path:
-                record = {
-                    "id": spec["id"], "name": spec["name"], "kind": spec["kind"],
-                    "command": path, "args": [str(item) for item in (spec.get("args") or [])],
-                    "enabled": True, "source": "detected", "cwd": "", "env": {},
-                    "icon": spec.get("icon") or spec["id"], "color": spec.get("color") or COLORS[0],
-                    "transports": list(spec["transports"]), "available": True,
-                    "install": self._install_info(spec),
-                }
-                record["version"] = ""
-                return record
-        return None
+    def _installation(self, spec: dict[str, Any], entry: dict[str, Any], shortcut: dict[str, str],
+                      find_cli: Callable[[str], str]) -> dict[str, Any]:
+        agent_id = spec["id"]
+        ide = detect_ide(agent_id) or shortcut.get("ide_path", "")
+        configured = str(entry.get("cli_path") or "")
+        if agent_id == "qoder" and not configured and not entry.get("command"):
+            selected = os.environ.get("TETHER_CODEG_QODER_CLI", "").strip()
+            if Path(selected).is_absolute():
+                configured = selected
+            elif selected in spec["commands"]:
+                configured = find_cli(selected)
+        manual = str(entry.get("command") or "")
+        if manual and not configured:
+            manual = resolve_executable(manual) or manual
+        paths = (configured or manual,) if configured or manual else (
+            find_cli(name) for name in spec["commands"]
+        )
+        cli = next((path for path in paths if path and executable_file(Path(path))
+                    and not self._same_path(path, ide)
+                    and not matches_cli_name(Path(path), ADAPTERS.get(agent_id, ()))), "")
+        if not (cli or configured or manual):
+            cli = shortcut.get("cli_path", "")
+        adapter = next((path for name in ADAPTERS.get(agent_id, ())
+                        if (path := find_cli(name))), "")
+        if manual and matches_cli_name(Path(manual), ADAPTERS.get(agent_id, ())) and executable_file(Path(manual)):
+            adapter = manual
+        command_name = Path(cli).stem if os.name == "nt" else Path(cli).name
+        on_path = bool(cli and self._same_path(cli, resolve_executable(command_name)))
+        return {"cli_path": cli, "ide_path": ide, "adapter_path": adapter, "configurable": agent_id != "dsh",
+                "selected": bool(entry.get("cli_path")), "on_path": on_path}
 
-    def _antigravity_record(self, spec: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _same_path(path: str, other: str) -> bool:
+        return bool(other and os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(other)))
+
+    def _detected(self, spec: dict[str, Any], entry: dict[str, Any], shortcut: dict[str, str],
+                  find_cli: Callable[[str], str]) -> dict[str, Any]:
+        installation = self._installation(spec, entry, shortcut, find_cli)
+        path = installation["cli_path"]
+        record = {
+            "id": spec["id"], "name": spec["name"], "kind": spec["kind"],
+            "command": path, "args": [str(item) for item in (spec.get("args") or [])],
+            "enabled": True, "source": "overridden" if entry.get("cli_path") else "detected" if path else "builtin",
+            "cwd": "", "env": {}, "icon": spec.get("icon") or spec["id"],
+            "color": spec.get("color") or COLORS[0],
+            "transports": list(spec["transports"]), "available": bool(path), "version": "",
+            "install": self._install_info(spec), "installation": installation,
+        }
+        return record
+
+    def _antigravity_record(self, spec: dict[str, Any], entry: dict[str, Any], shortcut: dict[str, str],
+                            find_cli: Callable[[str], str]) -> dict[str, Any]:
         configured = str(entry.get("command") or "")
-        cli_override = str(entry.get("antigravity_cli_path") or (
+        cli_override = str(entry.get("cli_path") or entry.get("antigravity_cli_path") or (
             configured if Path(configured).is_absolute() and is_antigravity_cli(configured) else ""))
         legacy = configured if Path(configured).stem.casefold() == "agy_acp_server" else ""
-        detail = detect_antigravity(cli_override, legacy or resolve_agent_executable("agy_acp_server"))
+        detail = detect_antigravity(cli_override, legacy or find_cli("agy_acp_server"))
+        if not (detail["cli_path"] or cli_override):
+            detail["cli_path"] = find_cli("agy") or shortcut.get("cli_path", "")
+        detail["ide_path"] = detail["ide_path"] or shortcut.get("ide_path", "")
         cli = detail["cli_path"]
         command = cli or detail["legacy_acp_path"]
         return {
@@ -231,6 +254,11 @@ class AgentRegistry:
             "source": "overridden" if cli_override else "detected" if command else "builtin",
             "install": self._install_info(spec),
             "antigravity": detail,
+            "installation": {
+                "cli_path": cli, "ide_path": detail["ide_path"],
+                "adapter_path": detail["legacy_acp_path"], "configurable": True,
+                "selected": bool(cli_override), "on_path": bool(cli and self._same_path(cli, resolve_executable("agy"))),
+            },
         }
 
     def _manual_record(self, agent_id: str, entry: dict[str, Any]) -> dict[str, Any]:
@@ -265,43 +293,35 @@ class AgentRegistry:
             if self._cache is not None and not force and now - self._cache_at < CACHE_TTL:
                 return self._cache
             configured = self._load()
+            shortcuts = read_agent_shortcuts(BUILTINS, IDES)
+            find_cli = partial(resolve_agent_executable, directories=install_bin_dirs())
             records: list[dict[str, Any]] = []
             seen: set[str] = set()
             for spec in BUILTINS:
+                shortcut = shortcuts.get(spec["id"], {})
                 entry = configured.get(spec["id"]) if isinstance(configured.get(spec["id"]), dict) else None
                 if spec["id"] == "antigravity":
-                    record = self._antigravity_record(spec, entry or {})
-                elif entry is not None:
+                    record = self._antigravity_record(spec, entry or {}, shortcut, find_cli)
+                elif entry is not None and entry.get("command"):
                     record = self._manual_record(spec["id"], entry)
                     record["name"] = str(entry.get("name") or spec["name"])
                     record["source"] = "overridden"
                     record["install"] = self._install_info(spec)
+                    record["installation"] = self._installation(spec, entry, shortcut, find_cli)
+                    if entry.get("cli_path"):
+                        record["command"] = record["installation"]["cli_path"]
+                        record["available"] = bool(record["command"])
                 else:
-                    record = self._detected(spec)
-                    if record is None:
-                        record = {
-                            "id": spec["id"], "name": spec["name"], "kind": spec["kind"],
-                            "command": "", "args": [], "enabled": True, "source": "builtin",
-                            "icon": spec.get("icon") or spec["id"], "color": spec.get("color") or COLORS[0],
-                            "transports": list(spec["transports"]), "available": False, "version": "",
-                            "install": self._install_info(spec),
-                        }
+                    record = self._detected(spec, entry or {}, shortcut, find_cli)
                 records.append(record)
                 seen.add(spec["id"])
             for agent_id, entry in configured.items():
                 if agent_id in seen or not isinstance(entry, dict):
                     continue
                 records.append(self._manual_record(agent_id, entry))
-            targets = [item for item in records if item.get("available") and item.get("command")]
-            if targets:
-                with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
-                    versions = list(pool.map(lambda item: self._version(str(item["command"])), targets))
-                for item, version in zip(targets, versions):
-                    item["version"] = "" if ("requires an explicit DSH_HOME" in version
-                                              or version.lower().startswith("error")) else version
             records.sort(key=lambda item: (not item["available"], item["name"].lower()))
             payload = {"agents": records, "path": str(self.path), "kinds": list(KINDS),
-                       "colors": list(COLORS), "home": str(agent_home())}
+                       "colors": list(COLORS), "home": str(agent_home()), "platform": platform}
             self._cache = payload
             self._cache_at = now
             return payload
@@ -369,10 +389,11 @@ class AgentRegistry:
         argv = [str(record["command"])] + [str(item) for item in args] + ["--version"]
         if os.name == "nt" and argv[0].lower().endswith((".cmd", ".bat")):
             argv = ["cmd.exe", "/d", "/s", "/c", subprocess.list2cmdline(argv)]
+        configured = cli_launch_environment(str(record["command"]), os.environ, record.get("env") or {})
         kwargs: dict[str, Any] = {
             "stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT,
             "text": True, "encoding": "utf-8", "errors": "replace", "timeout": 6,
-            "cwd": record.get("cwd") or None, "env": {**os.environ, **(record.get("env") or {})},
+            "cwd": record.get("cwd") or None, "env": {**os.environ, **configured},
         }
         if os.name == "nt":
             kwargs["creationflags"] = NO_WINDOW
@@ -431,26 +452,35 @@ class AgentRegistry:
                 "color": str(args.get("color") or COLORS[0]),
                 "source": "manual",
             }
-            if agent_id == "antigravity" and isinstance(previous, dict) and previous.get("antigravity_cli_path"):
-                configured[agent_id]["antigravity_cli_path"] = previous["antigravity_cli_path"]
+            if isinstance(previous, dict):
+                for key in ("cli_path", "antigravity_cli_path"):
+                    if key in previous:
+                        configured[agent_id][key] = previous[key]
+            self._save(configured)
+            self._cache = None
+        return self.catalog(force=True)
+
+    def bind_cli(self, agent_id: str, path: Path) -> dict[str, Any]:
+        spec = next((item for item in BUILTINS if item["id"] == agent_id), None)
+        if spec is None or agent_id == "dsh":
+            raise ValueError("This agent does not have a selectable CLI")
+        if agent_id == "antigravity":
+            known = is_antigravity_cli(str(path))
+        else:
+            known = matches_cli_name(path, spec["commands"]) and not self._same_path(str(path), detect_ide(agent_id))
+        if not known or not executable_file(path):
+            raise ValueError(f"Select an installed {spec['name']} executable on the target")
+        with self.lock:
+            configured = self._load()
+            record = configured.get(agent_id)
+            entry = dict(record) if isinstance(record, dict) else {}
+            configured[agent_id] = {**entry, "cli_path": str(path)}
             self._save(configured)
             self._cache = None
         return self.catalog(force=True)
 
     def bind_antigravity_cli(self, path: Path) -> dict[str, Any]:
-        candidate = str(path)
-        if (not path.is_absolute() or not is_antigravity_cli(candidate)
-                or not path.is_file() or (os.name != "nt" and not os.access(path, os.X_OK))
-                or not re.fullmatch(r"(?:agy\s+)?v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?", self._version(candidate))):
-            raise ValueError("Select a working Antigravity CLI executable (agy or agy.exe)")
-        with self.lock:
-            configured = self._load()
-            record = configured.get("antigravity")
-            entry = dict(record) if isinstance(record, dict) else {}
-            configured["antigravity"] = {**entry, "antigravity_cli_path": candidate}
-            self._save(configured)
-            self._cache = None
-        return self.catalog(force=True)
+        return self.bind_cli("antigravity", path)
 
     def remove(self, agent_id: str) -> dict[str, Any]:
         with self.lock:

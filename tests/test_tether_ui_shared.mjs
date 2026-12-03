@@ -905,7 +905,7 @@ test('permissions, settings and account share the activity bar footer', () => {
   assert.match(shared, /onClick: onAccount/)
   assert.match(shared, /onPermissions: \(\) => openIndependentPanel\('settings', \{ section: 'permissions', deviceId \}\)/)
   assert.match(shared, /onAppSettings: \(\) => openIndependentPanel\('settings', \{ section: 'general' \}\)/)
-  assert.match(shared, /onAccount: \(\) => openIndependentPanel\('settings', \{ section: 'account' \}\)/)
+  assert.match(shared, /onAccount: \(\) => desktopAuthRequired && !workbenchAuthReady \? loginHub\(\)\s*: openIndependentPanel\('settings', \{ section: 'account' \}\)/)
   assert.match(shared, /openIndependentPanel\('settings', \{ section: 'connection' \}\)/)
   assert.match(shared, /onSectionChange: \(section\) => openIndependentPanel\('settings', \{ section \}\)/)
   assert.doesNotMatch(settingsPanel, /animated: !standalone/)
@@ -954,9 +954,10 @@ test('the network detail panel floats over the canvas instead of resizing it', (
   const detail = shared.slice(shared.indexOf('function NetworkDetailPanel('), shared.indexOf('function NetworkLinksManager('))
   const canvasStart = shared.indexOf("'data-network-canvas': true")
   const canvas = shared.slice(canvasStart, shared.indexOf('deviceContext\n', canvasStart))
-  assert.match(detail, /position: 'absolute', top: 8, right: 8, bottom: 8, width: 'var\(--tether-network-detail-width\)'/)
+  assert.match(detail, /position: 'absolute', top: 8, right: 26, bottom: 26, width: 'var\(--tether-network-detail-width\)'/)
   assert.match(canvas, /position: 'relative'/)
-  assert.match(canvas, /h\(NetworkGraph, \{[\s\S]*?\}\),\s*h\(NetworkDetailPanel/)
+  assert.match(canvas, /visibility: networkListWide \? 'hidden' : 'visible'/)
+  assert.match(canvas, /h\(NetworkGraph, \{[\s\S]*?\}\)\s*\),\s*h\(NetworkDetailPanel/)
   const projection = graph.slice(graph.indexOf('const compact ='), graph.indexOf('const startPan ='))
   const project = new Function('stageSize', 'nodes', 'zoom', 'detailOpen', [
     'const devices = nodes, posZoom = zoom, pan = { x: 0, y: 0 }',
@@ -1266,7 +1267,8 @@ async function mountSettingsWindow(t, { state, policyFor, audit = { status: 200,
     save: () => findPermission((node) => node.type === 'button' && node.children.includes('保存权限')).props,
     hasRoot: (path) => !!findPermission((node) => node.props?.title === path),
     hasCustomMode: () => !!findPermission((node) => node.props?.role === 'radio'
-      && node.props['aria-checked'] && node.props.title === '全盘可读；只写项目根与下列目录'),
+      && node.props['aria-checked'] && settingsElement(node,
+        (child) => child.type === 'strong' && child.children.includes('自定义（仅可写根目录）'))),
     auditLoading: () => !!findPermission((node) => node.children.includes('正在读取审计…')),
     localSyncs: () => appContext.mock.callCount(),
     policiesRead: () => requests.filter(({ method, path }) => method === 'GET' && path.endsWith('/policy')).map(({ path }) => path)
@@ -1337,6 +1339,27 @@ test('a loaded policy fills the form and can be saved while audit is delayed or 
   assert.equal(ui.save().disabled, false)
   await ui.act(() => audit.resolve({ status: 503, body: { error: 'audit unavailable' } }))
   assert.equal(ui.save().disabled, false)
+})
+
+test('target-local policy can be inspected remotely and saved on its own node', async (t) => {
+  const ui = await mountSettingsWindow(t, {
+    state: () => deviceState('LOCAL', 'REMOTE'),
+    policyFor: (id) => ({ mode: 'custom', allowed_roots: ['D:/' + id], management_scope: 'target_local' })
+  })
+  assert.ok(ui.hasCustomMode())
+  assert.ok(ui.hasRoot('D:/REMOTE'))
+  assert.equal(ui.save().disabled, true)
+  await ui.act(() => { void ui.save().onClick() })
+  assert.ok(!ui.requests.some(({ method, path }) => method === 'POST' && path.endsWith('/policy')))
+
+  await ui.updateTarget('LOCAL')
+  assert.equal(ui.save().disabled, false)
+  await ui.act(() => { void ui.save().onClick() })
+  assert.deepEqual(ui.requests.find(({ method, path }) => method === 'POST' && path.endsWith('/policy')), {
+    path: '/api/devices/LOCAL/policy',
+    method: 'POST',
+    body: { mode: 'custom', allowed_roots: ['D:/LOCAL'] }
+  })
 })
 
 test('DSH status capsule stays hidden when logged in without updates and anchors bottom-right with dismiss support', async () => {

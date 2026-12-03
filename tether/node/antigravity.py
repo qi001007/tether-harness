@@ -2,7 +2,7 @@
 
 from pathlib import Path
 import os
-import platform
+from sys import platform
 import shutil
 
 
@@ -13,8 +13,8 @@ def _executable(path: str | Path | None) -> str:
     if not path:
         return ""
     try:
-        file = Path(path).expanduser().resolve()
-        if file.is_file() and (os.name == "nt" or os.access(file, os.X_OK)):
+        file = Path(path).expanduser()
+        if file.is_absolute() and file.is_file() and (os.name == "nt" or os.access(file, os.X_OK)):
             return str(file)
     except (OSError, ValueError):
         pass
@@ -27,8 +27,7 @@ def is_antigravity_cli(path: str) -> bool:
 
 def detect_antigravity(selected: str = "", legacy_acp: str = "") -> dict[str, str]:
     home = Path.home()
-    system = platform.system()
-    if system == "Windows":
+    if platform == "win32":
         local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
         cli_dir = local / "agy" / "bin"
         cli_default = cli_dir / "agy.exe"
@@ -39,7 +38,7 @@ def detect_antigravity(selected: str = "", legacy_acp: str = "") -> dict[str, st
     else:
         cli_dir = home / ".local" / "bin"
         cli_default = cli_dir / "agy"
-        if system == "Darwin":
+        if platform == "darwin":
             ide_candidates = [root / "Antigravity.app" / "Contents" / "MacOS" / name
                               for root in (home / "Applications", Path("/Applications"))
                               for name in ("Antigravity", "Electron")]

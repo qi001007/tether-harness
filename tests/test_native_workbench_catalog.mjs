@@ -521,6 +521,18 @@ test('legacy Codeg prepares about:blank with the private URL, rejects a wrong or
   const bootstrapUrl = 'http://100.64.0.8:4096/token.html?token=private-token&next=%2Fworkspace%3Ftether_home%3D1%26tether_auth_recovery%3D1'
   assert.deepEqual(loaded, [bootstrapUrl, bootstrapUrl])
 
+  const settingsLoads = []
+  assert.equal(await workbench.openCodegSettings('target-1'), opened)
+  const settingsGuest = { session, getURL: () => 'about:blank',
+    async loadURL(url) { settingsLoads.push(new URL(url)) } }
+  await workbench.prepareSettingsGuest(settingsGuest, new URL('/tether-preferences?kind=terminal', opened.endpoint))
+  assert.equal(settingsLoads[0].origin, new URL(opened.endpoint).origin)
+  assert.equal(settingsLoads[0].searchParams.get('next'), '/tether-preferences?kind=terminal')
+  assert.deepEqual(await workbench.prepareGuest(contents), { managed: true, prepared: false })
+  await assert.rejects(workbench.prepareSettingsGuest(settingsGuest,
+    new URL('http://100.64.0.9:4096/tether-preferences?kind=terminal')), /无效的工作台设置入口/)
+  assert.equal(settingsLoads.length, 1)
+
   const requestResults = []
   session.calls.beforeRequest({ url: 'http://100.64.0.8:4096/workspace' }, (result) => requestResults.push(result))
   session.calls.beforeRequest({ url: 'ws://100.64.0.8:4096/socket' }, (result) => requestResults.push(result))

@@ -5,7 +5,7 @@ const { PARTITION_PREFIX, PARTITION_CACHE_SUBDIRS, partitionBudgetReport,
   partitionDirectoryName, partitionHasCredentialEvidence } = require('./data-maintenance')
 const { pathToFileURL } = require('node:url')
 const { Supervisor } = require('./supervisor.js')
-const { createHubNetwork } = require('./hub-network.js')
+const { createHubNetwork, isTransportError } = require('./hub-network.js')
 const { waitForSupervisorStart, waitForLocalNodeApi, getLocalMeshRoute } = require('./startup-readiness.js')
 const { createSftpRelayManager, requiresLocalRelayConsent } = require('./sftp-relay.js')
 const { UpdateService } = require('./update-service.js')
@@ -38,6 +38,7 @@ let appStartedVersion = ''
 try { appStartedVersion = String(JSON.parse(fs.readFileSync(path.join(repoRoot, 'version.json'), 'utf8')).components.app || '') } catch (_) { /* unknown runtime version */ }
 const hubConfigFile = path.join(dataDir, 'hub.json')
 const workbenchLoginStateFile = path.join(dataDir, 'workbench-login-state.json')
+const deviceInventory = require('./device-inventory.js').createDeviceInventory(dataDir)
 const DSH_AUTH_COOKIE_PREFIX = 'dsh-auth'
 migrateLegacyData({ dataDir, candidateMode, dataDirOverride })
 
@@ -187,6 +188,49 @@ function webviewAttachAllowed(params) {
   }
   if (params.partition !== BROWSER_WEBVIEW_PARTITION) return dshViewUrlAllowed(params.src)
   return browserWebviewUrlAllowed(String(params.src || ''))
+}
+
+function settingsGuestUrl(value) {
+  try {
+    const url = new URL(value)
+    if (url.pathname === '/tether-preferences' && !url.hash && !url.username && !url.password
+        && url.searchParams.size === 1 && ['preferences', 'editor', 'delegation', 'terminal'].includes(url.searchParams.get('kind'))) return url
+  } catch (_) { /* controlled by the settings surface */ }
+  return null
+}
+
+function bindSettingsGuest(win) {
+  let attachedUrl
+  win.webContents.on('will-attach-webview', (event, prefs, params) => {
+    attachedUrl = settingsGuestUrl(params.src)
+    if (!attachedUrl || !nativeWorkbench?.allowCodegPreload(params)) {
+      attachedUrl = null
+      event.preventDefault()
+      return
+    }
+    delete prefs.preload
+    Object.assign(prefs, { nodeIntegration: false, nodeIntegrationInSubFrames: false,
+      contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false,
+      allowRunningInsecureContent: false })
+  })
+  win.webContents.on('did-attach-webview', (_event, contents) => {
+    const url = attachedUrl
+    attachedUrl = null
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    if (!url) { contents.stop(); return }
+    const navigation = createSameOriginNavigationGuard(url.href, contents.getURL())
+    contents.on('will-navigate', (event, target) => { if (!navigation.navigate(target)) event.preventDefault() })
+    contents.on('will-redirect', (event, target, _inPlace, mainFrame) => {
+      if (!navigation.redirect(target, mainFrame)) event.preventDefault()
+    })
+    contents.on('did-start-navigation', (_event, target, inPlace, mainFrame) => {
+      if (!inPlace && !navigation.didStart(target, mainFrame)) contents.stop()
+    })
+    setImmediate(() => {
+      if (contents.isDestroyed()) return
+      void nativeWorkbench.prepareSettingsGuest(contents, url).catch(() => { /* host reports load failure */ })
+    })
+  })
 }
 
 try {
@@ -489,7 +533,7 @@ function markPanelRendererReady(win, url) {
   sendPanelWindowOptions(win)
 }
 
-async function openPanelWindow(rawOptions = {}) {
+async function openPanelWindow(rawOptions = {}, sender) {
   if (!uiOrigin) return { ok: false, error: 'UI server is not ready' }
   const requestedKind = String(rawOptions.kind || '').trim()
   const kind = requestedKind === 'permissions' ? 'settings' : requestedKind
@@ -512,14 +556,13 @@ async function openPanelWindow(rawOptions = {}) {
       && panel.applied.deviceId === requested.deviceId
     const minimized = existing.isMinimized()
     const visible = existing.isVisible()
-    if (sameContent && visible && !minimized) return { ok: true, reused: true, unchanged: true }
     if (previous.title !== title) existing.setTitle('Tether · ' + title)
-    if (!shotPath && minimized) existing.restore()
-    if (!shotPath && !isSettings) {
+    if (!shotPath && sender !== existing.webContents) {
+      if (minimized) existing.restore()
       if (!visible) existing.show()
-      const changed = previous.title !== title || previous.section !== requested.section || previous.deviceId !== requested.deviceId
-      if ((changed || minimized || !visible) && !existing.isFocused()) existing.focus()
+      else if (!existing.isFocused()) existing.focus()
     }
+    if (sameContent && visible && !minimized) return { ok: true, reused: true, unchanged: true }
     sendPanelWindowOptions(existing)
     return { ok: true, reused: true }
   }
@@ -571,15 +614,19 @@ async function openPanelWindow(rawOptions = {}) {
     thickFrame: true,
     resizable: true,
     minimizable: true,
-    maximizable: true,
+    maximizable: !isSettings,
+    fullscreenable: !isSettings,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      webviewTag: isSettings,
+      backgroundThrottling: !shotPath
     }
   })
+  if (isSettings) bindSettingsGuest(win)
   win.__tetherPanel = { kind, requested: { title, section: initialSection, deviceId }, applied: null }
   panelWindows.set(kind, win)
   if (!shotPath) win.once('ready-to-show', () => win.show())
@@ -848,11 +895,12 @@ async function createWindow() {
   let theme = 'system'
   try { theme = fs.readFileSync(windowThemeFile, 'utf8').trim() } catch (_) { /* first launch */ }
   const dark = theme === 'dark' || (theme !== 'light' && nativeTheme.shouldUseDarkColors)
+  const openInactive = shotIndex < 0 && env.TETHER_APP_OPEN_INACTIVE === '1'
   mainWindow = new BrowserWindow({
-    show: shotIndex < 0,
+    show: shotIndex < 0 && !openInactive,
     width: 1480,
     height: 920,
-    minWidth: 960,
+    minWidth: 460,
     minHeight: 640,
     title: 'Tether',
     icon: path.join(packaged ? runtimeRoot : repoRoot, 'assets', 'tether-app-s.ico'),
@@ -860,7 +908,7 @@ async function createWindow() {
     frame: false,
     thickFrame: true,
     autoHideMenuBar: true,
-    paintWhenInitiallyHidden: shotIndex >= 0,
+    paintWhenInitiallyHidden: shotIndex >= 0 || openInactive,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -870,6 +918,7 @@ async function createWindow() {
       backgroundThrottling: shotIndex < 0
     }
   })
+  if (openInactive) mainWindow.once('ready-to-show', () => mainWindow?.showInactive())
   bindMainWindowClose(mainWindow)
   // The shared web document is titled "Tether WebUI". Letting it rename the window
   // would make the taskbar and Alt-Tab disagree with the name the installer puts
@@ -1049,11 +1098,13 @@ async function createWindow() {
   if (shotPath) log('shot stage loadURL complete')
 
   if (shotPath) {
+    const settingsDetail = /^settings-(terminal|preferences|editor|delegation)$/.exec(panel)?.[1]
     log('shot stage wait started')
     await new Promise((resolve) => setTimeout(resolve, shotDelay))
     log('shot stage wait complete')
-    if (panel === 'settings') {
-      const opened = await withShotTimeout(openPanelWindow({ kind: 'settings', section: 'general' }), 'open settings panel', 15000)
+    if (panel === 'settings' || panel === 'permissions' || settingsDetail) {
+      const section = panel === 'permissions' ? 'permissions' : settingsDetail === 'delegation' ? 'workspace' : 'general'
+      const opened = await withShotTimeout(openPanelWindow({ kind: 'settings', section }), 'open settings panel', 15000)
       if (!opened.ok) throw new Error('Could not load the offscreen settings panel')
       await new Promise((resolve) => setTimeout(resolve, shotPanelDelay))
     } else if (panel) {
@@ -1064,6 +1115,25 @@ async function createWindow() {
     const shotWindow = settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow : mainWindow
     if (shotWindow.isVisible()) throw new Error('Screenshot window must remain hidden')
     log('shot surface ' + (shotWindow === mainWindow ? 'main' : 'settings') + ' visible=false')
+    if (settingsDetail) {
+      const selector = '[data-agent-settings-kind="' + settingsDetail + '"]'
+      const entered = await shotWindow.webContents.executeJavaScript(`(() => {
+        const button = document.querySelector(${JSON.stringify(selector)})
+        button?.click()
+        return !!button
+      })()`)
+      if (!entered) throw new Error('Could not open the offscreen settings detail')
+      await withShotTimeout(shotWindow.webContents.executeJavaScript(`new Promise(resolve => {
+        const check = () => {
+          const pane = document.querySelector('[data-agent-settings-detail]')
+          const guest = pane?.querySelector('webview, iframe')
+          const settled = pane?.querySelector('[role="alert"]') || guest?.style.visibility === 'visible'
+          if (settled && Number(getComputedStyle(pane).opacity) >= 0.99) resolve()
+          else requestAnimationFrame(check)
+        }
+        check()
+      })`), 'settings detail paint', 25000)
+    }
     if (row) {
       await shotWindow.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.title === ${JSON.stringify(row)}); if (b) b.click(); return !!b })()`)
       await new Promise((resolve) => setTimeout(resolve, 2000))
@@ -1203,7 +1273,15 @@ async function controllerFetch(input, init = {}) {
   return workbenchLoginSession.fetch(target.toString(), { ...init, headers, credentials: 'include', redirect: 'error' })
 }
 async function validateControllerSession(fetcher) {
-  const response = await fetcher(new URL('/api/auth/me', trustedControllerOrigin()).toString(), { cache: 'no-store' })
+  let response
+  try {
+    response = await fetcher(new URL('/api/auth/me', trustedControllerOrigin()).toString(), { cache: 'no-store' })
+  } catch (error) {
+    if (isTransportError(error) || error?.code === 'OIDC_REFRESH_UNAVAILABLE') {
+      return { authenticated: false, identityUnbound: false, retryable: true }
+    }
+    throw error
+  }
   if (!response.ok) {
     let code = ''
     try { const body = await response.json(); code = String(body?.detail?.code || '') } catch (_) { /* retain auth state only */ }
@@ -1219,28 +1297,13 @@ async function refreshWorkbenchAuthStatus() {
 async function readWorkbenchAuthStatus() {
   const oidcStatus = await oidcAuth.ensureSession()
   if (oidcStatus && oidcStatus.state === 'retryable') {
-    controllerAuthMode = ''
     return { authenticated: false, identityUnbound: false, retryable: true, source: 'oidc' }
   }
   if (!oidcStatus || oidcStatus.state !== 'authenticated') controllerAuthMode = ''
   const allowLegacyFallback = readHubConfig().desktopAuthMode !== 'oidc'
   if (oidcStatus && oidcStatus.state === 'authenticated' && oidcAuthorizationHeader()) {
-    let result
-    try { result = await validateControllerSession((url, init) => oidcAuth.fetch(url, init)) } catch (error) {
-      if (error && error.code === 'OIDC_REFRESH_UNAVAILABLE') {
-        controllerAuthMode = ''
-        return { authenticated: false, identityUnbound: false, retryable: true, source: 'oidc' }
-      }
-      if (error instanceof TypeError && error.message === 'fetch failed') {
-        controllerAuthMode = ''
-        return { authenticated: false, identityUnbound: false, retryable: true, source: 'oidc' }
-      }
-      throw error
-    }
-    if (result.retryable) {
-      controllerAuthMode = ''
-      return { ...result, source: 'oidc' }
-    }
+    const result = await validateControllerSession((url, init) => oidcAuth.fetch(url, init))
+    if (result.retryable) return { ...result, source: 'oidc' }
     if (result.authenticated || result.identityUnbound) {
       controllerAuthMode = 'oidc'
       setDesktopAuthMode('oidc')
@@ -1254,6 +1317,7 @@ async function readWorkbenchAuthStatus() {
     const result = await validateControllerSession((url, init = {}) => hubNetwork.fetch(url, {
       ...init, headers: { ...(init.headers || {}), Authorization: 'Bearer ' + legacyUserToken }, credentials: 'omit', redirect: 'error'
     }))
+    if (result.retryable) return { ...result, source: 'legacy-bearer' }
     if (result.authenticated) {
       controllerAuthMode = 'legacy-bearer'
       workbenchBindingPending = false
@@ -1270,6 +1334,7 @@ async function readWorkbenchAuthStatus() {
       workbenchBindingPending = false
       return { authenticated: false, identityUnbound: false }
     }
+    if (result.retryable) return { ...result, source: 'legacy-cookie' }
     if (result.authenticated) {
       controllerAuthMode = 'legacy-cookie'
       workbenchBindingPending = false
@@ -1384,13 +1449,26 @@ function startHubEvents() {
     } catch (_) { /* ignore keepalive and malformed messages */ }
   }
 }
+function publishWorkbenchLogin(result, exceptSender) {
+  for (const win of [mainWindow, panelWindows.get('settings')]) {
+    if (win && !win.isDestroyed() && win.webContents !== exceptSender) win.webContents.send('tether:workbench-login-result', result)
+  }
+}
 async function completeWorkbenchLogin(actorId) {
   await setWorkbenchActor(actorId)
   workbenchBindingPending = false
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('tether:workbench-login-result', {
-      state: 'authenticated', localEnrollmentAvailable: canEnrollLocalDevice()
-    })
+  publishWorkbenchLogin({ state: 'authenticated', localEnrollmentAvailable: canEnrollLocalDevice() })
+}
+async function confirmWorkbenchLogin() {
+  setDesktopAuthMode('oidc')
+  const result = await refreshWorkbenchAuthStatus()
+  if (result.authenticated) return completeWorkbenchLogin(result.user.user_id)
+  if (result.identityUnbound) {
+    workbenchBindingPending = true
+    publishWorkbenchLogin({ state: 'identity_unbound' })
+  } else {
+    publishWorkbenchLogin(result.retryable ? { state: 'checking' }
+      : { state: 'closed', error: '身份验证已完成，Hub 未接受此账号。' })
   }
 }
 async function openWorkbenchLogin() {
@@ -1399,56 +1477,50 @@ async function openWorkbenchLogin() {
   workbenchBindingPending = false
   try {
     const login = await oidcAuth.beginLogin()
-    void login.completion.then(async () => {
-      setDesktopAuthMode('oidc')
-      const result = await refreshWorkbenchAuthStatus()
-      if (result.authenticated) await completeWorkbenchLogin(result.user.user_id)
-      else if (result.identityUnbound && mainWindow && !mainWindow.isDestroyed()) {
-        workbenchBindingPending = true
-        mainWindow.webContents.send('tether:workbench-login-result', { state: 'identity_unbound' })
-      } else if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('tether:workbench-login-result', { state: 'closed', error: 'Casdoor 登录已完成，但 Hub 未确认登录状态。' })
-      }
-    }).catch((error) => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('tether:workbench-login-result', { state: 'closed', error: safeLoginError(error) })
-    })
+    void login.completion.then(confirmWorkbenchLogin).catch((error) =>
+      publishWorkbenchLogin({ state: 'closed', error: safeLoginError(error) }))
     return { ok: true, state: 'login_started' }
   } catch (error) {
     return { ok: false, error: String(error && error.message || error || '桌面登录未完成') }
   }
 }
-async function openWorkbenchDeviceLogin({ writeResultToStdout = false } = {}) {
+let hubSignInPopup = null
+async function openWorkbenchDeviceLogin({ writeResultToStdout = false, parent } = {}) {
   if (!oidcAuth) return { ok: false, error: '桌面身份认证不可用' }
+  if (parent && hubSignInPopup) { hubSignInPopup.show(); return { ok: true, state: 'device_login_started' } }
   await startupAuth
   workbenchBindingPending = false
   try {
     const login = await oidcAuth.beginDeviceLogin(({ userCode, verificationUri, expiresIn }) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('tether:workbench-login-result', { state: 'device_code', userCode, verificationUri })
-      }
+      if (!parent) publishWorkbenchLogin({ state: 'device_code', userCode, verificationUri })
       if (writeResultToStdout) {
         try { process.stdout.write(JSON.stringify({ verification_uri: verificationUri, user_code: userCode, expires_in: expiresIn }) + '\n') } catch (_) { /* output is optional in GUI launches */ }
       }
     })
-    void login.completion.then(async () => {
-      setDesktopAuthMode('oidc')
-      const result = await refreshWorkbenchAuthStatus()
-      if (result.authenticated) await completeWorkbenchLogin(result.user.user_id)
-      else if (result.identityUnbound && mainWindow && !mainWindow.isDestroyed()) {
-        workbenchBindingPending = true
-        mainWindow.webContents.send('tether:workbench-login-result', { state: 'identity_unbound' })
-      } else if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('tether:workbench-login-result', { state: 'closed', error: 'Casdoor 登录已完成，但 Hub 未确认登录状态。' })
-      }
-    }).catch((error) => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('tether:workbench-login-result', { state: 'closed', error: safeLoginError(error) })
-    })
+    let popup = null
+    let settled = false
+    void login.completion.finally(() => {
+      settled = true
+      if (hubSignInPopup === popup) hubSignInPopup = null
+      popup?.close()
+    }).then(confirmWorkbenchLogin).catch((error) =>
+      publishWorkbenchLogin({ state: 'closed', error: safeLoginError(error) }))
+    if (parent) {
+      try {
+        popup = await openAgentAuthorization({ BrowserWindow, session, dialog, shell, parent,
+          dark: nativeTheme.shouldUseDarkColors, hubIssuer: env.TETHER_OIDC_ISSUER || DEFAULT_OIDC_ISSUER,
+          proxySettings: hubNetwork.windowProxySettings() }, login.verificationUri, { agentId: 'tether', onCancel: login.cancel })
+        if (settled) popup.close()
+        else hubSignInPopup = popup
+      } catch (error) { login.cancel(); throw error }
+    }
     return { ok: true, state: 'device_login_started' }
   } catch (error) {
     return { ok: false, error: String(error && error.message || error || '设备码登录未能启动') }
   }
 }
-handleTrusted('tether:workbench-login', openWorkbenchLogin)
+handleTrusted('tether:workbench-login', (event) =>
+  openWorkbenchDeviceLogin({ parent: BrowserWindow.fromWebContents(event.sender) || mainWindow }))
 handleTrusted('tether:workbench-auth-status', refreshWorkbenchAuthStatus, () => ({ authenticated: false }))
 handleTrusted('tether:workbench-bind-legacy', async (_event, credentials) => {
   if (!workbenchBindingPending || !workbenchLoginSession) {
@@ -1516,7 +1588,7 @@ handleTrusted('tether:hub-events-unsubscribe', () => {
   closeHubEvents()
   return { ok: true }
 }, () => ({ ok: false }))
-handleTrusted('tether:workbench-logout', async () => {
+handleTrusted('tether:workbench-logout', async (event) => {
   await startupAuth
   setDesktopAuthMode('oidc')
   let actorId = workbenchActorId
@@ -1533,7 +1605,9 @@ handleTrusted('tether:workbench-logout', async () => {
   legacyUserToken = ''
   await oidcAuth.logout()
   if (workbenchLoginSession) await workbenchLoginSession.clearStorageData()
-  return { state: cleanupOk ? 'logged_out' : 'revocation_pending' }
+  const result = { state: cleanupOk ? 'logged_out' : 'revocation_pending' }
+  publishWorkbenchLogin(result, event.sender)
+  return result
 }, () => ({ state: 'error' }))
 handleTrusted('tether:workbench-catalog', async (_event, targetId) => {
   try { return await nativeWorkbench.catalog(targetId) }
@@ -1547,6 +1621,7 @@ handleTrusted('tether:workbench-catalog', async (_event, targetId) => {
   }
 }, () => ({ ok: false }))
 handleTrusted('tether:workbench-open', async (_event, targetId, serviceId) => nativeWorkbench.open(targetId, serviceId), () => ({ ok: false }))
+handleTrusted('tether:workbench-open-codeg-settings', (_event, targetId) => nativeWorkbench.openCodegSettings(targetId))
 function operatorAuthorization(event, targetId) {
   const parent = BrowserWindow.fromWebContents(event.sender)
   return (url, options) => openAgentAuthorization({ BrowserWindow, session, dialog, shell, parent,
@@ -1666,6 +1741,7 @@ handleTrusted('tether:hub-request', async (_event, request) => {
     && ['/fs/', '/workspaces', '/drives', '/policy', '/audit', '/dsh/sessions', '/dsh/workspaces/register', '/dsh/live/']
       .some((route) => route.endsWith('/') ? localRest.startsWith(route) : (localRest === route || localRest.startsWith(route + '/')))
   if (localEligible && localNode.hasLocalNodeApi() && localNode.consolePort && localNode.localApiToken) {
+    const localActor = workbenchActorId
     try {
       const localRes = await fetch('http://127.0.0.1:' + localNode.consolePort + target.pathname + target.search, {
         method,
@@ -1682,6 +1758,9 @@ handleTrusted('tether:hub-request', async (_event, request) => {
       let localBody = null
       if (localText) { try { localBody = JSON.parse(localText) } catch (_) { localBody = { error: 'invalid_json_response' } } }
       if (!(localRes.status === 400 && localBody?.detail?.code === 'trusted_hub_required')) {
+        if (localRest === '/fs/hardware_info' && localRes.ok && localActor && localActor === workbenchActorId) {
+          deviceInventory(target.origin, localActor).save(localNode.device, localBody, request.body?.refresh)
+        }
         return { status: localRes.status, body: localBody }
       }
     } catch (_) { /* fall back to Hub controllerFetch if local loopback transiently unreachable */ }
@@ -1697,6 +1776,13 @@ handleTrusted('tether:hub-request', async (_event, request) => {
   const text = await response.text()
   let body = null
   if (text) { try { body = JSON.parse(text) } catch (_) { body = { error: 'invalid_json_response' } } }
+  if (response.ok && actorId === workbenchActorId && target.origin === trustedControllerOrigin()) {
+    if (decodedPath === '/api/state' && body?.user?.user_id === actorId && Array.isArray(body.devices)) {
+      deviceInventory(target.origin, actorId).attach(body.devices)
+    }
+    const match = /^\/api\/devices\/([^/]+)\/fs\/hardware_info$/.exec(decodedPath)
+    if (match) deviceInventory(target.origin, actorId).save(match[1], body, request.body?.refresh)
+  }
   return { status: response.status, body }
 }, () => ({ status: 401, body: { error: 'untrusted_ipc_caller' } }))
 handleTrusted('tether:app-info', () => ({
@@ -1859,6 +1945,7 @@ handleTrusted('tether:window-control', (_event, action) => {
     return { ok: true, maximized: targetWindow.isMaximized(), visible: targetWindow.isVisible() }
   }
   if (action === 'toggle-maximize') {
+    if (targetWindow.__tetherPanel?.kind === 'settings') return { ok: false }
     if (targetWindow.isMaximized()) targetWindow.unmaximize()
     else targetWindow.maximize()
     return { ok: true, maximized: targetWindow.isMaximized(), visible: targetWindow.isVisible() }
@@ -1874,7 +1961,7 @@ handleTrusted('tether:window-control', (_event, action) => {
   }
   return { ok: false }
 }, () => ({ ok: false }))
-handleTrusted('tether:panel-window-open', (_event, options) => openPanelWindow(options || {}), () => ({ ok: false }))
+handleTrusted('tether:panel-window-open', (event, options) => openPanelWindow(options || {}, event.sender), () => ({ ok: false }))
 handleTrusted('tether:panel-window-close', (_event, kind) => closePanelWindow(kind), () => ({ ok: false }))
 handleTrusted('tether:services', () => supervisor.snapshot())
 handleTrusted('tether:probe-services', () => supervisor.probe())

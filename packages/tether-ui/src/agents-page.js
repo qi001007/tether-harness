@@ -26,11 +26,14 @@ const NATIVE_DSH_REQUEST = 'tether:native-dsh'
 const NATIVE_DSH_REPLY = 'tether:native-dsh-reply'
 const NODE_CLI_REQUEST = 'tether:node-cli-catalog'
 const NODE_CLI_REPLY = 'tether:node-cli-catalog-reply'
-const NODE_CLI_FIELDS = { list: [], open: ['agentId', 'cwd', 'folderId'], reopen: ['terminalId', 'folderId'],
-  bind_antigravity: ['path'] }
-function isAntigravityCliPath(path) {
+const NODE_CLI_FIELDS = { list: ['fresh'], open: ['agentId', 'cwd', 'folderId'], reopen: ['terminalId', 'folderId'],
+  bind_antigravity: ['path'], bind_cli: ['agentId', 'path'] }
+function isTargetExecutablePath(path) {
   return typeof path === 'string' && path.length <= 4096 && !path.includes('\0')
-    && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path) && /[\\/]agy(?:\.exe)?$/i.test(path)
+    && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path)
+}
+function isAntigravityCliPath(path) {
+  return isTargetExecutablePath(path) && /[\\/]agy(?:\.exe)?$/i.test(path)
 }
 const NODE_CLI_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const NATIVE_DSH_FIELDS = {
@@ -95,7 +98,7 @@ export function readCodegEditorPreferences() {
   } catch (_) { return null }
 }
 
-function receiveCodegEditorPreferences(raw, initial, source) {
+export function receiveCodegEditorPreferences(raw, initial, source) {
   const editorPreferences = parseCodegEditorPreferences(raw)
   if (!editorPreferences) return
   const current = readCodegEditorPreferences()
@@ -534,7 +537,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     }
   }
   // An open tether:pick-folder request from the embedded Codeg page:
-  // { id, mode: 'iframe' | 'webview', source, kind: 'folder' | 'file', multiple }.
+  // { id, mode: 'iframe' | 'webview', source, kind: 'folder' | 'file', multiple, cliPathInput }.
   // The reply goes back over the same channel the request came from — a frame's
   // postMessage, or a window message dispatched inside the webview guest.
   const [folderPick, setFolderPick] = React.useState(null)
@@ -1092,12 +1095,13 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       if (data && data.type === 'tether:open-herdr') openHerdr(data.cwd, data.agent_type)
       if (data && data.type === 'tether:pick-folder') {
         const id = String((data && data.id) || '')
-        if (/^[0-9a-f-]{36}$/i.test(id)) {
+        const cliPathInput = data.purpose === 'agent-cli' && data.kind === 'file' && data.multiple !== true
+        if (/^[0-9a-f-]{36}$/i.test(id) && (data.purpose === undefined || cliPathInput)) {
           setFolderPick({
             id, mode: 'iframe', source: event.source || null, guest: null,
             deviceId: device, openRevision: codegOpenRevisionValue,
             kind: data.kind === 'file' ? 'file' : 'folder',
-            multiple: data.multiple === true
+            multiple: data.multiple === true, cliPathInput
           })
         }
       }
@@ -1136,6 +1140,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
           frame.contentWindow.postMessage({
             type: 'tether:host-capabilities',
             sessionRestoreBridge: true,
+            agentCliPathPicker: true,
           }, origin)
         } catch (_) {}
       }
@@ -1307,9 +1312,10 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         const postToTarget = codegScopeRef.current.post
         let data
         if (nodeCli && command === 'list') {
-          const catalog = await postToTarget(base + 'agents_catalog', { fresh: false }, pinnedBase)
+          const catalog = await postToTarget(base + 'agents_catalog', { fresh: safeArgs.fresh === true }, pinnedBase)
           if (!current()) return
           cliProjection = new Map()
+          const platform = ['win32', 'darwin', 'linux'].includes(catalog?.platform) ? catalog.platform : undefined
           if (Array.isArray(catalog?.agents)) {
             for (const row of catalog.agents) {
               if (!row || typeof row.id !== 'string' || !NODE_CLI_ID.test(row.id)
@@ -1323,16 +1329,40 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
                 && isAntigravityCliPath(row.command) && Array.isArray(row.args) && row.args.length === 0
                 ? { cli_path: row.command, ide_path: '', legacy_acp_path: '', install_dir: '', read_only: true }
                 : null
+              const discovered = row.installation && typeof row.installation === 'object'
+                ? {
+                    ...Object.fromEntries(['cli_path', 'ide_path', 'adapter_path'].map((key) => [
+                      key, isTargetExecutablePath(row.installation[key]) ? row.installation[key] : ''
+                    ])),
+                    configurable: row.installation.configurable === true,
+                    selected: row.installation.selected === true,
+                    on_path: row.installation.on_path === true
+                  }
+                : null
               cliProjection.set(row.id, {
                 id: row.id, name: row.name.slice(0, 128),
-                available: row.available === true && row.enabled !== false && (!details || !!details.cli_path),
-                ...(details ? { antigravity: details } : {})
+                available: row.available === true && row.enabled !== false
+                  && (!details || !!details.cli_path) && (!discovered || !!discovered.cli_path),
+                ...(details ? { antigravity: details } : {}),
+                ...(row.id === 'dsh' && row.source === 'service' ? { nativeWorkbench: true } : {}),
+                ...(discovered ? { installation: discovered } : {}),
+                ...(platform ? { platform } : {})
               })
             }
           }
           cliProjectionRevision = revision
           cliProjectionBase = pinnedBase
           data = [...cliProjection.values()]
+        } else if (nodeCli && command === 'bind_cli') {
+          const { agentId, path } = safeArgs
+          const agent = cliProjectionRevision === revision && cliProjectionBase === pinnedBase
+            ? cliProjection.get(agentId) : undefined
+          if (!agent?.installation?.configurable || !isTargetExecutablePath(path)) {
+            throw new Error('请选择当前目标设备上的 Agent 可执行文件。')
+          }
+          await postToTarget(base + 'agents_cli_path', { id: agent.id, path }, pinnedBase)
+          if (!current()) return
+          data = { saved: true }
         } else if (nodeCli && command === 'bind_antigravity') {
           const { path } = safeArgs
           if (!isAntigravityCliPath(path)) {
@@ -2063,21 +2093,25 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         // else can ride in on the hash.
         const pickKind = params.get('pick_kind')
         const pickMultiple = params.get('pick_multiple')
+        const pickPurpose = params.get('pick_purpose')
+        const cliPathInput = pickPurpose === 'agent-cli' && pickKind === 'file' && pickMultiple === null
         const extraKeys = actionKeys.split(',').filter((key) => key !== ''
           && key !== 'tether_action' && key !== 'request_id'
-          && key !== 'pick_kind' && key !== 'pick_multiple')
+          && key !== 'pick_kind' && key !== 'pick_multiple' && key !== 'pick_purpose')
         const validFolderPick = requestIds.length === 1
           && extraKeys.length === 0
           && params.getAll('tether_action').length === 1
           && (pickKind === null || pickKind === 'folder' || pickKind === 'file')
           && (pickMultiple === null || pickMultiple === '1')
+          && params.getAll('pick_purpose').length <= 1
+          && (pickPurpose === null || cliPathInput)
           && /^[0-9a-f-]{36}$/i.test(requestId)
         if (validFolderPick) {
           const request = {
             id: requestId, mode: 'webview', source: null, guest,
             deviceId: device, openRevision: codegOpenRevisionValue,
             kind: pickKind === 'file' ? 'file' : 'folder',
-            multiple: pickMultiple === '1'
+            multiple: pickMultiple === '1', cliPathInput
           }
           setFolderPick((current) => current && current.id === requestId ? current : request)
         }
@@ -2122,6 +2156,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       herdrInstalled: !!herdrInstalled,
       agentAccountsBridge: true,
       sessionRestoreBridge: true,
+      agentCliPathPicker: true,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
       ...(extensionsOverview ? { extensionsOverview } : {}),
     }
@@ -2131,6 +2166,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       herdrInstalled: !!herdrInstalled,
       agentAccountsBridge: true,
       sessionRestoreBridge: true,
+      agentCliPathPicker: true,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
       ...(extensionsOverview ? { extensionsOverview } : {}),
     }
@@ -2294,6 +2330,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
               herdrInstalled: !!herdrInstalled,
               agentAccountsBridge: true,
               sessionRestoreBridge: true,
+              agentCliPathPicker: true,
               ...(magpieStatus ? { magpie: magpieStatus } : {}),
               ...(extensionsOverview ? { extensionsOverview } : {}),
             }, origin)
@@ -2580,6 +2617,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       key: folderPick.id, React, C, Glyph, api, post, device: folderPick.deviceId || device,
       kind: folderPick.kind === 'file' ? 'file' : 'folder',
       multiple: folderPick.multiple === true,
+      cliPathInput: folderPick.cliPathInput === true,
       onDone: closeFolderPick
     }) : null)
 }

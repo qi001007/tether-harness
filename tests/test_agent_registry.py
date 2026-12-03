@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from types import SimpleNamespace
 
@@ -25,7 +26,9 @@ def test_catalog_lists_builtins_and_manual_agents(tmp_path) -> None:
     assert record["source"] == "manual"
     assert record["available"] is True
     assert record["transports"] == ["terminal"]
-    assert record["version"].lower().startswith("python")
+    assert record["version"] == ""
+    tested = registry.test("python-worker")
+    assert tested["ok"] is True and tested["output"].lower().startswith("python")
 
     removed = registry.remove("python-worker")
     assert "python-worker" not in {item["id"] for item in removed["agents"]}
@@ -61,8 +64,7 @@ def test_antigravity_distinguishes_ide_legacy_acp_and_native_cli(tmp_path, monke
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.delenv("TETHER_CODEG_ANTIGRAVITY_CLI", raising=False)
-    monkeypatch.setattr(antigravity.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(AgentRegistry, "_version", lambda _self, _path: "1.5.21")
+    monkeypatch.setattr(antigravity, "platform", "win32")
     ide.parent.mkdir(parents=True)
     ide.touch(mode=0o700)
     registry = AgentRegistry(tmp_path / "node")
@@ -74,7 +76,7 @@ def test_antigravity_distinguishes_ide_legacy_acp_and_native_cli(tmp_path, monke
 
     legacy.touch(mode=0o700)
     monkeypatch.setattr("tether.node.agent_registry.resolve_agent_executable",
-                        lambda name: str(legacy) if name == "agy_acp_server" else "")
+                        lambda name, **_: str(legacy) if name == "agy_acp_server" else "")
     record = registry.get("antigravity")
     assert record["transports"] == ["acp"]
     assert not record["antigravity"]["cli_path"]
@@ -92,7 +94,7 @@ def test_antigravity_distinguishes_ide_legacy_acp_and_native_cli(tmp_path, monke
     custom.touch(mode=0o700)
     registry.bind_antigravity_cli(custom)
     assert AgentRegistry(registry.path.parent).get("antigravity")["command"] == str(custom)
-    with pytest.raises(ValueError, match="Antigravity CLI"):
+    with pytest.raises(ValueError, match="Google Antigravity executable"):
         registry.bind_antigravity_cli(ide)
 
 
@@ -111,3 +113,144 @@ def test_project_terminal_uses_antigravity_cli_without_the_acp_argument(tmp_path
     with pytest.raises(FsError, match="needs Antigravity CLI"):
         fs._op_terminal_start({"agent": "antigravity", "cwd": str(tmp_path)})
     assert len(starts) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows to create real shell links")
+def test_windows_agent_shortcuts_are_local_and_never_executed(tmp_path, monkeypatch) -> None:
+    import json
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    from tether.node import agent_registry, agent_shortcuts
+
+    desktop = tmp_path / "Desktop"
+    common = tmp_path / "Public Desktop"
+    programs = tmp_path / "Programs"
+    vendor = programs / "Google"
+    custom = tmp_path / "Nonstandard Agent Install"
+    for folder in (desktop, common, vendor, custom):
+        folder.mkdir(parents=True)
+    sysroot = Path(os.environ["SystemRoot"])
+    interpreter = sysroot / "System32" / "where.exe"
+    cli = custom / "agy.exe"
+    ide = custom / "Antigravity.exe"
+    copilot = custom / "copilot.exe"
+    codex = custom / "codex.exe"
+    shell = sysroot / "System32" / "cmd.exe"
+    for executable in (cli, ide, copilot, codex):
+        shutil.copyfile(interpreter, executable)
+    link_files = {
+        desktop / "Google Antigravity.lnk": (ide, ""),
+        vendor / "Antigravity CLI.lnk": (cli, ""),
+        common / "Github Copilot CLI.lnk": (copilot, "--version"),
+        desktop / "Copilot.lnk": (copilot, ""),
+        common / "Codex CLI.lnk": (shell, ""),
+        desktop / "Codex.lnk": (codex, ""),
+    }
+    command = r'''
+$ErrorActionPreference = 'Stop'
+$reader = New-Object -ComObject WScript.Shell
+foreach ($item in (ConvertFrom-Json ([Console]::In.ReadToEnd()))) {
+    $link = $reader.CreateShortcut($item.path)
+    $link.TargetPath = $item.target
+    $link.Arguments = $item.args
+    $link.Save()
+}
+'''
+    powershell = sysroot / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    subprocess.run(
+        [str(powershell), "-NoProfile", "-NonInteractive", "-Command", command],
+        input=json.dumps([{"path": str(p), "target": str(target), "args": args}
+                          for p, (target, args) in link_files.items()]),
+        text=True, encoding="utf-8", check=True, timeout=10,
+        creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True,
+    )
+    assert all(path.is_file() for path in link_files)
+
+    def forbid_process(*_args, **_kwargs):
+        pytest.fail("shortcut discovery or path binding attempted to start a process")
+
+    monkeypatch.setattr(subprocess, "Popen", forbid_process)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Unused Local"))
+    monkeypatch.delenv("TETHER_CODEG_ANTIGRAVITY_CLI", raising=False)
+    monkeypatch.setattr(agent_registry, "resolve_agent_executable", lambda _name, **_: "")
+    monkeypatch.setattr(agent_registry, "detect_ide", lambda _id: "")
+    monkeypatch.setattr(agent_shortcuts, "_shortcut_folders",
+                        lambda: ((desktop, False), (common, False), (programs, True)))
+    registry = AgentRegistry(tmp_path / "node")
+    records = {row["id"]: row for row in registry.catalog(force=True)["agents"]}
+    assert records["antigravity"]["installation"]["cli_path"] == str(cli)
+    assert records["antigravity"]["installation"]["ide_path"] == str(ide)
+    assert records["codex"]["installation"]["ide_path"] == str(codex)
+    assert records["codex"]["installation"]["cli_path"] == ""
+    assert records["copilot"]["installation"]["cli_path"] == ""
+    assert agent_shortcuts._fixed_local_file(Path(r"\\example.invalid\public\copilot.exe")) is None
+    assert agent_shortcuts._fixed_local_file(Path("https://example.invalid/copilot.exe")) is None
+    assert records["antigravity"]["version"] == ""
+
+    # A user can still explicitly select an already installed native executable.
+    registry.bind_cli("copilot", copilot)
+    record = registry.get("copilot")
+    assert record["installation"]["cli_path"] == str(copilot)
+    assert record["installation"]["selected"] is True
+
+
+def test_known_install_and_binding_do_not_run_detected_programs(tmp_path, monkeypatch) -> None:
+    from tether.node import agent_registry
+
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("TETHER_AGENT_HOME", str(tmp_path / "agent-home"))
+    normal = tmp_path / "normal-install" / "bin"
+    normal.mkdir(parents=True)
+    extension = ".exe" if os.name == "nt" else ""
+    installed = normal / ("copilot" + extension)
+    installed.touch(mode=0o700)
+    monkeypatch.setattr(agent_registry, "install_bin_dirs", lambda: (normal,))
+    monkeypatch.setattr(agent_registry, "resolve_executable", lambda _: "")
+
+    def fail_if_run(*_args, **_kwargs):
+        pytest.fail("locating or binding a file must not run a program")
+
+    monkeypatch.setattr(agent_registry.subprocess, "run", fail_if_run)
+    registry = AgentRegistry(tmp_path / "node")
+    detected = registry.get("copilot")
+    assert detected["available"] is True
+    assert detected["installation"]["cli_path"] == str(installed)
+    assert detected["kind"] == "cli" and detected["transports"] == ["terminal"]
+    assert detected["version"] == ""
+
+    override = tmp_path / ("copilot" + extension)
+    override.touch(mode=0o700)
+    registry.save({"id": "copilot", "command": str(installed), "name": "My Copilot",
+                   "env": {"TEST_EXISTING_SETTING": "keep"}, "enabled": False})
+    registry.bind_cli("copilot", override)
+    bound = AgentRegistry(registry.path.parent).get("copilot")
+    assert bound["installation"]["cli_path"] == str(override)
+    assert bound["installation"]["selected"] is True
+    assert bound["env"] == {"TEST_EXISTING_SETTING": "keep"} and bound["enabled"] is False
+    assert bound["name"] == "My Copilot"
+    with pytest.raises(ValueError, match="executable"):
+        registry.bind_cli("codex", installed)
+
+
+def test_detected_ide_and_standalone_adapter_do_not_become_terminal_commands(tmp_path, monkeypatch) -> None:
+    from tether.node import agent_registry
+
+    extension = ".exe" if os.name == "nt" else ""
+    ide = tmp_path / ("codex" + extension)
+    adapter = tmp_path / ("codex-acp" + extension)
+    ide.touch(mode=0o700)
+    adapter.touch(mode=0o700)
+    monkeypatch.setattr(agent_registry, "detect_ide", lambda agent: str(ide) if agent == "codex" else "")
+    monkeypatch.setattr(agent_registry, "resolve_agent_executable",
+                        lambda name, **_: {"codex": str(ide), "codex-acp": str(adapter)}.get(name, ""))
+    registry = AgentRegistry(tmp_path / "node")
+    record = registry.get("codex")
+    assert record["installation"] == {"cli_path": "", "ide_path": str(ide), "adapter_path": str(adapter),
+                                       "configurable": True, "selected": False, "on_path": False}
+    assert record["available"] is False and record["command"] == ""
+    for wrong_file in (ide, adapter):
+        with pytest.raises(ValueError, match="executable"):
+            registry.bind_cli("codex", wrong_file)

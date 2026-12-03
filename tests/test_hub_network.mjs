@@ -46,6 +46,18 @@ test('auto uses detected proxy first and keeps direct out of the first request',
   assert.deepEqual(calls, ['proxy'])
 })
 
+test('a required proxy accepts an identity response slower than the auto route probe', async () => {
+  const { network, calls } = fixture({ mode: 'proxy', proxied: async (_url, { signal }) => {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 2150)
+      signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason) }, { once: true })
+    })
+    return new Response('verified')
+  } })
+  assert.equal(await (await network.fetch(hub)).text(), 'verified')
+  assert.deepEqual(calls, ['proxy'])
+})
+
 test('auto falls back to direct after proxy transport failure and uses direct in its window', async () => {
   let proxyFails = true
   const { network, calls } = fixture({ proxied: async () => {

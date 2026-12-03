@@ -48,6 +48,18 @@ def test_direct_api_rejects_missing_or_wrong_token() -> None:
         api.stop()
 
 
+def test_file_token_does_not_authorize_policy_changes_or_audit_access() -> None:
+    api = DirectApi(_dispatch, port=0, token="fixture", allowed=("127.0.0.0/8",))
+    api.start()
+    try:
+        for operation in ("policy_set", "audit_list"):
+            status, payload = _post(api.port, "/fs/" + operation, {}, "fixture")
+            assert status == 403
+            assert payload["error"]["code"] == "policy_owner_required"
+    finally:
+        api.stop()
+
+
 def test_direct_api_rejects_clients_outside_the_mesh() -> None:
     api = DirectApi(_dispatch, port=0, token="secret", allowed=("10.144.0.0/24",))
     api.start()

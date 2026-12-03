@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Loader2, Pencil, Plus, Server, Trash2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -37,11 +37,13 @@ import { EditModelProviderDialog } from "./edit-model-provider-dialog"
 
 interface ModelProviderSettingsProps {
   lockedAgentType?: AgentType
+  loadingFallback?: ReactNode
   onProvidersChanged?: () => void
 }
 
 export function ModelProviderSettings({
   lockedAgentType,
+  loadingFallback,
   onProvidersChanged,
 }: ModelProviderSettingsProps = {}) {
   const t = useTranslations("ModelProviderSettings")
@@ -54,30 +56,32 @@ export function ModelProviderSettings({
     null
   )
 
-  useEffect(() => {
-    setFilter(lockedAgentType ?? null)
-  }, [lockedAgentType])
+  const providersRequest = useRef(0)
 
   const loadProviders = useCallback(async () => {
+    const request = ++providersRequest.current
     try {
       const rows = await listModelProviders()
+      if (request !== providersRequest.current) return
       setProviders(rows)
       onProvidersChanged?.()
     } catch {
-      toast.error(t("loadFailed"))
+      if (request === providersRequest.current) toast.error(t("loadFailed"))
     } finally {
-      setLoading(false)
+      if (request === providersRequest.current) setLoading(false)
     }
   }, [onProvidersChanged, t])
 
   useEffect(() => {
     loadProviders().catch(console.error)
+    return () => { providersRequest.current += 1 }
   }, [loadProviders])
 
   const filteredProviders = useMemo(() => {
-    if (!filter) return providers
-    return providers.filter((p) => p.agent_type === filter)
-  }, [providers, filter])
+    const agent = lockedAgentType ?? filter
+    if (!agent) return providers
+    return providers.filter((p) => p.agent_type === agent)
+  }, [providers, filter, lockedAgentType])
 
   const handleDelete = useCallback(async () => {
     if (!deleteTarget) return
@@ -159,11 +163,11 @@ export function ModelProviderSettings({
           </Button>
         </div>
 
-        {loading ? (
+        {loading ? (loadingFallback ?? (
           <div className="flex items-center justify-center py-8">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
-        ) : filteredProviders.length === 0 ? (
+        )) : filteredProviders.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-[10px] tether-agent-detail-inset bg-muted/45 py-7 text-muted-foreground">
             <Server className="h-7 w-7 mb-2 opacity-40" />
             <span className="text-xs">{t("noProviders")}</span>

@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
+from .agent_installation import cli_launch_environment, install_bin_dirs
 from .codeg_folder_merge import merge_duplicate_codeg_folders
 from .delegation_wakeup import DelegationWakeupWatcher
 from .extensions_inventory import extensions_overview
@@ -897,7 +898,7 @@ class AgentsRuntime:
                     selected = shutil.which(selection, path=(env or node_env).get("PATH"))
                     if not selected:
                         raise ValueError("The configured CodeG Qoder CLI is not available on this node.")
-                    command = str(Path(selected).resolve())
+                    command = str(Path(selected).absolute())
                     if env is None:
                         env = runtime_agent_environment(
                             agent_type, configured, node_env, [*records, {"command": command}]
@@ -906,6 +907,8 @@ class AgentsRuntime:
                 raise HerdrAgentCliUnavailable("The selected agent CLI is not installed on this node.")
             if env is None:
                 raise HerdrAgentCliUnavailable("The selected agent CLI is not supported on this node.")
+            if agent_type == "qoder" and selection and "PATH" not in configured:
+                env.update(cli_launch_environment(command, env, {}))
 
             picker = record.get("claude_model_picker")
             provider_id = record.get("model_provider_id")
@@ -1255,8 +1258,10 @@ class AgentsRuntime:
         self._atomic_write_text(shim, launch)
         if os.name != "nt":
             shim.chmod(0o700)
-        env["TETHER_CODEG_QODER_CLI"] = str(Path(resolved).resolve())
-        env["PATH"] = os.pathsep.join(filter(None, (str(shim.parent), search_path)))
+        selected = str(Path(resolved).absolute())
+        env["TETHER_CODEG_QODER_CLI"] = selected
+        env.update(cli_launch_environment(selected, env, {}))
+        env["PATH"] = os.pathsep.join(filter(None, (str(shim.parent), env.get("PATH"))))
 
     def qoder_login_context(self, *, launch: bool = False) -> tuple[dict[str, Any], Path | None, dict[str, str]]:
         with self.lock:
@@ -1361,6 +1366,11 @@ class AgentsRuntime:
                 env["NODE_OPTIONS"] = (env.get("NODE_OPTIONS", "") + " " + preload).strip()
             if extra_paths:
                 env["PATH"] = os.pathsep.join(extra_paths + [str(env.get("PATH") or "")])
+            if os.name != "nt":
+                # Finder and desktop services may start CodeG outside the user's shell.
+                inherited = env.get("PATH", os.defpath).split(os.pathsep)
+                discovered = [str(path) for path in install_bin_dirs() if path.is_dir()]
+                env["PATH"] = os.pathsep.join(dict.fromkeys(filter(None, inherited + discovered)))
             self._configure_qoder_cli(env)
             _refresh_codeg_https_proxy(env)
             kwargs: dict[str, Any] = {

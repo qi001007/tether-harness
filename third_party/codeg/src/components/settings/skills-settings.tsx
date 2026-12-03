@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   BookOpenText,
   Eye,
@@ -165,15 +165,24 @@ function toPercent(pixels: number, totalPixels: number): number {
 
 export function SkillsSettings({
   preferredAgentType = null,
+  workspaceAgents,
+  loadingFallback,
 }: {
   preferredAgentType?: AgentType | null
+  workspaceAgents?: readonly AcpAgentInfo[]
+  loadingFallback?: ReactNode
 } = {}) {
   const t = useTranslations("SkillsSettings")
   const skillsT = t as unknown as SkillsTranslator
   const panelContainerRef = useRef<HTMLDivElement | null>(null)
   const [panelContainerWidth, setPanelContainerWidth] = useState(0)
-  const [agents, setAgents] = useState<AcpAgentInfo[]>([])
+  const [discoveredAgents, setAgents] = useState<AcpAgentInfo[]>([])
   const [loadingAgents, setLoadingAgents] = useState(true)
+  const catalogAgents = useMemo(() => workspaceAgents?.every((agent) => typeof agent.skills_capable === "boolean")
+    ? workspaceAgents.filter((agent) => agent.skills_capable && !piUsesCustomAgentDir(agent))
+    : null, [workspaceAgents])
+  const hasCatalog = catalogAgents !== null
+  const agents = catalogAgents ?? discoveredAgents
   const [loadingError, setLoadingError] = useState<string | null>(null)
   const [selectedAgentType, setSelectedAgentType] = useState<AgentType | null>(
     null
@@ -332,8 +341,10 @@ export function SkillsSettings({
     [t, workspacePathForRequest]
   )
 
+  const skillsRequest = useRef(0)
   const loadSkills = useCallback(
     async (agentType: AgentType) => {
+      const request = ++skillsRequest.current
       // Folder scope but no folder chosen → skip the fetch; UI prompts the
       // user to pick one. We still clear previous results so list doesn't
       // show stale items from another folder.
@@ -342,6 +353,7 @@ export function SkillsSettings({
         setSkillsSupported(true)
         setSkillLocation(null)
         setSkillItems([])
+        setSkillsLoading(false)
         return null
       }
 
@@ -353,6 +365,7 @@ export function SkillsSettings({
           agentType,
           workspacePath: workspacePathForRequest,
         })
+        if (request !== skillsRequest.current) return null
         setSkillsSupported(result.supported)
         setSkillLocation(
           result.locations.find(
@@ -364,6 +377,7 @@ export function SkillsSettings({
         )
         return result
       } catch (err) {
+        if (request !== skillsRequest.current) return null
         const message = toErrorMessage(err)
         setSkillsError(message)
         setSkillsSupported(true)
@@ -371,7 +385,7 @@ export function SkillsSettings({
         setSkillItems([])
         return null
       } finally {
-        setSkillsLoading(false)
+        if (request === skillsRequest.current) setSkillsLoading(false)
       }
     },
     [backendScope, skillsScope, workspacePathForRequest]
@@ -635,10 +649,11 @@ export function SkillsSettings({
   const leftMaxSize = Math.max(leftMinSize, 100 - rightMinSize)
 
   useEffect(() => {
+    if (hasCatalog) return
     refreshAgents().catch((err) => {
       console.error("[SkillsSettings] refresh agents failed:", err)
     })
-  }, [refreshAgents])
+  }, [hasCatalog, refreshAgents])
 
   useEffect(() => {
     if (sortedAgents.length === 0) {
@@ -663,6 +678,8 @@ export function SkillsSettings({
   useEffect(() => {
     const currentAgentType = selectedAgent?.agent_type
     if (!currentAgentType) {
+      skillsRequest.current += 1
+      setSkillsLoading(false)
       setSkillsError(null)
       setSkillsSupported(true)
       setSkillLocation(null)
@@ -707,6 +724,7 @@ export function SkillsSettings({
 
     return () => {
       cancelled = true
+      skillsRequest.current += 1
     }
     // Re-run when scope or selected folder changes so switching to "Folder"
     // (or picking a different folder) reloads the list from the right place.
@@ -739,7 +757,8 @@ export function SkillsSettings({
     }
   }, [skillsScope, folderList.length])
 
-  if (loadingAgents) {
+  if (loadingAgents && !hasCatalog) {
+    if (loadingFallback) return loadingFallback
     return (
       <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
         <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -899,12 +918,12 @@ export function SkillsSettings({
                 </div>
 
                 <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
-                  {skillsLoading && (
+                  {skillsLoading && (loadingFallback ?? (
                     <div className="text-xs text-muted-foreground flex items-center gap-1.5 p-1">
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       {t("loadingSkills")}
                     </div>
-                  )}
+                  ))}
 
                   {!skillsLoading && skillsError && (
                     <div className="text-xs text-red-400 rounded-md border border-red-500/30 bg-red-500/5 px-2.5 py-2">

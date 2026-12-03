@@ -36,6 +36,7 @@ from . import console as local_console
 from .dsh_adapter import DshRun
 from .project_sync import start as start_project_sync
 from .fs_service import FsError, FsService
+from .hardware_info import HARDWARE_INFO_PROTOCOL
 from .direct_api import DirectApi
 from .terminal import TerminalService
 from .apps import AppCatalog
@@ -44,7 +45,7 @@ from .dsh_sessions import DshSessionStore
 from .dsh_rpc import DshRpcClient, DshRpcError
 from .debian_package_update import (DebianPackageUpdateError, DebianPackageUpdater,
                                     OWNER as DEBIAN_PACKAGE_UPDATE_OWNER)
-from .native_surface import NativeSurface, NativeSurfaceError
+from .native_surface import DEVICE_FS_PREFIX, NativeSurface, NativeSurfaceError
 from .croc_transfer import CrocTransfer
 from .local_identity import remove_identity, write_identity
 from ..updates import (MAX_UPDATE_PROTOCOL, MIN_UPDATE_PROTOCOL, UPDATE_PROTOCOL, UpdateManager,
@@ -451,11 +452,11 @@ class Node:
         except (AttributeError, OSError, ValueError):
             display_supported = False
         desktop_reason = "" if display_supported else "display_unavailable"
-        busy_reason = ""
+        busy_reason = "policy_locked" if self.fs.policy.data.get("mode") == "locked" else ""
         try:
             if (any(run.get("state") in ACTIVE for run in self.store.all_runs()) or
                     any(not task.done() for task in self.tasks.values())):
-                busy_reason = "tether_agent_task_active"
+                busy_reason = busy_reason or "tether_agent_task_active"
             session_files = self.dsh_sessions._files()
             if any(path.name.endswith(".zstd") for path in session_files) and not self.dsh_sessions.available():
                 busy_reason = busy_reason or "dsh_activity_unknown"
@@ -700,7 +701,8 @@ class Node:
             try:
                 app_fields = await asyncio.to_thread(self._app_heartbeat_fields)
                 relay = await asyncio.to_thread(self.fs._sftp_relay_heartbeat_fields)
-                await self._send({"type": "heartbeat", "ts": time.time(), **app_fields, **relay})
+                await self._send({"type": "heartbeat", "ts": time.time(),
+                                  "hardware_info_protocol": HARDWARE_INFO_PROTOCOL, **app_fields, **relay})
             except Exception as exc:  # noqa: BLE001 - a dead socket is handled by the reconnect loop
                 log(f"[ws] heartbeat send failed: {exc!r}")
                 return
@@ -828,7 +830,10 @@ class Node:
         req_id = str(msg.get("req_id") or "")
         op = str(msg.get("op") or "")
         args = msg.get("args") or {}
+        mutation = op in {"workspace_register", "session_attach"}
         try:
+            if mutation:
+                self.fs.require_unlocked("dsh_" + op, source="hub")
             if op == "sessions":
                 result = {"sessions": self.dsh_sessions.list(),
                           "home": str(self.dsh_sessions.home)}
@@ -844,6 +849,8 @@ class Node:
                     str(args.get("path") or ""), str(args.get("session_id") or ""))}
             else:
                 raise FsError(f"unknown dsh op: {op}", "bad_op")
+            if mutation:
+                self.fs.audit_business("dsh_" + op, "ok", source="hub")
             reply = {"type": "dsh_result", "req_id": req_id, "ok": True, "result": result}
         except FsError as exc:
             reply = {"type": "dsh_result", "req_id": req_id, "ok": False,
@@ -862,9 +869,14 @@ class Node:
         op = str(msg.get("op") or "")
         args = msg.get("args") or {}
         try:
+            is_device_files = op == "http" and isinstance(args.get("path"), str) and args["path"].startswith(DEVICE_FS_PREFIX)
+            if not is_device_files and op in {"http", "http_stream_open", "ws_open", "ws_send"}:
+                self.fs.require_unlocked("dsh_surface_access", source="hub")
             result = await self.native_surface.call(op, args)
+            if op == "ws_open":
+                self.fs.audit_business("dsh_surface_open", "ok", source="hub")
             reply = {"type": "surface_result", "req_id": req_id, "ok": True, "result": result}
-        except NativeSurfaceError as exc:
+        except (NativeSurfaceError, FsError) as exc:
             reply = {"type": "surface_result", "req_id": req_id, "ok": False,
                      "error": str(exc), "code": exc.code}
         except asyncio.CancelledError:
@@ -1366,7 +1378,13 @@ class Node:
             return
         if run_id in self.tasks and not self.tasks[run_id].done():
             return
+        try:
+            self.fs.require_unlocked("agent_dispatch", source="hub")
+        except FsError as exc:
+            await self._send({"type": "dispatch_ack", "run_id": run_id, "accepted": False, "code": exc.code})
+            return
         self.store.upsert_run(run_id, str(msg.get("session_id") or ""), str(msg.get("prompt") or ""), "running")
+        self.fs.audit_business("agent_dispatch", "ok", source="hub")
         self.cancels[run_id] = asyncio.Event()
         await self._send({"type": "dispatch_ack", "run_id": run_id, "accepted": True})
         await self.state(run_id, "running")
@@ -1737,6 +1755,7 @@ class Node:
                 "dsh_native": self.dsh_sessions.available(),
                 "native_dsh_home": str(self.dsh_sessions.home),
                 "surface_protocol": 1,
+                "hardware_info_protocol": HARDWARE_INFO_PROTOCOL, "hardware_refresh": True,
                 "surface_data_protocol": 1,
                 "app_version": app_version,
                 "app_installed": app_fields["app_installed"],

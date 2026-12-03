@@ -174,14 +174,17 @@ test('a source-tree run never writes user shell entries', () => {
   assert.deepEqual(host.written, [])
 })
 
-test('closing the window hides it to the tray until an explicit quit', () => {
+test('closing the main window respects the close preference and defaults to the tray', () => {
   assert.match(main, /new Tray\(icon\)/)
   assert.match(main, /tray\.setContextMenu/)
   assert.match(main, /label: '打开 Tether'/)
   assert.match(main, /label: '退出 Tether'/)
-  assert.match(main, /mainWindow\.on\('close', \(event\) => \{/)
-  assert.match(main, /event\.preventDefault\(\)/)
-  assert.match(main, /mainWindow\.hide\(\)/)
+  assert.match(main, /bindMainWindowClose\(mainWindow\)/)
+  const close = main.slice(main.indexOf('function bindMainWindowClose(')).split('\n}')[0]
+  assert.match(close, /win\.on\('close', async \(event\) => \{/)
+  assert.match(close, /event\.preventDefault\(\)/)
+  assert.match(close, /preference\?\.behavior === 'ask'/)
+  assert.match(close, /if \(exit\)[\s\S]*app\.quit\(\)[\s\S]*else \{\s*win\.hide\(\)/)
   assert.match(main, /if \(isQuitting \|\| !tray\) app\.quit\(\)/)
   assert.match(main, /app\.on\('second-instance', \(_event, commandLine\) => \{/)
 })

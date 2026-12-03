@@ -38,8 +38,8 @@ def test_terminal_runs_a_command_and_returns_output(tmp_path) -> None:
 def test_terminal_fs_ops_delegate_to_the_shell(tmp_path) -> None:
     from tether.node.fs_service import FsError, FsService
 
-    fs = FsService.__new__(FsService)
-    fs.policy = type("Policy", (), {"device": "TEST"})()
+    fs = FsService(device="TEST", workspace=tmp_path, data_dir=tmp_path / "state",
+                   workspaces_root=tmp_path / "workspaces", dsh_home=tmp_path / "dsh")
     fs.terminal = TerminalService(tmp_path)
     session = fs.dispatch("terminal_start", {})
     try:
@@ -47,9 +47,9 @@ def test_terminal_fs_ops_delegate_to_the_shell(tmp_path) -> None:
     finally:
         fs.dispatch("terminal_stop", {"session_id": session["session_id"]})
 
-    missing = FsService.__new__(FsService)
+    fs.terminal = None
     with pytest.raises(FsError):
-        missing.dispatch("terminal_start", {})
+        fs.dispatch("terminal_start", {})
 
 
 def test_terminal_rejects_unknown_sessions_and_actions(tmp_path) -> None:

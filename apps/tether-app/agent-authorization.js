@@ -21,14 +21,17 @@ function authorizationNavigation(raw, callbackUrl, agentId) {
     && !isIP(url.hostname) && !url.hostname.endsWith('.localhost') && !url.hostname.endsWith('.local')
 }
 
-async function openAgentAuthorization({ BrowserWindow, session, dialog, shell, parent, dark, targetId }, startUrl,
+async function openAgentAuthorization({ BrowserWindow, session, dialog, shell, parent, dark, targetId, hubIssuer, proxySettings }, startUrl,
   { agentId, callbackUrl, onCancel }) {
   const start = new URL(startUrl)
-  if (!providers[agentId]?.includes(start.origin + start.pathname) || start.username || start.password || start.hash) {
+  const allowed = agentId === 'tether' && hubIssuer
+    ? start.protocol === 'https:' && start.origin === new URL(hubIssuer).origin
+    : providers[agentId]?.includes(start.origin + start.pathname)
+  if (!allowed || start.username || start.password || start.hash) {
     throw new Error('授权地址无效，请从账号页重新登录。')
   }
   const isolated = session.fromPartition('tether-agent-auth-' + randomUUID(), { cache: false })
-  await isolated.setProxy({ mode: 'system' })
+  await isolated.setProxy(proxySettings || { mode: 'system' })
   isolated.setPermissionRequestHandler((_wc, _permission, answer) => answer(false))
   isolated.setPermissionCheckHandler(() => false)
   isolated.on('will-download', (event) => event.preventDefault())
@@ -41,7 +44,7 @@ async function openAgentAuthorization({ BrowserWindow, session, dialog, shell, p
   let completed = false
   let asking = false
   let inBrowser = false
-  const title = (host) => 'Tether · ' + agentId.toUpperCase() + ' 登录 · ' + targetId + ' · ' + host
+  const title = (host) => agentId === 'tether' ? '登录 Tether · ' + host : 'Tether · ' + agentId.toUpperCase() + ' 登录 · ' + targetId + ' · ' + host
   window.setTitle(title(start.hostname))
   window.removeMenu()
   const contents = window.webContents
@@ -96,7 +99,7 @@ async function openAgentAuthorization({ BrowserWindow, session, dialog, shell, p
     return { action: 'deny' }
   })
   void contents.loadURL(start.href).catch(() => {})
-  return { close }
+  return { close, show: () => { if (!window.isDestroyed()) window.show() } }
 }
 
 module.exports = { openAgentAuthorization, authorizationNavigation }

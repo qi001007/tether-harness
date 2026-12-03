@@ -1,5 +1,7 @@
 # 桌面候选打包记录
 
+- 2026-12-03 · 桌面应用文件清单纳入设备规格缓存模块。
+
 - 2026-11-27 · 生成目标架构对应的 Node 运行时、DEB 与桌面更新频道文件。
 - 2026-11-25：LibreOffice 候选下载改为三次有界重试并先核对 `Content-Length`；0.5.15 CI 在 macOS x64 命中临时镜像篡改，固定 SHA 仍保持真源值，不放宽校验。
 - 2026-11-24：0.5.15 安装包不可发布：managed mesh `--no-tun` 下本机 Codeg 的 `agents_runtime_status.url` 为空，APP 本地路径判失败；已安装实例用 app.asar 本机回退修复（备份 `.scratch/codeg-fix-20261124/backup/app.asar`），源码修复（node `loopback_url` + app fallback）待下次重建；冻结 `tether-python.exe` 必须随包重打才能覆盖。

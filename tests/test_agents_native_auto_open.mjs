@@ -4,6 +4,7 @@ import test from 'node:test'
 import { createAgentsPage, readCodegEditorPreferences } from '../packages/tether-ui/src/agents-page.js'
 import { AgentCatalogView } from '../packages/tether-ui/src/agent-catalog.js'
 import { createTerminalDock } from '../packages/tether-ui/src/terminal-dock.js'
+import { resolveCliPickerAddress, TetherFolderPickDialog } from '../packages/tether-ui/src/tether-folder-pick-dialog.js'
 
 function hookRenderer(executeGuest = () => undefined) {
   const instances = new Map()
@@ -245,7 +246,9 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
     }
     if (!url.endsWith('/agents_catalog')) return { harnesses: [], shells: [] }
     return { agents: [
-      { id: 'copilot', name: 'GitHub Copilot CLI', available: false, enabled: true },
+      { id: 'copilot', name: 'GitHub Copilot CLI', available: false, enabled: true,
+        installation: { cli_path: 'relative', ide_path: '', adapter_path: '', configurable: true,
+          token: 'must-not-reach-guest' } },
       { id: 'team-cli', name: 'Team CLI', available: true, enabled: true, command: 'private', env: { SECRET: 'private' } },
       preboundAntigravity ? { id: 'antigravity', name: 'Google Antigravity', available: true,
         kind: 'cli', source: 'overridden', command: 'C:\\Tools\\agy.exe', args: [] }
@@ -263,11 +266,13 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
   send('list-cli', 'list', { targetId: 'other-target', fresh: true })
   await flushHerdr()
   assert.deepEqual(seen.at(-1), {
-    url: '/api/devices/target-a/fs/agents_catalog', body: { fresh: false }, base: 'https://controller.example.test',
+    url: '/api/devices/target-a/fs/agents_catalog', body: { fresh: true }, base: 'https://controller.example.test',
   })
   assert.deepEqual(guest.sent.at(-1), ['tether:node-cli-catalog-reply', {
     id: 'list-cli', ok: true, data: [
-      { id: 'copilot', name: 'GitHub Copilot CLI', available: false },
+      { id: 'copilot', name: 'GitHub Copilot CLI', available: false,
+        installation: { cli_path: '', ide_path: '', adapter_path: '', configurable: true,
+          selected: false, on_path: false } },
       { id: 'team-cli', name: 'Team CLI', available: true },
       { id: 'antigravity', name: 'Google Antigravity', available: false,
         antigravity: { cli_path: '', ide_path: '/apps/antigravity',
@@ -290,6 +295,18 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
   assert.deepEqual(guest.sent.at(-1)[1].data.find(({ id }) => id === 'antigravity'), {
     id: 'antigravity', name: 'Google Antigravity', available: true,
     antigravity: { cli_path: 'C:\\Tools\\agy.exe', ide_path: '', legacy_acp_path: '', install_dir: '', read_only: true },
+  })
+  send('generic-relative', 'bind_cli', { agentId: 'copilot', path: './copilot' })
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  send('generic-old-node', 'bind_cli', { agentId: 'team-cli', path: '/tools/team-cli' })
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  send('generic-bind', 'bind_cli', {
+    agentId: 'copilot', path: '/tools/copilot', targetId: 'other-target', command: 'do-not-forward',
+  })
+  await flushHerdr()
+  assert.deepEqual(seen.at(-1), {
+    url: '/api/devices/target-a/fs/agents_cli_path',
+    body: { id: 'copilot', path: '/tools/copilot' }, base: 'https://controller.example.test',
   })
   send('unavailable-cli', 'open', { agentId: 'copilot', cwd: '/project', folderId: 3 })
   assert.equal(guest.sent.at(-1)[1].ok, false)
@@ -320,6 +337,55 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
   assert.equal(terminal.props.initialCommand, '')
   assert.equal(terminal.props.device, 'target-a')
   assert.equal(terminal.props.cwd, '/project')
+})
+
+test('only a CLI file picker can resolve a pasted target path through the canonical directory', async (t) => {
+  const previousWindow = globalThis.window
+  globalThis.window = Object.assign(new EventTarget(), { innerHeight: 900 })
+  const renderer = hookRenderer()
+  t.after(() => {
+    renderer.unmount()
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  })
+  const props = pageProps(renderer.React, async (targetId, serviceId) => ({
+    targetId, serviceId, endpoint: 'https://target-a.example.test/',
+    partition: 'persist:codeg-target-a', managedBootstrap: true,
+  }), { catalog: 0, open: 0, dsh: 0 })
+  const guestKey = findElement(await renderer.render(props), 'webview').props.key
+  const pick = async (id, parameters) => {
+    renderer.navigateWebview(guestKey, 'https://target-a.example.test/workspace#' + new URLSearchParams({
+      tether_action: 'pick_folder', request_id: id, ...parameters,
+    }))
+    return findElement(await renderer.render(props), TetherFolderPickDialog)
+  }
+  const attachment = await pick('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', { pick_kind: 'file', pick_multiple: '1' })
+  assert.equal(attachment.props.cliPathInput, false)
+  const cli = await pick('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', { pick_kind: 'file', pick_purpose: 'agent-cli' })
+  assert.equal(cli.props.cliPathInput, true)
+  assert.equal(cli.props.device, 'target-a')
+
+  const requests = []
+  const listing = async (url, { path }) => {
+    requests.push([url, path])
+    if (path === '/Users/qa alias/.local/') {
+      return { device_id: 'target-a', path: '/Users/actual user/.local', entries: [{ name: 'bin', dir: true }] }
+    }
+    return { device_id: 'target-a', path: '/Users/actual user/.local/bin',
+      entries: [{ name: 'codex', dir: false }, { name: 'tool with spaces', dir: false }] }
+  }
+  const endpoint = '/api/devices/target-a/fs/list'
+  const full = await resolveCliPickerAddress(listing, cli.props.device, '"/Users/qa alias/.local/bin/codex"')
+  assert.equal(full.selectedPath, '/Users/actual user/.local/bin/codex')
+  assert.deepEqual(requests.splice(0), [[endpoint, '/Users/qa alias/.local/bin/']])
+  const directory = await resolveCliPickerAddress(listing, cli.props.device, '/Users/qa alias/.local/bin')
+  assert.equal(directory.path, '/Users/actual user/.local/bin')
+  assert.equal(directory.selectedPath, undefined)
+  assert.deepEqual(requests, [[endpoint, '/Users/qa alias/.local/'], [endpoint, '/Users/actual user/.local/bin']])
+  assert.equal((await resolveCliPickerAddress(listing, cli.props.device,
+    '/Users/qa alias/.local/bin/tool with spaces')).selectedPath, '/Users/actual user/.local/bin/tool with spaces')
+  await assert.rejects(resolveCliPickerAddress(async () => ({ device_id: 'other-device', path: '/bin', entries: [] }),
+    cli.props.device, '/bin/codex'), /设备身份/)
 })
 
 test('CodeG webview bridges Device FS operations and drops the old target reply', async () => {
@@ -653,34 +719,40 @@ test('target switch rejects late settings acknowledgements and seeds from retain
   }
 })
 
-test('independent settings sends its frozen target and the main window rejects a stale target', () => {
+test('settings opens an inline authorized surface for its frozen target and rejects stale receipts', async () => {
   const source = fs.readFileSync(new URL('../packages/tether-ui/src/app.js', import.meta.url), 'utf8')
-  const start = source.indexOf('      const openTargetCodegSettings =')
+  const start = source.indexOf('      const openCodegSettings =')
   const end = source.indexOf('      const settingsPanelProps =', start)
   const makeHandlers = new Function('scope', `
-    const {deviceIdRef, setNotice, setCodegSettingsRequest, setView, setActivePanel, setSidebarCollapsed,
-      setShowAppSettings, setSettingsCloseRequested, standaloneWindowKind, mainWindowTarget, standaloneDeviceId, syncChannelRef, closeSettingsPanel} = scope
+    const {deviceIdRef, host, post} = scope
     ${source.slice(start, end)}
-    return {openTargetCodegSettings, openCodegSettings}
+    return openCodegSettings
   `)
-  const deviceIdRef = { current: 'target-b' }
-  const notices = [], messages = [], requests = []
-  const noop = () => {}
+  const deviceIdRef = { current: 'target-a' }
+  const requests = []
+  const endpoint = 'https://codeg.example.test'
   const fixture = {
-    deviceIdRef, setNotice: (message) => notices.push(message), setCodegSettingsRequest: (request) => requests.push(request),
-    setView: noop, setActivePanel: noop, setSidebarCollapsed: noop, setShowAppSettings: noop, setSettingsCloseRequested: noop,
-    standaloneWindowKind: 'settings', mainWindowTarget: 'target-a', standaloneDeviceId: 'target-a',
-    syncChannelRef: { current: { postMessage: (message) => messages.push(message) } }, closeSettingsPanel: noop
+    deviceIdRef,
+    host: { kind: 'app', workbench: {
+      openCodegSettings: async (targetId) => {
+        requests.push(targetId)
+        return { targetId, serviceId: 'codeg', endpoint, partition: 'persist:codeg-target-a' }
+      }
+    } }
   }
-  makeHandlers(fixture).openCodegSettings('editor')
-  assert.deepEqual(messages, [{ type: 'open-codeg-editor-settings', targetId: 'target-a' }])
-  const main = makeHandlers({ ...fixture, standaloneWindowKind: '' })
-  main.openTargetCodegSettings('editor', messages[0].targetId)
-  assert.equal(requests.length, 0)
-  assert.equal(notices.length, 1)
-  main.openCodegSettings('delegation')
-  assert.equal(requests[0].targetId, 'target-b')
-  assert.equal(requests[0].kind, 'delegation')
+  const open = makeHandlers(fixture)
+  assert.deepEqual(await open('target-a', 'editor'), {
+    src: endpoint + '/tether-preferences?kind=editor', partition: 'persist:codeg-target-a'
+  })
+  assert.deepEqual(requests, ['target-a'])
+  const stale = open('target-a', 'preferences')
+  deviceIdRef.current = 'target-b'
+  await assert.rejects(stale, /目标已变化/)
+  await assert.rejects(open('target-a', 'delegation'), /无效的设置入口/)
+  const webOpen = makeHandlers({ deviceIdRef, host: { kind: 'web' },
+    post: async () => ({ running: true, url: endpoint + '/token.html?token=test' }) })
+  const web = await webOpen('target-b', 'terminal')
+  assert.equal(new URL(web.src).searchParams.get('next'), '/tether-preferences?kind=terminal')
 })
 
 test('native Agents retains an active host CLI terminal pane and returning to Codeg does not reopen it', async () => {

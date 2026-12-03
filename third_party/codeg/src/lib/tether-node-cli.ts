@@ -10,6 +10,16 @@ export interface NodeCliAgent {
   id: string
   name: string
   available: boolean
+  nativeWorkbench?: boolean
+  platform?: "win32" | "darwin" | "linux"
+  installation?: {
+    cli_path: string
+    ide_path: string
+    adapter_path: string
+    configurable: boolean
+    selected: boolean
+    on_path: boolean
+  }
   antigravity?: {
     cli_path: string
     ide_path: string
@@ -28,6 +38,10 @@ const ACP_IDENTITIES: Record<string, string> = {
   copilot: "custom:github-copilot-cli",
 }
 
+export function nodeCliForAgent(agentType: string, cli: NodeCliAgent[]) {
+  return cli.find((entry) => ACP_IDENTITIES[entry.id] === agentType)
+}
+
 export function supplementalNodeCliAgents(agents: AcpAgentInfo[], cli: NodeCliAgent[]): NodeCliAgent[] {
   const ids = new Set(agents.map((agent) => agent.agent_type))
   return cli.filter((entry) =>
@@ -36,7 +50,7 @@ export function supplementalNodeCliAgents(agents: AcpAgentInfo[], cli: NodeCliAg
 
 const REQUEST = "tether:node-cli-catalog"
 const REPLY = "tether:node-cli-catalog-reply"
-type CliRequest = { id: string; command: "list" | "open" | "reopen" | "bind_antigravity"; args: Record<string, string | number> }
+type CliRequest = { id: string; command: "list" | "open" | "reopen" | "bind_antigravity" | "bind_cli"; args: Record<string, string | number | boolean> }
 type CliReply = { id: string; ok: boolean; data?: unknown; error?: { message?: string } }
 type CliBridge = {
   send: (payload: CliRequest) => void
@@ -99,11 +113,11 @@ function request(client: CliBridge, command: CliRequest["command"], args: CliReq
 const useCliCatalog = create<{ agents: NodeCliAgent[] }>(() => ({ agents: [] }))
 let pending: Promise<void> | undefined
 
-export function refreshNodeCliCatalog() {
+export function refreshNodeCliCatalog(fresh = false) {
   if (pending) return pending
   const client = bridge()
   if (!client) return
-  pending = request(client, "list", {}).then((rows) => {
+  pending = request(client, "list", fresh ? { fresh: true } : {}).then((rows) => {
     if (Array.isArray(rows)) useCliCatalog.setState({ agents: rows })
   }).catch(() => {}).finally(() => { pending = undefined })
   return pending
@@ -118,6 +132,13 @@ export async function openNodeCliTerminal(agentId: string, cwd: string, folderId
   const client = bridge()
   if (!client) throw new Error("Target CLI is unavailable")
   await request(client, "open", { agentId, cwd, folderId })
+}
+
+export async function bindNodeAgentCli(agentId: string, path: string) {
+  const client = bridge()
+  if (!client) throw new Error("Target CLI is unavailable")
+  await request(client, "bind_cli", { agentId, path })
+  await refreshNodeCliCatalog(true)
 }
 
 export async function bindNodeAntigravityCli(path: string) {

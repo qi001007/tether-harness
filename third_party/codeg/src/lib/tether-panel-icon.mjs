@@ -1,0 +1,2 @@
+export const TETHER_PANEL_OUTLINE = 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z'
+export const TETHER_PANEL_LEFT_DIVIDER = 'M9 4v16'

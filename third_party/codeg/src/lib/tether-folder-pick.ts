@@ -105,6 +105,8 @@ export function tetherPickMode(): TetherPickMode {
 export interface TetherPickOptions {
   /** Directories by default; `file` picks files instead. */
   kind?: TetherPickKind
+  /** Only the Agent executable picker can accept a directly entered path. */
+  purpose?: "agent-cli"
   /** Let the host answer with several paths instead of one. */
   multiple?: boolean
 }
@@ -121,13 +123,14 @@ export function requestTetherPick(
   listen()
   const kind: TetherPickKind = options.kind === "file" ? "file" : "folder"
   const multiple = options.multiple === true
+  const purpose = kind === "file" && !multiple && options.purpose === "agent-cli" ? options.purpose : undefined
   const id = randomUUID()
   return new Promise<string[] | null>((resolve) => {
     pending.set(id, resolve)
     if (mode === "iframe") {
       try {
         window.parent.postMessage(
-          { type: "tether:pick-folder", id, kind, multiple },
+          { type: "tether:pick-folder", id, kind, multiple, ...(purpose ? { purpose } : {}) },
           "*"
         )
       } catch (_) {
@@ -144,6 +147,7 @@ export function requestTetherPick(
     // written only when they say something different from the default.
     if (kind === "file") params.set("pick_kind", "file")
     if (multiple) params.set("pick_multiple", "1")
+    if (purpose) params.set("pick_purpose", purpose)
     window.location.hash = params.toString()
   })
 }

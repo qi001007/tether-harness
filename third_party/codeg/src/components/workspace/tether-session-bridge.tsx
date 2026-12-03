@@ -151,7 +151,19 @@ async function syncCloseBehavior(raw: unknown) {
   }
 }
 
-type TetherSettingsKind = "delegation" | "editor" | "preferences"
+export type TetherSettingsKind = "delegation" | "editor" | "preferences"
+
+export function TetherSettingsContent({ kind }: { kind: TetherSettingsKind }) {
+  if (kind === "editor") return <FontSettingsSection includeInterface={false} />
+  if (kind === "delegation") return <DelegationSettingsSection />
+  return (
+    <div className="space-y-4">
+      <MentionPanelSettingsSection />
+      <DesktopNotificationSettingsSection hostManaged />
+      <NotificationSoundSettingsSection />
+    </div>
+  )
+}
 
 function TetherNativeSettings({ kind, open, onOpenChange }: {
   kind: TetherSettingsKind
@@ -172,15 +184,7 @@ function TetherNativeSettings({ kind, open, onOpenChange }: {
         <DialogTitle className="sr-only">
           {kind === "editor" ? appearance("fonts.sectionTitle") : kind === "preferences" ? preferencesTitle : t("title")}
         </DialogTitle>
-        {kind === "editor" && <FontSettingsSection includeInterface={false} />}
-        {kind === "delegation" && <DelegationSettingsSection />}
-        {kind === "preferences" && (
-          <div className="space-y-4">
-            <MentionPanelSettingsSection />
-            <DesktopNotificationSettingsSection hostManaged />
-            <NotificationSoundSettingsSection />
-          </div>
-        )}
+        <TetherSettingsContent kind={kind} />
       </DialogContent>
     </Dialog>
   )

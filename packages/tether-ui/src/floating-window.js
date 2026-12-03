@@ -80,6 +80,7 @@ export function createFloatingWindow(React) {
     closeResetKey,
     windowControls = null,
     windowMaximized = false,
+    maximizable = true,
     resizable = true,
     ariaLabel,
     headerExtra,
@@ -319,7 +320,7 @@ export function createFloatingWindow(React) {
         style: { marginLeft: 'auto', display: 'flex', alignSelf: 'stretch', WebkitAppRegion: 'no-drag' }
       },
         captionButton('minimize', '最小化', 'minimize'),
-        captionButton('toggle-maximize', windowMaximized ? '还原' : '最大化', windowMaximized ? 'restore' : 'maximize'),
+        maximizable && captionButton('toggle-maximize', windowMaximized ? '还原' : '最大化', windowMaximized ? 'restore' : 'maximize'),
         captionButton('close', '关闭', 'close')
       ) : (onClose ? h('button', {
         type: 'button',

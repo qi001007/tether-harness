@@ -20,6 +20,7 @@ import {
 } from '../packages/tether-ui/src/design-tokens.js'
 import { createUiOverlays, UI_OVERLAY_MOTION_CSS, overlayMotionDuration } from '../packages/tether-ui/src/ui-overlays.js'
 import { createGlyph } from '../packages/tether-ui/src/tether-glyph.js'
+import { AGENT_ICONS } from '../packages/tether-ui/src/agent-icons.js'
 import { computeSelectPlacement, updateSlidingHighlight } from '../packages/tether-ui/src/ui-controls.js'
 import { SIDEBAR_COMPACT_THRESHOLD, formatRootGroupTitle } from '../packages/tether-ui/src/target-file-explorer.js'
 import { TAB_MOTION_CSS, TAB_MOTION_MS } from '../third_party/codeg/src/lib/tether-tab-motion.mjs'
@@ -52,7 +53,7 @@ test('Codeg and the Tether file editor consume the same tab motion preset', () =
   assert.match(codegLayout, /from "@\/lib\/tether-tab-motion\.mjs"/)
   assert.match(codegLayout, /<style>\{TAB_MOTION_CSS\}<\/style>/)
   assert.match(concat, /strip\('[^']+\/tether-tab-motion\.mjs'\)/)
-  assert.match(concat, /\$\{tabMotion\}\s+\$\{menuSurface\}\s+\$\{designTokens\}/)
+  assert.match(concat, /\$\{tabMotion\}[\s\S]*\$\{menuSurface\}\s+\$\{designTokens\}/)
   assert.ok(TAB_MOTION_CSS.includes('--ease-physics: ' + MOTION_TOKENS.ease))
   assert.equal(TAB_MOTION_MS + 'ms', MOTION_TOKENS.fast)
 })
@@ -105,6 +106,9 @@ test('design-tokens exports frozen scales and injects CSS custom properties', ()
 test('tether-glyph defaults strokeWidth to ICON_METRICS and provides Lucide viewer/sidebar/OS icons', () => {
   const React = { createElement: (type, props, ...children) => ({ type, props: props || {}, children }) }
   const Glyph = createGlyph(React)
+  const dsh = Glyph({ name: 'dsh', size: 18 })
+  assert.equal(dsh.props.style.backgroundColor, 'currentColor')
+  assert.ok(dsh.props.style.mask.includes(AGENT_ICONS.dsh))
   for (const name of ['panelLeft', 'zoomIn', 'zoomOut', 'rotateCw', 'flipH', 'maximize', 'copy', 'osWindows', 'osLinux', 'osMac', 'search', 'folderOpen', 'folderClose', 'terminal']) {
     const svg = Glyph({ name, size: ICON_METRICS.sizes.nav, className: 'test-glyph' })
     assert.equal(svg.type, 'svg')

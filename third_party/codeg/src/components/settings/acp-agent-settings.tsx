@@ -4863,9 +4863,11 @@ function AgentReorderItem({
 export function AcpAgentSettings({
   initialAgentType,
   embedded = false,
+  loadingFallback,
 }: {
   initialAgentType?: AgentType | null
   embedded?: boolean
+  loadingFallback?: ReactNode
 } = {}) {
   const ime = useImeGuard()
   const locale = useLocale()
@@ -8546,6 +8548,7 @@ export function AcpAgentSettings({
   )
 
   if (loadingAgents) {
+    if (embedded && loadingFallback) return loadingFallback
     return (
       <div className="h-full flex flex-col">
         {!embedded && heading}

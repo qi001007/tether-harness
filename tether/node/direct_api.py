@@ -128,6 +128,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"ok": False, "error": {"code": "bad_request", "message": "body must be an object"}})
             return
         operation = self.path[len("/fs/"):]
+        if operation in {"policy_set", "audit_list"}:
+            self._json(403, {"ok": False, "error": {
+                "code": "policy_owner_required", "message": "use the target's management console",
+            }})
+            return
         try:
             value = self.dispatch(operation, body)
         except FsError as error:

@@ -91,7 +91,8 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     })
     const sess = await proxySession
     init.signal?.throwIfAborted()
-    return fetchWithHeaderTimeout(sess.fetch.bind(sess), input, init, 2000)
+    // The short timeout selects a route in auto mode. A required proxy has no alternate route.
+    return fetchWithHeaderTimeout(sess.fetch.bind(sess), input, init, mode === 'proxy' ? 12_000 : 2000)
   }
 
   async function fetchHub(input, init = {}) {
@@ -127,7 +128,12 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     }
   }
 
-  return { fetch: fetchHub, resetProxyPreference: () => { directFallbackUntil = 0 } }
+  function windowProxySettings() {
+    const currentProxy = refreshProxy()
+    if (mode !== 'direct' && currentProxy) return { proxyRules: currentProxy, proxyBypassRules: '<local>' }
+    return { mode: mode === 'direct' ? 'direct' : 'system' }
+  }
+  return { fetch: fetchHub, windowProxySettings, resetProxyPreference: () => { directFallbackUntil = 0 } }
 }
 
-module.exports = { parseWindowsProxyServer, discoverSystemProxySync, createHubNetwork }
+module.exports = { parseWindowsProxyServer, discoverSystemProxySync, createHubNetwork, isTransportError }

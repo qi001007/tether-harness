@@ -1304,6 +1304,33 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     return { managed: true, prepared: true }
   }
 
+  async function openCodegSettings(targetId) {
+    if (typeof targetId !== 'string' || !targetId) throw new TypeError('invalid target')
+    const actorId = await getActorId(targetId)
+    if (typeof actorId !== 'string' || !actorId || clearingActors.has(actorId)) throw new Error('工作台账号未就绪')
+    const generation = actorGenerations.get(actorId) || 0
+    const key = tupleKey(actorId, targetId, 'codeg')
+    const current = () => !clearingActors.has(actorId) && generation === (actorGenerations.get(actorId) || 0)
+    const cached = active.get(key)
+    if (cached?.generation === generation) return cached.public
+    const serviceCatalog = await catalog(targetId)
+    if (!current() || await getActorId(targetId) !== actorId) throw new Error('工作台账号已变化')
+    const opened = serviceCatalog.legacy ? await openLegacyCodeg(targetId, { expectedActorId: actorId, expectedGeneration: generation })
+      : await open(targetId, 'codeg', serviceCatalog)
+    if (!current() || active.get(key)?.public !== opened) throw new Error('工作台授权已变化')
+    return opened
+  }
+
+  async function prepareSettingsGuest(contents, url) {
+    const record = managedGuestRecord(contents)
+    if (record?.serviceId !== 'codeg' || url.origin !== record.endpoint.origin
+        || url.pathname !== '/tether-preferences') throw new Error('无效的工作台设置入口')
+    if (!record.legacy) return
+    const bootstrap = new URL(record.legacyTokenUrl)
+    bootstrap.searchParams.set('next', url.pathname + url.search)
+    await contents.loadURL(bootstrap.href)
+  }
+
   async function recoverGuestAuth(contents, eventUrl, isMainFrame) {
     if (!isMainFrame || guestAuthReopenInFlight.has(contents)) return false
     let record
@@ -2127,9 +2154,9 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
   }
 
   return {
-    catalog, open, accountStatus, startCodexAccountLogin, cancelCodexAccountLogin, startDshAccountLogin, cancelDshAccountLogin,
+    catalog, open, openCodegSettings, accountStatus, startCodexAccountLogin, cancelCodexAccountLogin, startDshAccountLogin, cancelDshAccountLogin,
     startQoderAccountLogin, cancelQoderAccountLogin, cancelQoderAccountLogins,
-    openLegacyCodeg, openDshSurface, guestPolicy, prepareGuest, recoverGuestAuth, close, view, requestFiles, allowGuest, allowCodegPreload, clearActor, allowCodegBrowserAuth,
+    openLegacyCodeg, openDshSurface, guestPolicy, prepareGuest, prepareSettingsGuest, recoverGuestAuth, close, view, requestFiles, allowGuest, allowCodegPreload, clearActor, allowCodegBrowserAuth,
     activeServicePartitions: () => [...active.values()].map((record) => record.partition).filter(Boolean),
     activeDshInstances: () => [...active.values()].filter((record) => record.serviceId === 'dsh').map((record) => ({
       partition: record.partition, targetId: record.targetId, endpoint: record.endpoint,

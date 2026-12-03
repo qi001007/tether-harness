@@ -212,6 +212,8 @@ def test_chunked_transfer_resumes_and_finalizes_atomically(env) -> None:
     assert target.exists() is False
     status = svc.dispatch("transfer_status", {"path": str(target), "transfer_id": transfer})
     assert status["offset"] == 1000 and status["partial"] is True
+    unfiltered = svc.dispatch("audit_list", {"activity_only": False})["entries"]
+    assert not any(row.get("path") == str(target) for row in unfiltered)
 
     second = svc.dispatch("write_chunk", {
         "path": str(target), "transfer_id": transfer, "offset": 1000, "total": len(payload),
@@ -220,8 +222,12 @@ def test_chunked_transfer_resumes_and_finalizes_atomically(env) -> None:
     assert second["complete"] is True and second["size"] == len(payload)
     assert target.read_bytes() == payload
     assert list(folder.glob("*.tether-part.*")) == []
-    audit = svc.dispatch("audit_list", {"limit": 20})["entries"]
-    assert any(row.get("op") == "transfer" and row.get("bytes") == len(payload) for row in audit)
+    for activity_only in (False, True):
+        audit = svc.audit.page(activity_only=activity_only)["entries"]
+        rows = [row for row in audit if row.get("path") == str(target)]
+        assert [(row["op"], row["phase"], row["result"], row["bytes"]) for row in rows] == [
+            ("transfer", "result", "ok", len(payload)),
+        ]
 
 
 def test_chunked_transfer_rejects_existing_conflicts_and_bad_offsets(env) -> None:
@@ -878,6 +884,12 @@ def test_small_file_uses_approved_relay_only_after_direct_copy_fails(env, monkey
         assert not target.exists()
     else:
         assert state["state"] == "completed" and target.read_bytes() == payload
+    final_events = [row for row in env["svc"].audit.page(activity_only=True)["entries"]
+                    if row.get("operation_id") == operation_id]
+    assert [(row["op"], row["result"], row["service"]) for row in final_events] == [
+        ("transfer_finish", "failed" if outcome == "bad_digest" else "ok", "files"),
+    ]
+    assert "direct SFTP refused" not in json.dumps(final_events)
 
 
 @pytest.mark.parametrize("faster", [True, False])
@@ -1290,6 +1302,77 @@ def test_hub_transfer_cancel_removes_only_the_requested_partial(env) -> None:
     assert not target.exists()
     assert not target.with_name(target.name + ".tether-part." + transfer).exists()
     assert target.with_name(target.name + ".tether-part." + other_transfer).exists()
+
+
+def test_locked_limits_local_and_hub_business_while_preserving_inspection(env, monkeypatch) -> None:
+    svc = env["svc"]
+    calls = []
+    for op in ("terminal_start", "terminal_write", "terminal_poll", "acp_prompt", "agents_native_dsh"):
+        monkeypatch.setattr(svc, "_op_" + op, lambda args, operation=op: calls.append(operation) or {})
+    svc.dispatch("policy_set", {"mode": "locked"})
+    for op, args in (
+        ("terminal_start", {}),
+        ("terminal_write", {"data": "test-body-omitted-from-audit"}),
+        ("acp_prompt", {"prompt": "test-body-omitted-from-audit"}),
+        ("agents_native_dsh", {"command": "native_dsh_prompt"}),
+    ):
+        for dispatch in (svc.dispatch, svc.dispatch_hub):
+            with pytest.raises(FsError) as error:
+                dispatch(op, args)
+            assert error.value.code == "policy_locked"
+    assert svc.dispatch("terminal_poll", {})["device_id"] == "TEST"
+    assert svc.dispatch_hub("agents_native_dsh", {"command": "native_dsh_history"})["device_id"] == "TEST"
+    assert calls == ["terminal_poll", "agents_native_dsh"]
+    audit = svc.dispatch("audit_list", {})["entries"]
+    assert {item["source"] for item in audit if item["result"] == "denied"} == {"node", "hub"}
+    assert "test-body-omitted-from-audit" not in json.dumps(audit)
+
+
+def test_file_authority_cannot_change_policy_and_lock_keeps_active_grants(env, monkeypatch) -> None:
+    svc = env["svc"]
+    with pytest.raises(FsError) as error:
+        svc.dispatch_hub("policy_set", {"mode": "full"})
+    assert error.value.code == "policy_owner_required"
+    monkeypatch.setattr(svc.service_access, "has_active_workers", lambda: True)
+    with pytest.raises(FsError) as error:
+        svc.dispatch("policy_set", {"mode": "locked"})
+    assert error.value.code == "policy_services_active"
+    assert svc.dispatch("policy_get", {})["mode"] == "default"
+
+
+def test_business_audit_keeps_file_open_and_terminal_lifecycle(env, monkeypatch) -> None:
+    svc = env["svc"]
+    p = env["workspace"] / "example.txt"
+    p.write_text("public test fixture", encoding="utf-8")
+    monkeypatch.setattr(svc, "_op_terminal_start", lambda args: {"session_id": "fixture"})
+    svc.dispatch_hub("terminal_start", {"command": "test-body-omitted-from-audit"})
+    svc.dispatch("list", {"path": str(p.parent)})
+    svc.dispatch("stat", {"path": str(p)})
+    svc.dispatch("read", {"path": str(p), "offset": 0, "limit": 3})
+    svc.dispatch("read", {"path": str(p), "offset": 3})
+    def failed_task(_args):
+        raise FsError("test-body-omitted-from-audit", "backend_error")
+    monkeypatch.setattr(svc, "_op_acp_prompt", failed_task)
+    with pytest.raises(FsError):
+        svc.dispatch("acp_prompt", {})
+    audit = svc.dispatch("audit_list", {})["entries"]
+    assert [(row["op"], row["result"]) for row in audit] == [
+        ("acp_prompt", "failed"), ("read", "ok"), ("terminal_start", "ok"),
+    ]
+    assert audit[-1]["source"] == "hub"
+    assert "test-body-omitted-from-audit" not in json.dumps(audit)
+
+
+def test_protected_descendants_stay_outside_full_disk_copy(env) -> None:
+    svc = env["svc"]
+    credentials = env["home"] / ".gemini" / ".env"
+    credentials.parent.mkdir()
+    credentials.write_text("fixture", encoding="utf-8")
+    svc.dispatch("policy_set", {"mode": "full"})
+    target = env["root"] / "copied-home"
+    with pytest.raises(FsError) as error:
+        svc.dispatch("copy", {"path": str(env["home"]), "dest": str(target)})
+    assert error.value.code == "denied" and not target.exists()
 
 
 def test_audit_uses_sqlite_and_pages_newest_first(env) -> None:

@@ -8,6 +8,49 @@ function targetJoinPath(parent, name) {
   return base.replace(/[\\/]+$/, '') + separator + name
 }
 
+const WINDOWS_TARGET_PATH = /^(?:[a-z]:[\\/]|\\\\)/i
+const absoluteTargetPath = (path) => typeof path === 'string' && path.length <= 4096
+  && !path.includes('\0') && (path.startsWith('/') || WINDOWS_TARGET_PATH.test(path))
+
+export async function resolveCliPickerAddress(post, device, value) {
+  const requested = value.trim().replace(/^(["'])(.*)\1$/, '$2')
+  if (!device || !absoluteTargetPath(requested)) throw new Error('请输入目标设备的文件或目录绝对路径。')
+
+  const list = async (path) => {
+    const receipt = await post('/api/devices/' + encodeURIComponent(device) + '/fs/list', { path })
+    if (!receipt || !Array.isArray(receipt.entries) || !absoluteTargetPath(receipt.path)) {
+      throw new Error('无法确认目标目录。')
+    }
+    if (receipt.device_id && receipt.device_id !== device) {
+      throw Object.assign(new Error('目标设备身份校验失败'), { code: 'wrong_device' })
+    }
+    return { path: receipt.path, entries: receipt.entries.map((entry) => ({
+      ...entry, path: targetJoinPath(receipt.path, entry.name)
+    })) }
+  }
+
+  const windows = WINDOWS_TARGET_PATH.test(requested)
+  const lastSeparator = windows ? Math.max(requested.lastIndexOf('/'), requested.lastIndexOf('\\'))
+    : requested.lastIndexOf('/')
+  const name = requested.slice(lastSeparator + 1)
+  if (!name || windows && /^\\\\[^\\/]+[\\/][^\\/]+$/.test(requested)) {
+    return list(requested)
+  }
+  let directory
+  try {
+    directory = await list(requested.slice(0, lastSeparator + 1))
+  } catch (error) {
+    // A shared directory can be readable even when its parent is not listed.
+    if (error.code === 'wrong_device') throw error
+    try { return await list(requested) } catch (_) { throw error }
+  }
+  const entry = directory.entries.find((item) => windows
+    ? item.name.toLowerCase() === name.toLowerCase() : item.name === name)
+  if (!entry) throw new Error('目标路径中没有可选择的文件或目录。')
+  if (entry.dir) return list(entry.path)
+  return { ...directory, selectedPath: entry.path }
+}
+
 function pickRootOf(path, roots) {
   const value = String(path || '').toLowerCase()
   if (!value) return ''
@@ -55,10 +98,11 @@ function formatPickSize(bytes) {
 // entry objects so the caller can read them without re-listing.
 export function TetherFolderPickDialog({
   React, C, api, post, device, kind = 'folder', multiple = false,
-  title = '', loadRoots, listDirectory, onDone
+  title = '', loadRoots, listDirectory, onDone, cliPathInput = false
 }) {
   const h = React.createElement
   const fileMode = kind === 'file'
+  const canPasteCliPath = cliPathInput && fileMode && !multiple
   const [rootList, setRootList] = React.useState({ workspaces: [], drives: [] })
   const [deviceName, setDeviceName] = React.useState(String(device || ''))
   const [path, setPath] = React.useState('')
@@ -143,6 +187,25 @@ export function TetherFolderPickDialog({
       if (current === seq.current) setBusy(false)
     }
   }, [])
+
+  const pasteCliPath = async (address) => {
+    const current = ++seq.current
+    setBusy(true)
+    setError('')
+    try {
+      const { device, post } = io.current
+      const resolved = await resolveCliPickerAddress(post, device, address)
+      if (current !== seq.current) return
+      setPath(resolved.path)
+      setEntries(resolved.entries)
+      setSearch('')
+      setSelectedPath(resolved.selectedPath || '')
+    } catch (error) {
+      if (current === seq.current) setError(String(error?.message || '无法确认目标路径。'))
+    } finally {
+      if (current === seq.current) setBusy(false)
+    }
+  }
 
   React.useEffect(() => {
     if (!device && typeof io.current.loadRoots !== 'function') return undefined
@@ -278,6 +341,10 @@ export function TetherFolderPickDialog({
         onSearch: setSearch,
         onRoot: (next) => { void enter(next) },
         onPath: (next) => { void enter(next) },
+        editablePath: canPasteCliPath,
+        pathLabel: canPasteCliPath ? '目标 CLI 文件或目录路径' : undefined,
+        addressPlaceholder: canPasteCliPath ? '粘贴目标绝对路径' : undefined,
+        onAddress: canPasteCliPath ? (address) => { void pasteCliPath(address) } : undefined,
         selectionMode: multiple ? 'multiple' : 'single',
         selectedPath,
         selectedPaths,

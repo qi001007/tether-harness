@@ -121,6 +121,7 @@ def _make_package(home: Path, layout: str = "windows", *, version: str = DEEPSEE
     (pkg / "lib" / "mcp" / "spec.js").write_text(UNPATCHED_SPEC_JS, encoding="utf-8")
     (pkg / "lib" / "port").mkdir()
     (pkg / "lib" / "port" / "in-process.js").write_text(
+        "        workspaceSection(agentCtx, cwd);\n"
         "setup: setupSession(cwd, mcpServers, readDelegate),\n                });\n                return {",
         encoding="utf-8")
     (pkg / "lib" / "mcp" / "naming.js").write_text(NAMING_JS, encoding="utf-8")
@@ -141,7 +142,7 @@ def _fake_run(converter, calls: list[list[str]]):
 
 def test_constants_exposed() -> None:
     assert DEEPSEEK_ACP_VERSION == "0.11.0"
-    assert DEEPSEEK_ACP_PATCH_REV == "tether-durable-draft-v2"
+    assert DEEPSEEK_ACP_PATCH_REV == "tether-work-mode-v1"
 
 
 def test_package_dir_detects_both_layouts(tmp_path: Path) -> None:
@@ -202,6 +203,9 @@ def test_ensure_patches_unpatched_windows_install_in_place(tmp_path: Path, runti
 
     marker = json.loads((pkg / ".tether-patch.json").read_text(encoding="utf-8"))
     assert marker["revision"] == DEEPSEEK_ACP_PATCH_REV
+    port = (pkg / "lib" / "port" / "in-process.js").read_text(encoding="utf-8")
+    assert port.count("await sessions.flush(handle.agent.session)") == 1
+    assert port.count("name: 'tether-work-mode'") == 1
     assert marker["version"] == DEEPSEEK_ACP_VERSION
     assert "lib/mcp/spec.js" in marker["patched_files"]
 

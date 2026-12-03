@@ -237,9 +237,11 @@ class FakeClient:
 
 
 @pytest.fixture()
-def live_api():
+def live_api(tmp_path):
     dsh_rpc = FakeClient(sessions=[{"sessionId": "session-1", "cwd": "D:/w"}])
-    api = SimpleNamespace(dsh_rpc=dsh_rpc)
+    fs = FsService(device="DEV", workspace=tmp_path, data_dir=tmp_path / "state",
+                   workspaces_root=tmp_path / "workspaces", dsh_home=tmp_path / "dsh")
+    api = SimpleNamespace(dsh_rpc=dsh_rpc, fs=fs)
     store = SimpleNamespace(snapshot=lambda device: {"device": device})
     server = console.start(store, "DEV", 0, api=api, token="local-token", native_token="native-token")
     try:
@@ -571,8 +573,8 @@ def test_codeg_herdr_loopback_only_reaches_managed_herdr_sessions(live_api):
 def test_terminal_rpc_herdr_only_rejects_ordinary_terminal_sessions(tmp_path, action):
     from tether.node.terminal import TerminalService, _Session
 
-    fs = FsService.__new__(FsService)
-    fs.policy = SimpleNamespace(device="DEV")
+    fs = FsService(device="DEV", workspace=tmp_path, data_dir=tmp_path / "state",
+                   workspaces_root=tmp_path / "workspaces", dsh_home=tmp_path / "dsh")
     fs.terminal = TerminalService(tmp_path)
     session = _Session("ordinary", str(tmp_path), "test-shell")
     fs.terminal.sessions[session.id] = session
@@ -583,6 +585,18 @@ def test_terminal_rpc_herdr_only_rejects_ordinary_terminal_sessions(tmp_path, ac
         fs.dispatch("terminal_" + action, args)
     assert exc.value.code == "terminal_error"
     assert fs.terminal.sessions[session.id] is session and not session.closed
+
+
+def test_locked_console_cannot_prompt_native_dsh(live_api, tmp_path):
+    fs = live_api["api"].fs
+    live_api["api"].native_dsh_rpc = object()
+    fs.dispatch("policy_set", {"mode": "locked"})
+    status, body = call(live_api["port"], NATIVE + "/sessions/example/prompt", "native-token",
+                        body={"projectPath": str(tmp_path), "text": "test-body-omitted-from-audit"})
+    assert status == 403 and body["detail"]["code"] == "policy_locked"
+    audit = fs.dispatch("audit_list", {})["entries"]
+    assert audit[0]["op"] == "dsh_native_prompt" and audit[0]["result"] == "denied"
+    assert "test-body-omitted-from-audit" not in json.dumps(audit)
 
 
 @pytest.mark.parametrize(("error", "status", "code"), [
