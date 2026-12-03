@@ -26,8 +26,10 @@ function containsWindowsPath(parent, child) {
 }
 
 function onInstallVolume(directory, { installDir, volumeRoot }) {
+  // Existing NSIS uninstallers match process paths by raw prefix. A sibling
+  // like Apps\Tether-cache can make them terminate the new installer itself.
   return path.parse(directory).root.toLowerCase() === volumeRoot.toLowerCase()
-    && !containsWindowsPath(installDir, directory) && !containsWindowsPath(directory, installDir)
+    && !directory.toLowerCase().startsWith(installDir.toLowerCase()) && !containsWindowsPath(directory, installDir)
 }
 
 function ensureWindowsUpdateDirectory(directory, location) {
@@ -82,7 +84,7 @@ async function prepareWindowsUpdateLocation(updater, executable, exec) {
   const legacyCacheDir = path.join(baseCachePath, cacheName)
   const suffix = crypto.createHash('sha256').update(
     location.installDir.toLowerCase() + '\0' + legacyCacheDir.toLowerCase()).digest('hex').slice(0, 12)
-  const folder = 'tether-cache-' + suffix
+  const folder = '.tether-cache-' + suffix
   const cachePaths = new Set([
     legacyCacheDir,
     path.join(path.dirname(location.installDir), folder),
@@ -638,6 +640,16 @@ class UpdateService {
         prepared: this.electronDownloaded ? [...this.preparedIds].map(prepared_id => ({ prepared_id })) : [],
         restart_required: false, source: 'electron-updater', ...this.electronReleaseDetails()
       }
+      result.progress = null
+      const attempt = this.windowsAttempt
+      if (attempt) {
+        const total = attempt.download_method === 'delta'
+          ? this.electronUpdateInfo?.tetherDelta?.find((item) => item.fromVersion === current)?.size
+          : this.windowsTarget?.size
+        if (validDeltaSize(total)) {
+          result.progress = { phase: 'downloading', percent: Math.min(100, (attempt.payload_bytes || 0) * 100 / total) }
+        }
+      }
       let lastResult = this.electronLastResult
       try {
         const stored = JSON.parse(fs.readFileSync(path.join(this.app.getPath('userData'), 'update-result.json'), 'utf8'))
@@ -708,7 +720,7 @@ class UpdateService {
         const provider = info && updater.updateInfoAndProvider.provider
         const { findFile } = require('electron-updater/out/providers/Provider')
         const asset = info && findFile(provider.resolveFiles(info), 'exe')
-        const target = asset && { provider, url: asset.url.href, sha512: asset.info.sha512, webInstaller: !!asset.packageInfo }
+        const target = asset && { provider, url: asset.url.href, sha512: asset.info.sha512, size: asset.info.size, webInstaller: !!asset.packageInfo }
         if (info?.version !== this.electronUpdateInfo?.version || target?.provider !== this.windowsTarget?.provider
             || target?.url !== this.windowsTarget?.url || target?.sha512 !== this.windowsTarget?.sha512) {
           this.electronDownloaded = false

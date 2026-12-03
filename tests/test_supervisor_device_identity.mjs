@@ -7,9 +7,22 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Supervisor } from '../apps/tether-app/supervisor.js'
-import { idleForMigration, ownerDevice } from '../apps/tether-app/standalone-node-migration.js'
+import { canResumeManagedNode, idleForMigration, ownerDevice } from '../apps/tether-app/standalone-node-migration.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+test('offline recovery uses an existing matching workspace, never a separate external node', () => {
+  const config = {
+    device: 'desktop', nodeMode: 'external', nodeToken: 'fixture',
+    managedNode: { workspace: root, database: fileURLToPath(import.meta.url), consolePort: 18894, localApiToken: 'x'.repeat(40) }
+  }
+  assert.equal(canResumeManagedNode(config, 'desktop', 18894), true)
+  assert.equal(canResumeManagedNode(config, 'other', 18894), false)
+  assert.equal(canResumeManagedNode({ ...config, externalNode: {} }, 'desktop', 18894), false)
+  assert.equal(canResumeManagedNode(config, 'desktop', 18895), false)
+  config.managedNode.database = path.join(root, 'nonexistent-node-fixture.db')
+  assert.equal(canResumeManagedNode(config, 'desktop', 18894), false)
+})
 
 test('an old Windows installation can hand over only its own idle device', () => {
   const device = { device_id: 'a', owner_id: 'owner', online: true }

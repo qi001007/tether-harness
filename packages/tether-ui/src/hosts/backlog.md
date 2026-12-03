@@ -1,4 +1,5 @@
 # UI 宿主适配变更记录
+- 2026-12-03 桌面设置接入原设备的本机节点恢复操作。
 - 2026-12-03：Electron 设置使用目标绑定的 CodeG 专用打开接口，避免为设置重开现有工作台连接。
 - 2026-11-10：Electron host 新增只接收 targetId 的 `openLegacyCodeg` 桥；token URL 不经过 preload、IPC 返回值或 renderer。
 - 2026-11-10：Electron host 通过主进程认证桥接取得状态、发起系统浏览器登录并在授权后给固定 Controller 请求附加访问令牌；刷新与身份切换由主进程会话处理。25 项 Node 定向测试、portable 未登录冷启动和正式 r7 dual audience 部署通过；真实登录及原设备列表待验收。

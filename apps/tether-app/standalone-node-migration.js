@@ -11,6 +11,18 @@ function ownerDevice(state, id) {
   return device?.online && state.user?.user_id && device.owner_id === state.user.user_id ? device : null
 }
 
+// A previous rollback can leave a saved managed workspace but no standalone process.
+// Never take over a separately configured external service or create a new database.
+function canResumeManagedNode(config, device, port) {
+  const saved = config.managedNode
+  if (config.nodeMode !== 'external' || config.externalNode || config.device !== device
+      || !saved || saved.consolePort !== port || !(config.nodeToken || config.userToken)
+      || !path.isAbsolute(saved.workspace || '') || !path.isAbsolute(saved.database || '')
+      || !/^[^\s]{32,}$/.test(saved.localApiToken || '')) return false
+  return fs.statSync(saved.workspace, { throwIfNoEntry: false })?.isDirectory() === true
+    && fs.statSync(saved.database, { throwIfNoEntry: false })?.isFile() === true
+}
+
 function idleForMigration(state, sessions, transfers, copy, device) {
   const jobs = Array.isArray(transfers) ? transfers : transfers.jobs ?? transfers.items
   return Array.isArray(state.runs) && Array.isArray(sessions.sessions) && Array.isArray(jobs)
@@ -75,4 +87,4 @@ async function finishStandaloneUpgrade({ app, dataDir, resources, device, nodeMo
   })
 }
 
-module.exports = { finishStandaloneUpgrade, idleForMigration, ownerDevice }
+module.exports = { finishStandaloneUpgrade, idleForMigration, ownerDevice, canResumeManagedNode }

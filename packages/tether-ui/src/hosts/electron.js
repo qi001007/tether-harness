@@ -6,6 +6,7 @@ export function createElectronHost({ apiBase = '' } = {}) {
     ...webHost,
     kind: 'app',
     appInfo: () => window.tetherApp.info(),
+    recoverLocalNode: (device, mode) => window.tetherApp.recoverLocalNode(device, mode),
     hubRequest: (request) => window.tetherApp.hubRequest(request),
     sftpRelay: typeof window.tetherApp.sftpRelay === 'function' ? (request) => window.tetherApp.sftpRelay(request) : undefined,
     filesRequest: (request) => window.tetherApp.filesRequest(request),

@@ -42,6 +42,17 @@ test('one click checks the desktop target, then finishes downloads before the fi
     'the product checks Node after APP reconnect only while its transaction remains pending')
 })
 
+test('desktop and web agree that an empty job response leaves an upgrade available', async () => {
+  const { fetchApiJson, currentDeviceUpdateJob } = await import('../packages/tether-ui/src/app.js')
+  const summary = { update_available: true, target_version: '1.0.0' }
+  const { data } = await fetchApiJson('/api/devices/LAPTOP-01/update/job', {}, {
+    hubRequest: async () => ({ status: 200, body: null })
+  })
+  assert.equal(data, null)
+  assert.equal(currentDeviceUpdateJob(summary, {}), null)
+  assert.equal(currentDeviceUpdateJob(summary, { job_id: 'old', status: 'error', target_version: '0.5.17' }), null)
+})
+
 test('only a fresh qualifying Windows App update can adopt the independent Node', async () => {
   const { windowsAppUpdateAdoptsNode } = await import('../packages/tether-ui/src/app.js')
   const host = { kind: 'app' }
@@ -72,8 +83,8 @@ test('device update buttons submit in parallel and suppress a duplicate click in
     calls.push({ url, body: JSON.parse(options.body) })
     return new Promise((resolve) => resolvers.push(resolve))
   }
-  const render = (deviceId, originProduct, busy = false, job = null) => {
-    const state = [{ update_available: true, target_version: '0.5.12' }, job, '', false, false]
+  const render = (deviceId, originProduct, busy = false, job = null, available = true) => {
+    const state = [{ update_available: available, target_version: '0.5.12' }, job, '', false, false]
     let index = 0
     const React = {
       useRef: (current) => ({ current }),
@@ -83,9 +94,13 @@ test('device update buttons submit in parallel and suppress a duplicate click in
     const h = (type, props, ...children) => ({ type, props, children })
     const rendered = MinimalUpdateButton({ React, h, api, deviceId, localDeviceId: 'DESKTOP-LOCAL',
       host: { kind: 'app', hubConfig: () => ({ url: 'https://hub.example/' }) }, C: {},
-      originProduct, triggerLabel: '一键更新', busy })
-    return { button: rendered.children.find((item) => item?.type === 'button'), state }
+      originProduct, triggerLabel: '一键更新', busy, alwaysVisible: true })
+    const buttons = rendered?.children.filter((item) => item?.type === 'button') || []
+    assert.ok(buttons.length <= 1)
+    return { button: buttons[0], state }
   }
+  assert.equal(render('CURRENT', 'node', false, null, false).button, undefined)
+  assert.ok(render('LAPTOP-01', 'node', false, {}).button)
   const failedOldJob = { job_id: 'old-job', status: 'error', target_version: '0.5.11' }
   const laptop = render('LAPTOP-01', deviceUpdateOrigin(appDevice), false, failedOldJob)
   const duplicateLaptop = render('LAPTOP-01', deviceUpdateOrigin(appDevice))
@@ -105,6 +120,9 @@ test('device update buttons submit in parallel and suppress a duplicate click in
   assert.equal(desktop.state[3], false)
   resolvers.forEach((resolve) => resolve({ job_id: 'job', status: 'queued' }))
   await Promise.all([desktopRequest, laptopRequest, headlessRequest])
+  const inProgress = render('SERVER', 'node', true, { job_id: 'job', status: 'downloading' }, false)
+  assert.equal(inProgress.button.props['aria-label'], '查看更新状态')
+  assert.equal(inProgress.button.props.disabled, false)
   const claimedLaptop = render('LAPTOP-01', 'app', true)
   assert.equal(claimedLaptop.button.props.disabled, true)
   await claimedLaptop.button.props.onClick()

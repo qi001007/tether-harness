@@ -6,10 +6,10 @@ const { PARTITION_PREFIX, PARTITION_CACHE_SUBDIRS, partitionBudgetReport,
 const { pathToFileURL } = require('node:url')
 const { Supervisor } = require('./supervisor.js')
 const { createHubNetwork, isTransportError } = require('./hub-network.js')
-const { waitForSupervisorStart, waitForLocalNodeApi, getLocalMeshRoute } = require('./startup-readiness.js')
+const { waitForSupervisorStart, waitForLocalNodeApi, probeLocalNodeApiStatus, getLocalMeshRoute } = require('./startup-readiness.js')
 const { createSftpRelayManager, requiresLocalRelayConsent } = require('./sftp-relay.js')
 const { UpdateService } = require('./update-service.js')
-const { finishStandaloneUpgrade } = require('./standalone-node-migration.js')
+const { finishStandaloneUpgrade, canResumeManagedNode } = require('./standalone-node-migration.js')
 const { EventSource } = require('eventsource')
 const iconv = require('iconv-lite')
 const { migrateLegacyData, registerAppInstallation } = require('./app-installation.js')
@@ -1785,7 +1785,38 @@ handleTrusted('tether:hub-request', async (_event, request) => {
   }
   return { status: response.status, body }
 }, () => ({ status: 401, body: { error: 'untrusted_ipc_caller' } }))
+function localNodeRecovery(config) {
+  if (!packaged || candidateMode || !supervisor.remoteUrl || !(supervisor.nodeToken || supervisor.userToken)) return ''
+  if (supervisor.nodeMode === 'managed') return 'start'
+  return canResumeManagedNode(config, supervisor.device, supervisor.consolePort) ? 'resume' : ''
+}
+handleTrusted('tether:recover-local-node', async (_event, device, mode) => {
+  const actor = workbenchActorId
+  if (!actor || !mode || device !== supervisor.device) throw new Error('无法确认本机设备')
+  const state = await supervisor.healthy()
+  const record = state?.devices?.find(item => item.device_id === device)
+  if (state?.user?.user_id !== actor || record?.owner_id !== actor || record.online !== false) {
+    throw new Error('请确认本机节点已离线并由当前账号管理')
+  }
+  const status = await probeLocalNodeApiStatus({ port: supervisor.consolePort, device, token: supervisor.localApiToken, verifyDevice: true })
+  if (status !== 'absent') throw new Error(status === 'ready' ? '本机 Node 正在运行，请检查服务器连接' : '本机服务端口已占用')
+  const config = readHubConfig()
+  if (actor !== workbenchActorId || device !== supervisor.device || mode !== localNodeRecovery(config)) throw new Error('设备状态已变更，请刷新重试')
+  if (mode === 'resume') {
+    writeHubConfig({ ...config, nodeMode: 'managed' })
+    isQuitting = true
+    app.relaunch({ args: [] })
+    app.quit()
+    return
+  }
+  await supervisor.start()
+  await supervisor.checkLocalNodeHealth()
+  if (!await waitForLocalNodeApi({ port: supervisor.consolePort, device, token: supervisor.localApiToken, verifyDevice: true })) {
+    throw new Error('本机 Node 尚未就绪，请检查节点日志')
+  }
+}, () => { throw new Error('无法确认设置窗口') })
 handleTrusted('tether:app-info', () => ({
+  localNodeRecovery: localNodeRecovery(readHubConfig()),
   version: app.getVersion(),
   platform: process.platform,
   controller,

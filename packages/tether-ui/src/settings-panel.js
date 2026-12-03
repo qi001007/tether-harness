@@ -1150,9 +1150,9 @@ export function createSettingsPanel(React) {
       h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
         dshAction,
         h('button', {
-          type: 'button', onClick: onRestartNode, disabled: !device.online,
-          style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6, opacity: device.online ? 1 : 0.5, cursor: device.online ? 'pointer' : 'default' }
-        }, Glyph ? h(Glyph, { name: 'refresh', size: 14 }) : null, '重启 Node')))
+          type: 'button', onClick: onRestartNode, disabled: !device.online && !device.recovery,
+          style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6, opacity: device.online || device.recovery ? 1 : 0.5, cursor: device.online || device.recovery ? 'pointer' : 'default' }
+        }, Glyph ? h(Glyph, { name: 'refresh', size: 14 }) : null, device.online ? '重启 Node' : device.recovery === 'resume' ? '恢复本机节点' : '启动 Node')))
     const versionRows = [
       ['客户端', versions.app || '—'],
       ['Node', versions.node || '—'],
@@ -1190,6 +1190,7 @@ export function createSettingsPanel(React) {
       const action = row.updateAction || (row.running
         ? h('span', {
           title: row.progressText || '更新中', 'aria-label': row.progressText || '更新中',
+          className: 'tether-spin',
           style: { display: 'grid', placeItems: 'center', color: blue }
         }, Glyph ? h(Glyph, { name: 'refresh', size: 15 }) : null)
         : row.error
@@ -1198,7 +1199,7 @@ export function createSettingsPanel(React) {
             className: 'tether-hover',
             style: { width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: danger, cursor: 'pointer' }
           }, Glyph ? h(Glyph, { name: 'refresh', size: 14 }) : '!')
-          : row.available && row.online
+          : row.available && (row.online || row.local)
             ? h('button', {
               type: 'button', onClick: () => update && update.onUpdate(row), title: '更新', 'aria-label': '更新 ' + (row.name || ''),
               className: 'tether-hover',
@@ -1216,7 +1217,7 @@ export function createSettingsPanel(React) {
         h('div', { style: { flex: '1 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 13, color: ink, fontWeight: 'var(--tether-strong, 500)', flex: '0 0 auto', maxWidth: '42%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name || '—'),
           chips,
-          row.updateReason ? h('span', { style: { color: mute, fontSize: 11, flex: '1 0 100%' } }, row.updateReason) : null,
+          !row.running && row.updateReason ? h('span', { style: { color: mute, fontSize: 11, flex: '1 0 100%' } }, row.updateReason) : null,
           row.running && row.progressText ? h('span', { style: { color: mute, fontSize: 11, flex: '1 0 100%' } }, row.progressText) : null),
         h('span', { style: { width: 28, flex: '0 0 28px', display: 'grid', placeItems: 'center' } }, action))
     }

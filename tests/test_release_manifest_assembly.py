@@ -183,6 +183,7 @@ def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, mon
     manifest = json.loads((dist / "tether-update.json").read_bytes())
     release.verify_signature(manifest)
     assert manifest["release_notes"] == "跨设备更新说明"
+    assert manifest["artifact_sources"] == ["explicit_mirror", "hub_mirror", "origin"]
     for suffix in ("", "-linux", "-mac"):
         assert yaml.safe_load((dist / f"{feed}{suffix}.yml").read_bytes())["releaseNotes"] == manifest["release_notes"]
     assert module.validate(manifest) == []

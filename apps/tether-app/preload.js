@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('tetherApp', {
   startServices: () => ipcRenderer.invoke('tether:start-services'),
   stopServices: () => ipcRenderer.invoke('tether:stop-services'),
   restartServices: () => ipcRenderer.invoke('tether:restart-services'),
+  recoverLocalNode: (device, mode) => ipcRenderer.invoke('tether:recover-local-node', device, mode),
   updatesStatus: () => ipcRenderer.invoke('tether:updates-status'),
   updatesCheck: () => ipcRenderer.invoke('tether:updates-check'),
   updatesPrepare: () => ipcRenderer.invoke('tether:updates-prepare'),

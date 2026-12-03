@@ -407,11 +407,14 @@ try {
       assert.equal(offered.channel, 'preview')
       assert.equal(offered.release_notes, '设备更新说明')
       assert.equal((await packagedService.status()).release_notes, offered.release_notes)
+      updater.emit('download-progress', { transferred: 500, total: 1000 })
+      assert.deepEqual((await packagedService.status()).progress, { phase: 'downloading', percent: 50 })
       assert.equal(updater.autoInstallOnAppQuit, false, 'an incomplete package cannot install on exit')
       const preparing = packagedService.prepare()
       finishDownload()
       const background = await preparing
       assert.equal(background.release_notes, offered.release_notes)
+      assert.equal((await packagedService.status()).progress, null)
       assert.equal(downloadCalls, 1, 'one-click joins the automatic download')
       assert.equal(installCalls.length, 0)
       assert.equal(updater.autoInstallOnAppQuit, true)
@@ -444,6 +447,8 @@ try {
       assert.equal(path.parse(updater.downloadedUpdateHelper.cacheDir).root, 'E:\\')
       assert.equal(path.dirname(updater.downloadedUpdateHelper.cacheDir), path.dirname(path.dirname(physicalExecutable)),
         'a linked D: app downloads and stages beside its physical E: installation')
+      assert.equal(updater.downloadedUpdateHelper.cacheDir.toLowerCase().startsWith(path.dirname(physicalExecutable).toLowerCase()), false,
+        'old NSIS uninstallers must not mistake the installer cache for a running installed app')
       installerTemp = path.join(updater.downloadedUpdateHelper.cacheDir, 'install-temp')
 
       packagedService.electronDownloaded = false

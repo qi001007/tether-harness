@@ -1,6 +1,6 @@
 {
   "name": "tether-dsh-client",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Tether client page for DeepSeek Harness",
   "type": "module",
   "main": "lib/index.js",
