@@ -973,6 +973,36 @@ def test_updates_cli_dispatches_node_transaction_actions(tmp_path: Path, monkeyp
     assert json.loads(capsys.readouterr().out)["ok"] is True
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows denies replacement while a reader holds the file")
+def test_atomic_update_waits_for_windows_reader(tmp_path: Path) -> None:
+    manager = UpdateManager(tmp_path, "node", state_dir=tmp_path / "state")
+    target = tmp_path / "transaction.json"
+    target.write_bytes(b"previous")
+    with target.open("rb") as reader:
+        release = threading.Timer(0.08, reader.close)
+        release.start()
+        try:
+            manager._write_atomic(target, b"next")
+        finally:
+            release.join()
+    assert target.read_bytes() == b"next"
+
+
+def test_node_skips_unchanged_files(artifact_server: ArtifactServer, tmp_path: Path) -> None:
+    root = tmp_path / "install"
+    seed_version(root)
+    target = root / "tether" / "node" / "agent.py"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"new-node")
+    url = install_manifest(artifact_server, "node", make_zip("node"), version="0.2.1")
+    manager = UpdateManager(root, "node", manifest_url=url, state_dir=tmp_path / "state")
+    prepared = manager.prepare()
+    with target.open("rb"):
+        result = manager.apply(prepared["prepared_id"])
+    assert result["ok"]
+    assert not list(Path(result["backup_dir"]).rglob("agent.py"))
+
+
 def test_node_apply_failure_still_restores_replaced_files(
         artifact_server: ArtifactServer, tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "install"
@@ -991,13 +1021,15 @@ def test_node_apply_failure_still_restores_replaced_files(
         if path == target:
             replacements += 1
             if replacements == 1:
-                raise OSError("injected update failure")
+                raise OSError(28, "injected update failure")
         original(path, data)
 
     monkeypatch.setattr(manager, "_write_atomic", fail_during_apply)
     result = manager.apply(prepared["prepared_id"])
 
     assert result["ok"] is False
+    assert "agent.py" in result["error"] and "28" in result["error"]
+    assert "injected" not in result["error"]
     assert target.read_bytes() == b"old-node"
 
 

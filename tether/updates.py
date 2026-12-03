@@ -2737,7 +2737,16 @@ class UpdateManager:
                 fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(temp, target)
+            # A Windows status reader can briefly hold transaction.json without
+            # FILE_SHARE_DELETE. Keep the original in place until replace succeeds.
+            for attempt in range(6):
+                try:
+                    os.replace(temp, target)
+                    break
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 5:
+                        raise
+                    time.sleep(0.025 * 2 ** attempt)
         finally:
             if temp.exists():
                 temp.unlink()
@@ -2997,6 +3006,7 @@ class UpdateManager:
 
     def apply(self, prepared_id: str) -> dict[str, Any]:
         lock_fd = None
+        applying_file = ""
         replaced: list[tuple[Path, Path | None]] = []
         backup_dir: Path | None = None
         venv_prefix = None
@@ -3071,10 +3081,17 @@ class UpdateManager:
                 venv_prefix = str(prefix)
                 self._install_node_requirements(requirements)
             total_files = max(1, len(staged))
+            verified = {entry["path"]: entry["sha256"] for entry in record["files"]}
+            skipped = 0
             for target_index, (source, target, relative) in enumerate(staged):
+                applying_file = relative
                 safe_target = self._safe_target(target)
                 backup: Path | None = None
                 if safe_target.exists():
+                    if (self.component == "node" and safe_target.stat().st_size == source.stat().st_size
+                            and _sha256_path(safe_target) == verified[relative]):
+                        skipped += 1
+                        continue
                     backup = backup_dir / str(target_index) / Path(*PurePosixPath(relative).parts)
                     backup.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(safe_target, backup)
@@ -3095,6 +3112,7 @@ class UpdateManager:
                 self._write_progress("installing", 5 + int(85 * (target_index + 1) / total_files),
                                      relative)
 
+            applying_file = ""
             self._write_progress("installing", 92, expected_version)
             installed_path = self.state_dir / f"installed-{self.component}.json"
             applied_path = self.state_dir / f"applied-{self.component}.json"
@@ -3234,7 +3252,7 @@ class UpdateManager:
                     **({"status": "awaiting_acceptance", "prepared_id": prepared_id,
                         **({"sentinel_pid": sentinel_pid} if sentinel_pid is not None else {})}
                        if transaction is not None else {}),
-                    "updated_files": len(staged), "error": ""}
+                    "updated_files": len(staged) - skipped, "error": ""}
         except UpdateError as exc:
             rolled_back = self._rollback(replaced)
             if venv_prefix is not None and not self._restore_node_venv(backup_dir, venv_prefix):
@@ -3255,7 +3273,7 @@ class UpdateManager:
                     pass
             self._write_progress("failed", 0, exc.code)
             return self._error("rollback_failed" if not rolled_back else exc.code)
-        except Exception:
+        except Exception as exc:
             rolled_back = self._rollback(replaced)
             if venv_prefix is not None and not self._restore_node_venv(backup_dir, venv_prefix):
                 rolled_back = False
@@ -3273,8 +3291,15 @@ class UpdateManager:
                     shutil.rmtree(self._node_transaction_path(prepared_id).parent)
                 except OSError:
                     pass
-            self._write_progress("failed", 0, "apply_failed")
-            return self._error("apply_failed" if rolled_back else "rollback_failed")
+            failure = self._error("apply_failed" if rolled_back else "rollback_failed")
+            # Keep the release-relative location and OS code, never the raw exception or local path.
+            code = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
+            if Path(getattr(exc, "filename2", None) or "").name == "transaction.json":
+                applying_file = "transaction.json"
+            detail = " · ".join(filter(None, (applying_file, type(exc).__name__, str(code or ""))))
+            failure["error"] += " " + detail
+            self._write_progress("failed", 0, detail)
+            return failure
         finally:
             if lock_fd is not None:
                 self._unlock(lock_fd)
