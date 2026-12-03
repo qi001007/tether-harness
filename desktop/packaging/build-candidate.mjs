@@ -1,4 +1,6 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -153,6 +155,32 @@ export function builderTargetArgs(platform) {
   if (platform === 'linux') return ['--linux', 'AppImage', 'deb']
   if (platform === 'macos') return ['--mac', 'dmg', 'zip']
   throw new Error(`Unsupported candidate platform: ${platform}`)
+}
+
+export function macImageRetryPath(output, arch, log) {
+  if (!/Unable to detach device cleanly: hdiutil: couldn't eject [^\r\n]+ - Resource busy/.test(log)) return null
+  const app = path.join(output, arch === 'x64' ? 'mac' : 'mac-arm64', 'Tether.app')
+  return existsSync(path.join(app, 'Contents', 'Info.plist')) ? app : null
+}
+
+async function buildMacImages(args, options, output, arch) {
+  const child = spawn(process.execPath, args, { ...options, stdio: ['inherit', 'pipe', 'pipe'] })
+  let busyApp = null
+  for (const stream of [child.stdout, child.stderr]) {
+    let tail = ''
+    stream.setEncoding('utf8').on('data', chunk => {
+      (stream === child.stdout ? process.stdout : process.stderr).write(chunk)
+      const log = tail + chunk
+      busyApp ||= macImageRetryPath(output, arch, log)
+      tail = log.slice(-512)
+    })
+  }
+  const [status] = await once(child, 'close')
+  if (status !== 1 || !busyApp) return status
+  // Reuse the checked app bundle. Never forcibly eject a runner's mounted disks.
+  console.warn('macOS image still busy. Retrying distribution once with the packaged app.')
+  await delay(5000)
+  return spawnSync(process.execPath, [...args, '--prepackaged', busyApp], options).status
 }
 
 export function replaceCandidateOutputSetting(baseConfig, builderOutput) {
@@ -332,9 +360,19 @@ const args = [builderCli, '--projectDir', repoRoot,
   '--config', tempConfig,
   ...builderTargetArgs(platform),
   '--' + arch, '--publish', 'never']
-const result = spawnSync(process.execPath, args, { cwd: repoRoot, stdio: 'inherit', env: candidateBuilderEnv(process.env) })
-rmSync(tempConfig, { force: true })
-if (result.status !== 0) process.exit(result.status || 1)
+const builderOptions = { cwd: repoRoot, stdio: 'inherit', env: candidateBuilderEnv(process.env) }
+let buildStatus
+try {
+  if (platform === 'macos') {
+    buildStatus = await buildMacImages(args, builderOptions, output, arch)
+  } else {
+    const result = spawnSync(process.execPath, args, builderOptions)
+    buildStatus = result.status
+  }
+} finally {
+  rmSync(tempConfig, { force: true })
+}
+if (buildStatus !== 0) process.exit(buildStatus || 1)
 
 const deltaBase = process.env.TETHER_WINDOWS_DELTA_BASE_DIR
 const deltaRepository = process.env.TETHER_WINDOWS_DELTA_REPOSITORY

@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { builderTargetArgs, candidateBuilderEnv, pruneManagedCandidateOutputs, replaceCandidateOutputSetting, verifyCandidatePlugin, writeCandidateOwnershipMarker } from '../desktop/packaging/build-candidate.mjs'
+import { builderTargetArgs, candidateBuilderEnv, macImageRetryPath, pruneManagedCandidateOutputs, replaceCandidateOutputSetting, verifyCandidatePlugin, writeCandidateOwnershipMarker } from '../desktop/packaging/build-candidate.mjs'
 
 const root = new URL('../', import.meta.url)
 // macOS aliases /var to /private/var. Start from the physical temp directory
@@ -113,6 +113,20 @@ test('builder pins the verified Electron package and distribution versions', () 
 
 test('desktop OIDC helper is included in the packaged application', () => {
   assert.match(read('desktop/packaging/electron-builder.yml'), /^  - oidc-auth\.js$/m)
+})
+
+test('only a busy macOS image detach can reuse the matching completed app bundle', t => {
+  const output = mkdtempSync(path.join(tempRoot, 'tether-dmg-'))
+  t.after(() => rmSync(output, { recursive: true, force: true }))
+  const log = 'dmgbuild.core.DMGError: Unable to detach device cleanly: hdiutil: couldn\'t eject "disk2" - Resource busy'
+  for (const [arch, dir] of [['x64', 'mac'], ['arm64', 'mac-arm64']]) {
+    const app = path.join(output, dir, 'Tether.app')
+    assert.equal(macImageRetryPath(output, arch, log), null)
+    mkdirSync(path.join(app, 'Contents'), { recursive: true })
+    writeFileSync(path.join(app, 'Contents', 'Info.plist'), '<plist/>')
+    assert.equal(macImageRetryPath(output, arch, log), app)
+    assert.equal(macImageRetryPath(output, arch, 'signing failed: Resource busy'), null)
+  }
 })
 
 test('candidate builder uses NSIS on Windows and keeps Linux and macOS targets', () => {
