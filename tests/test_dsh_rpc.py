@@ -114,8 +114,9 @@ def test_account_status_returns_redacted_login_projection(tmp_path: Path) -> Non
 
     assert result == {"state": "logged_in", "reason": "credential-stored",
                       "attempt_phase": "succeeded", "error_code": None}
-    assert transport.calls[1]["url"] == "http://127.0.0.1:59999/api/tether-dsh-account-status"
-    assert transport.calls[1]["body"]["payload"] == {"args": {"action": "get"}}
+    assert transport.calls[1]["url"] == "http://127.0.0.1:59999/tether-dsh-account-status/get"
+    assert transport.calls[1]["body"]["method"] == "get"
+    assert transport.calls[1]["body"]["payload"] == {}
 
 
 def test_account_status_unavailable_is_unknown_not_logged_in(tmp_path: Path) -> None:

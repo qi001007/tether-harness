@@ -179,6 +179,7 @@ function Legacy-Plan($Config,[string]$RootOverride) {
     $command = $node.process.CommandLine
     $exe = Local-Path $node.process.ExecutablePath -File
     $launcher = $exe
+    $launcherProcess = $null
     if ($exe -notmatch '(?i)\\\.venv\\Scripts\\pythonw?\.exe$') {
         $parent = User-Processes "ProcessId=$($node.process.ParentProcessId)" | Select-Object -First 1
         if ($parent -and $parent.ExecutablePath -match '(?i)\\\.venv\\Scripts\\pythonw?\.exe$' -and
@@ -188,6 +189,7 @@ function Legacy-Plan($Config,[string]$RootOverride) {
             (Argument $parent.CommandLine '--workspace') -eq (Argument $command '--workspace') -and
             (Argument $parent.CommandLine '--db') -eq (Argument $command '--db')) {
             $launcher = Local-Path $parent.ExecutablePath -File
+            $launcherProcess = $parent
         }
     }
     if (!$RootOverride -and $launcher -match '(?i)^(.*)\\\.venv\\Scripts\\pythonw?\.exe$') { $RootOverride = $Matches[1] }
@@ -218,7 +220,32 @@ function Legacy-Plan($Config,[string]$RootOverride) {
     if ($localToken -and $localToken -notmatch '^\S{32,}$') { Fail 'LOCAL_API_TOKEN_INVALID' }
     $managed = [ordered]@{workspace=$workspace; database=$database; environment=$environment; consolePort=$node.port}
     if ($localToken) { $managed['localApiToken'] = $localToken }
-    [pscustomobject]@{root=$root; executable=$exe; launcher=$launcher; process=$node.process; tasks=$tasks; snapshot=$node.snapshot; managed=$managed; token=$token}
+    [pscustomobject]@{root=$root; executable=$exe; launcher=$launcher; launcherProcess=$launcherProcess;
+        process=$node.process; tasks=$tasks; snapshot=$node.snapshot; managed=$managed; token=$token}
+}
+
+function Stop-PlannedProcess($Expected) {
+    if (!$Expected) { return }
+    $process = User-Processes "ProcessId=$($Expected.ProcessId)" | Select-Object -First 1
+    if (!$process) { return }
+    if ($process.CreationDate -ne $Expected.CreationDate -or
+        !(Same-PhysicalPath $process.ExecutablePath $Expected.ExecutablePath) -or
+        $process.CommandLine -cne $Expected.CommandLine) { Fail 'LEGACY_PROCESS_CHANGED' }
+    Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+}
+
+function Stop-LegacyNode($Plan) {
+    # Stop the verified venv shim first so it cannot relaunch its child.
+    Stop-PlannedProcess $Plan.launcherProcess
+    Stop-PlannedProcess $Plan.process
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    do {
+        $listeners = @(Get-NetTCPConnection -LocalPort $Plan.managed.consolePort -State Listen -ErrorAction SilentlyContinue)
+        if (!$listeners.Count) { return }
+        if ($listeners.OwningProcess | Where-Object { $_ -ne $Plan.process.ProcessId }) { Fail 'OLD_CONSOLE_STILL_BOUND' }
+        Start-Sleep -Milliseconds 400
+    } while ([DateTime]::UtcNow -lt $deadline)
+    Fail 'OLD_CONSOLE_STILL_BOUND'
 }
 
 function Managed-Processes($State) {
@@ -258,20 +285,51 @@ function Wait-AppShutdown([string]$Path,[int]$ExpectedPid,[switch]$Notify) {
     Fail 'APP_DID_NOT_EXIT'
 }
 
+function Restore-StartupTasks($Tasks) {
+    $failed = $false
+    foreach ($task in $Tasks | Where-Object enabled) {
+        try {
+            $registered = Get-ScheduledTask -TaskName $task.name -TaskPath $task.path
+            if ((Task-Owner $registered) -ne $ownerSid) { Fail 'LEGACY_TASK_WRONG_OWNER' }
+            if (!$registered.Settings.Enabled) { Enable-ScheduledTask -TaskName $task.name -TaskPath $task.path | Out-Null }
+        } catch { $failed = $true }
+    }
+    if ($failed) { Fail 'LEGACY_TASK_RESTORE_FAILED' }
+}
+
+function Disable-StartupTasks($State,[string]$JournalPath) {
+    try {
+        foreach ($task in $State.tasks | Where-Object enabled) {
+            $registered = Get-ScheduledTask -TaskName $task.name -TaskPath $task.path
+            if ((Task-Owner $registered) -ne $ownerSid) { Fail 'LEGACY_TASK_WRONG_OWNER' }
+            Disable-ScheduledTask -TaskName $task.name -TaskPath $task.path | Out-Null
+            if ((Get-ScheduledTask -TaskName $task.name -TaskPath $task.path).Settings.Enabled) { Fail 'LEGACY_TASK_DISABLE_FAILED' }
+        }
+    } catch {
+        $failure = $_
+        try {
+            Restore-StartupTasks $State.tasks
+            $State.phase = 'rolled_back'
+            Write-Json $JournalPath $State
+        } finally { Start-App $State.appExe }
+        if ($failure.Exception.Message -eq 'TETHER_MIGRATION_LEGACY_TASK_WRONG_OWNER') { throw $failure }
+        Fail 'LEGACY_TASK_DISABLE_FAILED'
+    }
+}
+
 function Rollback-Local($State,[string]$ConfigPath) {
     if (App-Processes $State.appExe) { Fail 'APP_MUST_EXIT_NORMALLY' }
     Managed-Processes $State | ForEach-Object { Stop-Process -Id $_.ProcessId }
     Write-Atomic $ConfigPath ([IO.File]::ReadAllBytes($State.backup))
-    foreach ($task in $State.tasks) {
-        $registered = Get-ScheduledTask -TaskName $task.name -TaskPath $task.path
-        if ((Task-Owner $registered) -ne $ownerSid) { Fail 'LEGACY_TASK_WRONG_OWNER' }
-        if ($task.enabled) { Enable-ScheduledTask -TaskName $task.name -TaskPath $task.path | Out-Null }
+    try {
+        Restore-StartupTasks $State.tasks
+        if (!(Local-NodeState $State.port)) {
+            $starter = $State.tasks | Where-Object enabled | Sort-Object name | Select-Object -First 1
+            Start-ScheduledTask -TaskName $starter.name -TaskPath $starter.path
+        }
+    } finally {
+        Start-App $State.appExe
     }
-    if (!(Local-NodeState $State.port)) {
-        $starter = $State.tasks | Where-Object enabled | Sort-Object name | Select-Object -First 1
-        Start-ScheduledTask -TaskName $starter.name -TaskPath $starter.path
-    }
-    Start-App $State.appExe
 }
 
 function Verify-Online($Config,$State) {
@@ -371,10 +429,12 @@ try {
     if (!$PSCmdlet.ShouldProcess($config.device,'Replace legacy startup with the installed App-managed Node')) { return }
     $expectedConfigHash = (Get-FileHash -LiteralPath $configPath).Hash
     Wait-AppShutdown $AppExe $WaitForAppExit -Notify
-    $state = $null
     try {
         $snapshot = Local-NodeState $plan.managed.consolePort
-        if (!$snapshot -or ($snapshot.runs | Where-Object { $_.state -in @('queued','dispatching','running','cancelling') })) { Fail 'NODE_BUSY_OR_UNAVAILABLE' }
+        $listeners = @(Get-NetTCPConnection -LocalPort $plan.managed.consolePort -State Listen -ErrorAction SilentlyContinue)
+        if (!$snapshot -or ($snapshot.device -cne $config.device -and $snapshot.device_id -cne $config.device) -or
+            !$listeners.Count -or ($listeners.OwningProcess | Where-Object { $_ -ne $plan.process.ProcessId }) -or
+            ($snapshot.runs | Where-Object { $_.state -in @('queued','dispatching','running','cancelling') })) { Fail 'NODE_BUSY_OR_UNAVAILABLE' }
         if ((Get-FileHash -LiteralPath $configPath).Hash -ne $expectedConfigHash) { Fail 'APP_CONFIG_CHANGED_DURING_HANDOFF' }
         New-Item -ItemType Directory -Force -Path $journalDir | Out-Null
         $backup = Join-Path $journalDir ("standalone-node-hub-$([guid]::NewGuid().ToString('N')).json")
@@ -385,48 +445,15 @@ try {
             port=$plan.managed.consolePort; tasks=$plan.tasks;
             hadLogonTask=[bool]($plan.tasks | Where-Object { $_.enabled -and $_.atLogon })}
         Write-Json $journalPath $state
+    } catch { Start-App $AppExe; throw }
+    Disable-StartupTasks $state $journalPath
+    try {
         foreach ($task in $plan.tasks) {
-            Disable-ScheduledTask -TaskName $task.name -TaskPath $task.path | Out-Null
             if ((Get-ScheduledTask -TaskName $task.name -TaskPath $task.path).State -eq 'Running') {
                 Stop-ScheduledTask -TaskName $task.name -TaskPath $task.path
             }
         }
-        $old = User-Processes "ProcessId=$($plan.process.ProcessId)" | Select-Object -First 1
-        if ($old -and ($old.CreationDate -ne $plan.process.CreationDate -or !(Same-PhysicalPath $old.ExecutablePath $plan.executable))) {
-            Fail 'LEGACY_PROCESS_CHANGED'
-        }
-        if ($old) { Stop-Process -Id $old.ProcessId -Force -ErrorAction SilentlyContinue }
-        # The legacy Node can be a launcher shim plus a child interpreter. Stop the
-        # whole tree; stopping only the listener lets the shim respawn it and keeps
-        # the console port bound, which used to abort this migration after the
-        # scheduled task had already been disabled.
-        $legacyTree = @(User-Processes "Name='pythonw.exe' or Name='python.exe' or Name='tether-python.exe'" | Where-Object {
-            (Same-PhysicalPath $_.ExecutablePath $plan.launcher) -or
-            (Same-PhysicalPath $_.ExecutablePath $plan.executable) -or
-            (([string]$_.CommandLine) -match 'tether\.node\.agent' -and
-             (([string]$_.CommandLine) -match [regex]::Escape([string]$state.workspace) -or
-              ([string]$_.CommandLine) -match ('--console-port\s+' + [regex]::Escape([string]$state.port))))
-        })
-        foreach ($legacyProcess in $legacyTree) {
-            if ($legacyProcess.ProcessId -ne $PID) { Stop-Process -Id $legacyProcess.ProcessId -Force -ErrorAction SilentlyContinue }
-        }
-        $deadline = [DateTime]::UtcNow.AddSeconds(15)
-        do {
-            $listeners = @(Get-NetTCPConnection -LocalPort $state.port -State Listen -ErrorAction SilentlyContinue)
-            if (!$listeners.Count) { break }
-            foreach ($listener in $listeners) {
-                $ownerProcess = User-Processes "ProcessId=$($listener.OwningProcess)" | Select-Object -First 1
-                if ($ownerProcess -and ((Same-PhysicalPath $ownerProcess.ExecutablePath $plan.launcher) -or
-                    (Same-PhysicalPath $ownerProcess.ExecutablePath $plan.executable) -or
-                    (([string]$ownerProcess.CommandLine) -match 'tether\.node\.agent'))) {
-                    Stop-Process -Id $ownerProcess.ProcessId -Force -ErrorAction SilentlyContinue
-                } else {
-                    Fail 'OLD_CONSOLE_STILL_BOUND'
-                }
-            }
-            Start-Sleep -Milliseconds 400
-        } while ([DateTime]::UtcNow -lt $deadline)
-        if ($listeners.Count) { Fail 'OLD_CONSOLE_STILL_BOUND' }
+        Stop-LegacyNode $plan
         $next = [ordered]@{}
         foreach ($property in $config.PSObject.Properties) { $next[$property.Name] = $property.Value }
         $next['nodeMode'] = 'managed'
@@ -444,7 +471,6 @@ try {
         Write-Json $journalPath $state
         Result @{status=$state.phase; device=$state.device; legacy_files_retained=$true; workspace=$state.workspace; database=$state.database}
     } catch {
-        if (!$state) { Start-App $AppExe; throw }
         if (App-Processes $AppExe) {
             $state.phase = 'rollback_requested'
             Write-Json $journalPath $state

@@ -202,6 +202,57 @@ test('remote update progress follows Hub acceptance after the component is insta
   assert.equal(deviceUpdateJobProgress({ status: 'error', progress: { percent: 65 } }, installed).label, '更新失败')
 })
 
+test('desktop settings only offers an update for an installed remote plugin owned by the current user', async () => {
+  const { remotePluginUpdateAvailable } = await import('../packages/tether-ui/src/app.js')
+  const laptop = { owner_id: 'owner', online: true, capabilities: { plugin_version: '0.2.93' } }
+  const info = { current_version: '0.2.93', latest_version: '1.0.2', update_available: true }
+  assert.equal(remotePluginUpdateAvailable(laptop, 'owner', info), true)
+  assert.equal(remotePluginUpdateAvailable(laptop, 'shared-user', info), false)
+  assert.equal(remotePluginUpdateAvailable({ ...laptop, online: false }, 'owner', info), false)
+  assert.equal(remotePluginUpdateAvailable({ ...laptop, capabilities: {} }, 'owner', info), false)
+  assert.equal(remotePluginUpdateAvailable(laptop, 'owner', { ...info, stale: true }), false)
+  assert.equal(remotePluginUpdateAvailable(laptop, 'owner', { ...info, current_version: '1.0.2' }), false)
+})
+
+test('desktop plugin update submits the Hub plugin origin only after checking that Node is excluded', async () => {
+  const { MinimalUpdateButton, markUpdateJobStarted } = await import('../packages/tether-ui/src/app.js')
+  const pluginSummary = { update_available: true, latest: { plugin: '1.0.2' }, components: ['plugin'] }
+  const combinedSummary = { ...pluginSummary, components: ['node', 'plugin'] }
+  const calls = []
+  const render = (summary, checked, job = null) => {
+    const states = [summary, job, '', false, false]
+    let index = 0
+    const React = {
+      useRef: current => ({ current }), useEffect() {},
+      useState() { return [states[index++], () => {}] }
+    }
+    const h = (type, props, ...children) => ({ type, props, children })
+    const api = async (url, options) => {
+      calls.push([url, options])
+      return options.method === 'GET' ? checked : { job_id: 'plugin-1', status: 'queued' }
+    }
+    return MinimalUpdateButton({ React, h, api, deviceId: 'LAPTOP-01', localDeviceId: 'DESKTOP-LOCAL', C: {},
+      host: { kind: 'app' }, originProduct: 'plugin', pluginOnly: true })?.children[0]
+  }
+  assert.equal(render(combinedSummary, combinedSummary), undefined)
+  await render(pluginSummary, combinedSummary).props.onClick()
+  assert.deepEqual(calls.splice(0), [['/api/devices/LAPTOP-01/update?origin_product=plugin', { method: 'GET' }]])
+  const oldAppJob = { job_id: 'app-1', origin_product: 'app', status: 'error', components: ['app'] }
+  const button = render(pluginSummary, pluginSummary, oldAppJob)
+  assert.equal(button.props['aria-label'], '更新 DSH 插件')
+  await button.props.onClick()
+  assert.deepEqual(calls, [
+    ['/api/devices/LAPTOP-01/update?origin_product=plugin', { method: 'GET' }],
+    ['/api/devices/LAPTOP-01/update/apply', { method: 'POST', body: JSON.stringify({ origin_product: 'plugin' }) }]
+  ])
+  const failedPlugin = {
+    job_id: 'plugin-retry', status: 'error', origin_product: 'plugin', components: ['plugin'], target_version: '1.0.2'
+  }
+  markUpdateJobStarted('native-hub', 'LAPTOP-01', failedPlugin.job_id)
+  const newerNode = { ...pluginSummary, target_version: '1.0.3', latest: { node: '1.0.3', plugin: '1.0.2' } }
+  assert.equal(render(newerNode, newerNode, failedPlugin).props['aria-label'], '查看更新状态')
+})
+
 test('external Node configuration skips spawn and exposes local API only after explicit validation', () => {
   assert.match(mainSource, /cfg\.nodeMode === 'external'[\s\S]*?env\.TETHER_NODE_MODE = cfg\.nodeMode/)
   assert.match(mainSource, /current\.nodeMode === 'external'[\s\S]*?nodeMode: 'external'/,
@@ -284,9 +335,9 @@ test('a second window attaches to a running install instead of failing it', () =
   assert.match(source, /const settled = await waitForUpdateSettle\(component, entry\.scope, entry\.authority\)\s*if \(!settled\) \{\s*const reason = component \+ ' 更新仍在进行，尚未确认完成'\s*failure = component === 'node' \? await rollbackPreparedNode\(reason\) : failure \|\| reason\s*continue/,
     'a still-running Node update is rolled back after settling times out')
   assert.match(source, /const latest = await apiRef\.current\(devicePath \+ '\/update\/job'/)
-  assert.match(source, /const restored = currentDeviceUpdateJob\(data, latest && latest\.status !== 'done' \? latest : null\)/,
+  assert.match(source, /const restored = matchingJob\(data, latest && latest\.status !== 'done' \? latest : null\)/,
     'a second device window restores the existing nonterminal job')
-  assert.match(source, /const next = currentDeviceUpdateJob\(summary, await apiRef\.current\(devicePath \+ '\/update\/job'/)
+  assert.match(source, /const next = matchingJob\(summary, await apiRef\.current\(devicePath \+ '\/update\/job'/)
   assert.match(source, /const timer = setInterval\(poll, 1000\)/,
     'the attached job is observed until its terminal status')
 })

@@ -3,15 +3,17 @@ import fs from 'node:fs'
 import test from 'node:test'
 import { createAgentsPage, readCodegEditorPreferences } from '../packages/tether-ui/src/agents-page.js'
 import { AgentCatalogView } from '../packages/tether-ui/src/agent-catalog.js'
+import { AgentAccountsPanel } from '../packages/tether-ui/src/agent-accounts-panel.js'
 import { createTerminalDock } from '../packages/tether-ui/src/terminal-dock.js'
 import { resolveCliPickerAddress, TetherFolderPickDialog } from '../packages/tether-ui/src/tether-folder-pick-dialog.js'
 
-function hookRenderer(executeGuest = () => undefined) {
+function hookRenderer(executeGuest = () => undefined, Root = createAgentsPage) {
   const instances = new Map()
   const guests = new Map()
   const pending = []
   let current = null
   const React = {
+    Fragment: Symbol('Fragment'),
     createElement(type, props, ...children) {
       if ((type === 'webview' || type === 'iframe') && props?.ref && typeof props.ref === 'object') {
         let guest = guests.get(props.key)
@@ -63,6 +65,15 @@ function hookRenderer(executeGuest = () => undefined) {
       if (!(slot in current.hooks)) current.hooks[slot] = { current: initial }
       return current.hooks[slot]
     },
+    useMemo(factory, dependencies) {
+      const slot = current.cursor++
+      const previous = current.hooks[slot]
+      if (!previous || dependencies.some((value, index) => !Object.is(value, previous.dependencies[index]))) {
+        current.hooks[slot] = { value: factory(), dependencies }
+      }
+      return current.hooks[slot].value
+    },
+    useCallback(callback, dependencies) { return React.useMemo(() => callback, dependencies) },
     useEffect(effect, dependencies) {
       const slot = current.cursor++
       const previous = current.hooks[slot]
@@ -84,7 +95,7 @@ function hookRenderer(executeGuest = () => undefined) {
   const expand = (node, path) => {
     if (Array.isArray(node)) return node.map((child, index) => expand(child, path + '/' + index))
     if (!node || typeof node !== 'object') return node
-    if (typeof node.type === 'function' && ['AgentTargetPage', 'AgentHome'].includes(node.type.name)) {
+    if (typeof node.type === 'function' && ['AgentTargetPage', 'AgentHome', 'AgentProfilesPanel', 'QoderAccountCard'].includes(node.type.name)) {
       return invoke(node.type, node.props, path)
     }
     return { ...node, children: expand(node.children || [], path) }
@@ -99,7 +110,7 @@ function hookRenderer(executeGuest = () => undefined) {
       let tree
       for (let round = 0; round < 12; round += 1) {
         pending.length = 0
-        tree = invoke(createAgentsPage, props, 'root')
+        tree = invoke(Root, props, 'root')
         for (const entry of pending.splice(0)) {
           const previous = entry.instance.hooks[entry.slot]
           if (previous && previous.cleanup) previous.cleanup()
@@ -170,6 +181,83 @@ function pageProps(React, open, calls, options = {}) {
 }
 
 const herdrRequest = 'tether:herdr-terminal'
+
+test('Codex account login remains open after a temporary device disconnect and reloads the saved profile', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let cancelled = 0
+  let reads = 0
+  let listed = 0
+  const previousWindow = globalThis.window
+  globalThis.window = { tetherApp: {
+    startCodexAccountLogin: async () => ({ mode: 'loopback', loginId: 'fixture-login' }),
+    cancelCodexAccountLogin: async () => { cancelled += 1 }
+  } }
+  const renderer = hookRenderer(undefined, AgentAccountsPanel)
+  t.after(() => {
+    renderer.unmount()
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  })
+  const props = { React: renderer.React, Glyph: () => null, C: {}, device: 'node-a', agent: { id: 'codex', accounts: true },
+    post: async (route) => {
+      assert.ok(route.startsWith('/api/devices/node-a/fs/'))
+      if (route.endsWith('/agents_accounts')) {
+        listed += 1
+        return { loginMode: 'device', profiles: reads < 2 ? [] : [{ id: 'saved-profile', name: 'Saved' }] }
+      }
+      assert.ok(route.endsWith('/agents_account_login_status'))
+      if (++reads === 1) throw Object.assign(new Error('device offline: node-a'), { status: 409 })
+      return { status: 'success' }
+    } }
+  let tree = await renderer.render(props)
+  await findButton(tree, '添加账号').props.onClick()
+  tree = await renderer.render(props)
+  t.mock.timers.tick(1200)
+  tree = await renderer.render(props)
+  assert.equal(reads, 1)
+  assert.equal(cancelled, 0)
+  assert.match(textContent(tree), /等待浏览器完成登录/)
+  t.mock.timers.tick(1200)
+  tree = await renderer.render(props)
+  assert.equal(cancelled, 1)
+  assert.ok(listed >= 2)
+  assert.match(textContent(tree), /账号已添加/)
+})
+
+test('Qoder offers a target workspace start only after detecting that it is installed and stopped', async (t) => {
+  let runtimeRunning = false
+  const calls = []
+  const previousWindow = globalThis.window
+  globalThis.window = { tetherApp: { startQoderAccountLogin: () => assert.fail('unexpected authorization') } }
+  const renderer = hookRenderer(undefined, AgentAccountsPanel)
+  t.after(() => {
+    renderer.unmount()
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  })
+  const props = { React: renderer.React, Glyph: () => null, C: {}, device: 'node-b', agent: { id: 'qoder' },
+    post: async (route, body) => {
+      assert.ok(route.startsWith('/api/devices/node-b/fs/'))
+      const op = route.split('/').at(-1)
+      calls.push(op)
+      if (op === 'agents_qoder_auth') {
+        assert.deepEqual(body, { action: 'probe' })
+        if (!runtimeRunning) throw Object.assign(new Error('Qoder probe unavailable'), { code: 'qoder_auth' })
+        return { device_id: 'node-b', installed: true, logged_in: false }
+      }
+      if (op === 'agents_runtime_start') runtimeRunning = true
+      return { device_id: 'node-b', installed: true, running: runtimeRunning }
+    } }
+  let tree = await renderer.render(props)
+  assert.deepEqual(calls, ['agents_qoder_auth', 'agents_runtime_status'])
+  assert.match(textContent(tree), /工作台尚未启动/)
+  assert.equal(findButton(tree, '网页登录'), null)
+  await findButton(tree, '启动工作台').props.onClick()
+  tree = await renderer.render(props)
+  assert.deepEqual(calls, ['agents_qoder_auth', 'agents_runtime_status', 'agents_runtime_start', 'agents_qoder_auth'])
+  assert.ok(findButton(tree, '网页登录'))
+})
+
 const herdrReply = 'tether:herdr-terminal-reply'
 const herdrCapabilities = {
   herdr_installed: true, herdr_pending_panes: 1, herdr_empty_workspace: 1,

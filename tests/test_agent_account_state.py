@@ -24,6 +24,19 @@ def fixture(tmp_path, *, codeg=(), node=(), apis=None):
                                _read_state=lambda: {"pid": 21, "port": 4200, "token": "test-runtime-token"}))
 
 
+def test_dsh_key_and_web_login_are_distinct(tmp_path):
+    service = fixture(tmp_path, node=("dsh",))
+    instance = {"pid": 24, "profile": "desktop", "port": 5050}
+    service.dsh_account_surface = SimpleNamespace(descriptor_info=lambda: instance)
+    def status(args):
+        assert args == {"instance": instance}
+        return {"state": "logged_out", "api_key_configured": True}
+    service._op_dsh_account_status = status
+    result = agent_account_state.read_agent_account(service, "dsh")
+    assert result["state"] == "configured" and result["api_key_configured"] is True
+    assert result["login_mode"] == "dsh"
+
+
 def test_all_builtins_have_explicit_uninstalled_state(tmp_path, monkeypatch):
     def missing(_selection):
         raise agent_account_state.CodexCliMissing()

@@ -3314,26 +3314,24 @@ class FsService:
         if action != "get" and not instance_token:
             raise FsError("目标 DSH 缺少实例绑定，请更新目标工作区插件", "account_login_unavailable")
         client = DshRpcClient(surface_url=lambda: auth_url, timeout=27 if action == "callback" else 6)
-        try:
-            origin, auth = client.surface()
-            cookie = client._authorized_cookie(origin, auth)
-            payload = ({key: args.get(key) for key in ("request_id", "callback_origin", "code", "state")}
-                       if action != "get" else {})
-            if action != "get":
+        if action == "get":
+            result = client.account_status()
+        else:
+            try:
+                origin, auth = client.surface()
+                cookie = client._authorized_cookie(origin, auth)
+                payload = {key: args.get(key) for key in ("request_id", "callback_origin", "code", "state")}
                 payload["instance_token"] = instance_token
-            body = json.dumps({"type": "client-request", "rpcId": str(uuid.uuid4()),
-                               "method": action, "payload": payload}).encode("utf-8")
-            status, _, response = client._http_transport(
-                "POST", f"{origin}/tether-dsh-account-status/{action}",
-                {"Content-Type": "application/json", "Accept": "application/json", "Cookie": cookie}, body)
-            if status != 200:
-                raise DshRpcError("target Host rejected the account request",
-                                  "account_rpc_unavailable" if status == 404 else "account_host_rejected")
-            result = client._value(response)
-        except DshRpcError as exc:
-            if action == "get" and exc.code == "account_rpc_unavailable":
-                result = {"state": "unknown", "reason": exc.code}
-            else:
+                body = json.dumps({"type": "client-request", "rpcId": str(uuid.uuid4()),
+                                   "method": action, "payload": payload}).encode("utf-8")
+                status, _, response = client._http_transport(
+                    "POST", f"{origin}/tether-dsh-account-status/{action}",
+                    {"Content-Type": "application/json", "Accept": "application/json", "Cookie": cookie}, body)
+                if status != 200:
+                    raise DshRpcError("target Host rejected the account request",
+                                      "account_rpc_unavailable" if status == 404 else "account_host_rejected")
+                result = client._value(response)
+            except DshRpcError as exc:
                 raise FsError("目标 DSH 未完成官方账号操作", exc.code) from None
         if identity() != before or surface.account_binding() != (auth_url, instance_token):
             raise FsError("目标 DSH 实例已变化，请重新打开工作区", "host_changed")

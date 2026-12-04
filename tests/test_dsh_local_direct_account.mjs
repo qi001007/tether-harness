@@ -40,6 +40,7 @@ test('localDirect grant resolves DSH account status and completes in-APP OAuth l
           return jsonResponse(200, {
             device_id: 'DESKTOP-LOCAL',
             state: currentLoginState,
+            api_key_configured: true,
             reason: currentLoginState === 'logged_in' ? 'profile_confirmed' : 'no_credential',
             instance,
           })
@@ -74,6 +75,7 @@ test('localDirect grant resolves DSH account status and completes in-APP OAuth l
 
   const before = await workbench.accountStatus('DESKTOP-LOCAL', instance, grantId)
   assert.equal(before.state, 'logged_out')
+  assert.equal(before.api_key_configured, true)
   assert.deepEqual(before.instance, instance)
 
   const spoofed = await workbench.accountStatus('LAPTOP-01', instance, grantId)

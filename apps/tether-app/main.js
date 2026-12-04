@@ -1646,7 +1646,7 @@ handleTrusted('tether:workbench-open-dsh-surface', async (_event, targetId) => {
   try { return await nativeWorkbench.openDshSurface(targetId) } catch (error) {
     const status = error.response?.status || error.status || 503
     const detail = (await error.response?.json().catch(() => null))?.detail
-    const code = detail?.code || error.code
+    const code = detail?.code || (isTransportError(error) ? 'surface_timeout' : error.code)
     const known = ['descriptor_missing', 'descriptor_invalid', 'device_offline', 'node_update_required', 'host_unreachable', 'auth_failed', 'surface_timeout']
     return { ok: false, status, code: known.includes(code) ? code : ([401, 403].includes(status) ? 'surface_forbidden' : 'surface_error') }
   }
@@ -2018,7 +2018,19 @@ const locked = app.requestSingleInstanceLock()
 if (!locked) {
   app.quit()
 } else {
-  let pendingInstalledSignIn = packaged && !candidateMode && process.platform === 'win32'
+  const installedWindows = packaged && !candidateMode && process.platform === 'win32'
+  const updated = installedWindows && !shotPath && process.argv.includes('--updated')
+  let usedAppSinceUpdate = false
+  if (updated) {
+    app.on('web-contents-created', (_event, contents) => {
+      contents.on('input-event', (_inputEvent, input) => {
+        if (['mouseDown', 'mouseWheel', 'rawKeyDown', 'keyDown', 'touchStart', 'pointerDown'].includes(input.type)) {
+          usedAppSinceUpdate = true
+        }
+      })
+    })
+  }
+  let pendingInstalledSignIn = installedWindows
     ? process.argv.includes('--device-sign-in') ? { mode: 'device', writeResultToStdout: true }
       : process.argv.includes('--sign-in') ? { mode: 'browser', writeResultToStdout: false } : null
     : ''
@@ -2138,17 +2150,19 @@ if (!locked) {
     await createWindow()
     startupComplete = true
     await runInstalledSignIn()
-    if (packaged && !candidateMode && process.platform === 'win32') {
+    if (installedWindows && !shotPath) {
       await startupAuth
       void finishStandaloneUpgrade({ app, dataDir, resources: process.resourcesPath,
-        device: supervisor.device, nodeMode: supervisor.nodeMode, updated: process.argv.includes('--updated'), log,
+        device: supervisor.device, nodeMode: supervisor.nodeMode, updated, log,
+        canSwitch: () => !isQuitting && !usedAppSinceUpdate && process.uptime() < 60,
         restoreLoginStart: () => setAutoStartAtLogin(true),
         read: async (route, body) => {
-          const options = { cache: 'no-store', signal: AbortSignal.timeout(15000) }
+          // The Hub can wait 20 seconds for a Node RPC, plus network time in either direction.
+          const options = { cache: 'no-store', signal: AbortSignal.timeout(route.startsWith('/api/devices/') ? 25000 : 15000) }
           if (body) Object.assign(options, { method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify(body) })
           const response = await controllerFetch(new URL(route, trustedControllerOrigin()).toString(), options)
-          if (!response.ok) throw new Error('Node adoption status unavailable')
+          if (!response.ok) throw Object.assign(new Error('Node adoption status unavailable'), { status: response.status })
           const payload = await response.json()
           if (payload.ok === false) throw new Error('Node adoption check failed')
           return payload.value ?? payload

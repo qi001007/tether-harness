@@ -130,8 +130,11 @@ def read_agent_account(service: Any, requested: Any) -> dict[str, Any]:
             instance = service.dsh_account_surface.descriptor_info()
             if instance.get("pid"):
                 result["installed"] = True
-                current = service._dsh_account_status({"instance": instance})
-                if current.get("state") in {"logged_in", "logged_out", "unknown"}:
+                current = service._op_dsh_account_status({"instance": instance})
+                if current.get("api_key_configured") is True and current.get("state") != "logged_in":
+                    result["api_key_configured"] = True
+                    state = "configured"
+                elif current.get("state") in {"logged_in", "logged_out", "unknown"}:
                     state = current["state"]
         elif node_id == "cursor" and running:
             current = runtime._api_post("acp_cursor_auth_status", {}, int(port), token, 6)

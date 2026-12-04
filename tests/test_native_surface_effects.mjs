@@ -1154,3 +1154,62 @@ test('local Electron NativeSurface uses the main-process local DSH bootstrap', a
     }
   }
 })
+
+test('local Electron NativeSurface retries a transient descriptor failure and stops at the retry limit', async () => {
+  const previous = { window: globalThis.window, document: globalThis.document,
+    setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
+  const timers = new Map()
+  let timerId = 0
+  globalThis.setTimeout = (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id }
+  globalThis.clearTimeout = (id) => timers.delete(id)
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
+  globalThis.window = { location: { origin: 'http://127.0.0.1:18892', protocol: 'http:' },
+    localStorage: { getItem: () => null, setItem() {} } }
+  const offline = { ok: false, status: 409, code: 'device_offline' }
+  const timeout = { ok: false, status: 504, code: 'surface_timeout' }
+  const ready = { targetId: 'device-a', serviceId: 'dsh-native', grantId: 'local-grant',
+    partition: 'persist:tether-wb-' + 'a'.repeat(40),
+    endpoint: 'http://127.0.0.1:50669/?token=' + 'f'.repeat(43), localDirect: true }
+  try {
+    for (const [responses, retryDelays, shouldMount] of [
+      [[offline, ready], [1000], true],
+      [[timeout, timeout, timeout, timeout], [1000, 2000, 4000], false],
+      [[{ ok: false, status: 403, code: 'surface_forbidden' }], [], false],
+      [[{ ok: false, status: 502, code: 'auth_failed' }], [], false],
+      [[{ ok: false, status: 503, code: 'surface_error' }], [], false],
+      [[{ ok: false, status: 409, code: 'descriptor_invalid' }], [], false],
+    ]) {
+      let calls = 0
+      const host = { kind: 'app', apiBase: () => 'http://127.0.0.1:18892',
+        surfaceBase: () => 'http://127.0.0.1:18892', hubConfig: () => null,
+        hubRequest: async () => ({ status: 200, body: { installed: true, running: true, surface: true } }),
+        workbench: { openDshSurface: async () => responses[calls++] } }
+      const renderer = createHookRenderer({ deviceId: 'device-a', online: true, visible: true, localDeviceId: 'device-a' })
+      renderer.setComponent(createTetherPanel({ React: renderer.React, Native: createWebNative(renderer.React), host }).NativeSurface)
+      try {
+        renderer.render()
+        await tick()
+        for (const delay of retryDelays) {
+          const retry = [...timers.entries()].find(([, timer]) => timer.delay === delay)
+          assert.ok(retry, 'a transient error schedules a retry after ' + delay + ' ms')
+          timers.delete(retry[0])
+          retry[1].callback()
+          renderer.render()
+          await tick()
+        }
+        renderer.render()
+        assert.equal(calls, responses.length)
+        assert.equal(Boolean(walk(renderer.output(), (node) => node.type === 'webview')), shouldMount)
+        assert.ok(![...timers.values()].some((timer) => [1000, 2000, 4000].includes(timer.delay)),
+          'the renderer stops retrying after recovery, exhaustion, or a non-transient error')
+      } finally {
+        renderer.dispose()
+      }
+    }
+  } finally {
+    for (const key of Object.keys(previous)) {
+      if (previous[key] === undefined) delete globalThis[key]
+      else globalThis[key] = previous[key]
+    }
+  }
+})

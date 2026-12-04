@@ -194,8 +194,46 @@ def copy_prepared_tree(source: Path, destination: Path) -> None:
             raise ValueError(f"copied runtime link is dangling or escapes its component: {relative}") from error
 
 
+# Test directories from the pinned DSH and MeshCentral locks. Keep package
+# entry points and avoid applying these names to unrelated packages.
+WINDOWS_DEPENDENCY_TEST_DIRS = (
+    "@agentclientprotocol/sdk/dist/test-support/",
+    "@mixmark-io/domino/test/",
+    "body-parser/node_modules/qs/test/",
+    "dunder-proto/test/",
+    "express-handlebars/spec/",
+    "fast-uri/benchmark/",
+    "fast-uri/test/",
+    "gaxios/build/cjs/test/",
+    "gaxios/build/esm/test/",
+    "has-symbols/test/",
+    "has-tostringtag/test/",
+    "is-generator-function/test/",
+    "json-schema-traverse/spec/",
+    "minimist/test/",
+    "object-inspect/test/",
+    "qs/test/",
+    "restructure/test/",
+    "wordwrap/test/",
+    "zod/src/v3/benchmarks/",
+    "zod/src/v3/tests/",
+    "zod/src/v4/classic/tests/",
+    "zod/src/v4/core/tests/",
+    "zod/src/v4/mini/tests/",
+)
+
+
 def is_windows_dependency_metadata(relative: Path) -> bool:
     parts = relative.parts
+    name = relative.name.lower()
+    if relative.suffix.lower() not in {".md", ".txt", ".rst"} and not name.startswith(
+        ("license", "licence", "copying", "copyright", "notice", "readme", "changelog", "authors", "third-party")
+    ):
+        dependency_path = relative.as_posix()
+        if dependency_path.startswith(WINDOWS_DEPENDENCY_TEST_DIRS) or (
+            dependency_path.startswith("@agentclientprotocol/sdk/dist/") and name.endswith(".test.js")
+        ):
+            return True
     if relative.name.endswith(".map"):
         return True
     # Keep the bundled DSH packages' own extension types.

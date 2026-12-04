@@ -40,7 +40,8 @@ from websockets.sync.client import connect
 
 DESCRIPTOR_NAME = ("storages", "tether", "native-surface.json")
 READ_ENDPOINTS = frozenset({"session/list", "session/page", "session/projections",
-                            "session/modelCatalog", "commands/list", "tether-dsh-account-status"})
+                            "session/modelCatalog", "commands/list", "tether-dsh-account-status/get",
+                            "account/getState", "credentials/describe"})
 ATTACH_ENDPOINT = "tether-dsh-workspace/attach"
 INSPECT_ATTACHMENT_ENDPOINT = "tether-dsh-workspace/inspect"
 ALLOWED_ENDPOINTS = READ_ENDPOINTS | {"session/prompt", "session/create", "workspace/create",
@@ -270,7 +271,7 @@ class DshRpcClient:
         origin, auth_url = self.surface()
         # A HostConnection plugin channel uses the action as method and receives the raw payload.
         path, method, payload = ((f"/{endpoint}", endpoint.rsplit("/", 1)[1], arguments)
-                                 if endpoint in {ATTACH_ENDPOINT, INSPECT_ATTACHMENT_ENDPOINT}
+                                 if endpoint in {ATTACH_ENDPOINT, INSPECT_ATTACHMENT_ENDPOINT, "tether-dsh-account-status/get"}
                                  else (f"/api/{endpoint}", endpoint, {"args": arguments}))
         body = json.dumps({"type": "client-request", "rpcId": str(uuid.uuid4()),
                            "method": method, "payload": payload},
@@ -818,12 +819,37 @@ class DshRpcClient:
         return {"cursor": cursor, "records": [record for page in reversed(pages) for record in page],
                 "header": snapshot["header"], "projections": snapshot.get("projections", {})}
 
+    def deepseek_key_configured(self) -> bool | None:
+        """Ask the selected Host for presence only. Never read or verify a key here."""
+        try:
+            data = self.rpc("credentials/describe", {"refs": ["DEEPSEEK_API_KEY"]})
+        except DshRpcError:
+            return None
+        info = data.get("DEEPSEEK_API_KEY") if isinstance(data, dict) else None
+        return info["configured"] if isinstance(info, dict) and type(info.get("configured")) is bool else None
+
+    def native_account_status(self) -> dict[str, Any]:
+        """Older Tether plugins lack the account bridge. Read the Host's standard projection."""
+        try:
+            view = self.rpc("account/getState", {})
+        except DshRpcError:
+            view = None
+        status = view.get("status") if isinstance(view, dict) else None
+        if status == "signed-out":
+            return {"state": "logged_out", "reason": "signed-out"}
+        # A stored web credential alone is not proof of an active account.
+        return {"state": "unknown", "reason": "credential_unverified" if status == "credential-stored"
+                else "account_rpc_unavailable"}
+
     def account_status(self) -> dict[str, Any]:
         """Return a redacted DSH account projection; absence of a source is unknown."""
         try:
-            value = self.rpc("tether-dsh-account-status", {"action": "get"})
+            value = self.rpc("tether-dsh-account-status/get", {})
         except DshRpcError as exc:
-            return {"state": "unknown", "reason": exc.code}
+            if exc.status not in (404, 405, 501):
+                return {"state": "unknown", "reason": exc.code}
+            value = self.native_account_status()
+            value["account_login_available"] = False
         if not isinstance(value, dict):
             return {"state": "unknown", "reason": "malformed_account_status"}
         state = value.get("state") if value.get("state") in {"logged_in", "logged_out", "unknown"} else "unknown"
@@ -831,6 +857,12 @@ class DshRpcClient:
         for key in ("attempt_phase", "error_code"):
             raw = value.get(key)
             result[key] = raw[:64] if isinstance(raw, str) and raw else None
+        if value.get("account_login_available") is False:
+            result["account_login_available"] = False
+        if state != "logged_in":
+            configured = self.deepseek_key_configured()
+            if configured is not None:
+                result["api_key_configured"] = configured
         return result
 
     # -- writer API --------------------------------------------------------

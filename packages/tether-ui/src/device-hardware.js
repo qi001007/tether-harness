@@ -46,7 +46,16 @@ export function useDeviceHardware(React, { devices, owner, hub, generation, refr
       busy.add(id)
       try {
         const body = force && device.capabilities.hardware_refresh ? { refresh: true } : {}
-        const result = await post('/api/devices/' + encodeURIComponent(id) + '/fs/hardware_info', body)
+        const path = '/api/devices/' + encodeURIComponent(id) + '/fs/hardware_info'
+        let result
+        try {
+          result = await post(path, body)
+        } catch (error) {
+          if (previous?.data || !['device_offline', 'node_timeout'].includes(error.code)) throw error
+          await new Promise(resolve => setTimeout(resolve, 1500))
+          if (!active || (document.hidden && !force)) return
+          result = await post(path, body)
+        }
         if (!active) return
         if (result?.device_id !== id || result.hardware_info_protocol !== 1 || !result.hardware) {
           throw new Error('设备信息不匹配')
@@ -90,7 +99,13 @@ export function useDeviceHardware(React, { devices, owner, hub, generation, refr
   const active = state?.scope === scope && targets.size > 0
   return {
     busy: !!(active && state.busy),
-    get: device => active && device && targets.has(device.device_id) ? state.items.get(device.device_id) : null
+    get(device) {
+      const target = active && device && targets.get(device.device_id)
+      if (!target) return null
+      const entry = state.items.get(target.device_id)
+      const cached = desktop && target.hardware_snapshot
+      return !entry?.data && cached?.data ? { ...cached, ...entry } : entry
+    }
   }
 }
 

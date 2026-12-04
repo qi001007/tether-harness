@@ -33,6 +33,7 @@ test('an old Windows installation can hand over only its own idle device', () =>
   assert.equal(ownerDevice({ ...state, user: { user_id: 'other' } }, 'a'), null)
   assert.equal(idleForMigration(state, sessions, jobs, copy, 'a'), true)
   assert.equal(idleForMigration(state, { sessions: [{ status: 'running' }] }, jobs, copy, 'a'), false)
+  assert.equal(idleForMigration(state, { sessions: [{ status: 'unknown' }] }, jobs, copy, 'a'), false)
   assert.equal(idleForMigration(state, sessions, [{ state: 'verifying' }], copy, 'a'), false)
   assert.equal(idleForMigration(state, sessions, jobs, { state: 'running' }, 'a'), false)
   assert.equal(idleForMigration({ ...state, runs: [{ device_id: 'a', state: 'dispatching' }] },
@@ -64,14 +65,16 @@ test('standalone adoption retries transient failures, rechecks serially and star
         status: 'plan', device: 'a', switch_ready: true, workspace: '工作区'
       }), 'utf16le') }
     },
-    read: async (route) => {
+    read: async (route, body) => {
       assert.equal(++activeReads, 1)
       await new Promise(setImmediate)
       activeReads -= 1
       const step = route.split('/').at(-1)
       calls.push(step)
+      if (step === 'state' || step === 'sessions') assert.equal(body, undefined)
+      else assert.deepEqual(body, {})
       if (step === 'state') return state
-      if (step === 'sessions') return { sessions: [] }
+      if (step === 'sessions') return { sessions: [{ status: 'completed' }] }
       if (step === 'transfer_job_list') return { jobs: [] }
       if (++copies === 1) throw Object.assign(new Error('private Hub details'), { status: 409 })
       return { state: 'idle' }
@@ -91,16 +94,19 @@ test('standalone adoption retries transient failures, rechecks serially and star
     'state', 'sessions', 'transfer_job_list', 'transfer_status',
     'state', 'sessions', 'transfer_job_list', 'transfer_status', 'state', 'switch', 'unref', 'quit'
   ])
-  assert.deepEqual(logs, ['Standalone Node migration plan unavailable', 'Standalone Node migration copy status unavailable'])
+  assert.deepEqual(logs, ['Standalone Node migration plan unavailable', 'Standalone Node migration copy status unavailable (HTTP 409)'])
 })
 
 test('standalone adoption refuses mismatched or busy devices and stops after three unavailable checks', async () => {
   const matching = { user: { user_id: 'owner' }, devices: [{ device_id: 'a', online: true, owner_id: 'owner' }], runs: [] }
-  for (const scenario of ['wrong_plan_device', 'wrong_owner', 'owner_changed', 'busy', 'offline']) {
+  const readsExpected = { ordinary_start: 0, app_in_use: 0, wrong_plan_device: 0, wrong_owner: 1,
+    owner_changed: 5, busy: 1, offline: 3, dsh_busy: 2, dsh_denied: 2, wrong_transfer_target: 4 }
+  for (const [scenario, expectedReads] of Object.entries(readsExpected)) {
     let reads = 0
     await finishStandaloneUpgrade({
       systemRoot: root,
-      dataDir: path.join(root, 'migration-refusal-fixture'), resources: root, nodeMode: 'external', device: 'a', updated: true,
+      dataDir: path.join(root, 'migration-refusal-fixture'), resources: root, nodeMode: 'external', device: 'a',
+      updated: scenario !== 'ordinary_start', canSwitch: () => scenario !== 'app_in_use',
       app: { getPath: () => 'Tether.exe' },
       log: () => {},
       wait: async () => {},
@@ -111,18 +117,42 @@ test('standalone adoption refuses mismatched or busy devices and stops after thr
         reads += 1
         if (scenario === 'offline') throw new Error('unavailable')
         if (scenario === 'wrong_owner') return { ...matching, user: { user_id: 'other' } }
-        if (scenario === 'owner_changed') {
-          if (route.endsWith('/sessions')) return { sessions: [] }
-          if (route.endsWith('/transfer_job_list')) return { jobs: [] }
-          if (route.endsWith('/transfer_status')) return { state: 'idle' }
-          return reads === 1 ? matching : { ...matching, user: { user_id: 'other' } }
+        if (scenario === 'busy') return { ...matching, runs: [{ device_id: 'a', state: 'dispatching' }] }
+        if (route.endsWith('/sessions')) {
+          if (scenario === 'dsh_denied') throw Object.assign(new Error('private HTTP error'), { status: 403 })
+          return { sessions: scenario === 'dsh_busy' ? [{ status: 'running' }] : [] }
         }
-        return { ...matching, runs: [{ device_id: 'a', state: 'dispatching' }] }
+        if (route.endsWith('/transfer_job_list')) return { jobs: [], target_id: scenario === 'wrong_transfer_target' ? 'b' : 'a' }
+        if (route.endsWith('/transfer_status')) return { state: 'idle' }
+        return scenario === 'owner_changed' && reads > 1 ? { ...matching, user: { user_id: 'other' } } : matching
       },
       spawnImpl: () => assert.fail('unverified switch')
     })
-    assert.equal(reads, { wrong_plan_device: 0, wrong_owner: 1, owner_changed: 5, busy: 1, offline: 3 }[scenario])
+    assert.equal(reads, expectedReads, scenario)
   }
+})
+
+test('standalone adoption cancels the waiting helper if the APP becomes active before handoff', async () => {
+  let appUsed = false
+  let helperStopped = false
+  const helper = new EventEmitter()
+  helper.stdout = new PassThrough()
+  helper.kill = () => { helperStopped = true }
+  const state = { user: { user_id: 'owner' }, devices: [{ device_id: 'a', online: true, owner_id: 'owner' }], runs: [] }
+  await finishStandaloneUpgrade({
+    systemRoot: root, dataDir: path.join(root, 'migration-active-fixture'), resources: root,
+    nodeMode: 'external', device: 'a', updated: true, canSwitch: () => !appUsed,
+    app: { getPath: () => 'Tether.exe', quit: () => assert.fail('APP is in use') },
+    log: () => {},
+    execImpl: async () => ({ stdout: Buffer.from(JSON.stringify({ status: 'plan', device: 'a', switch_ready: true })) }),
+    read: async (route) => ({ state, sessions: { sessions: [] }, transfer_job_list: { jobs: [] },
+      transfer_status: { state: 'idle' } })[route.split('/').at(-1)],
+    spawnImpl: () => helper
+  })
+  appUsed = true
+  helper.stdout.end('TETHER_MIGRATION_READY\n')
+  assert.equal(helperStopped, true)
+  helper.emit('exit', null)
 })
 
 test('the packaged Node adopts the existing data and workspace under the App installer', async (t) => {

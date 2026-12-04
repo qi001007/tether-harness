@@ -29,7 +29,7 @@ function canResumeManagedNode(config, device, port) {
 function idleForMigration(state, sessions, transfers, copy, device) {
   const jobs = Array.isArray(transfers) ? transfers : transfers?.jobs ?? transfers?.items
   return idleRuns(state, device) && Array.isArray(sessions?.sessions) && Array.isArray(jobs)
-    && sessions.sessions.every((item) => item && item.status !== 'running')
+    && sessions.sessions.every((item) => ['idle', 'completed'].includes(item?.status))
     && jobs.every((item) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(item?.state))
     && ['idle', 'completed', 'failed', 'cancelled'].includes(copy?.state)
 }
@@ -44,21 +44,30 @@ function decodePlan(stdout) {
   return JSON.parse(new TextDecoder(encoding, { fatal: true }).decode(stdout).trim())
 }
 
-async function retryPreflight(run, onUnavailable, wait) {
+async function retryPreflight(run, onUnavailable, wait, canSwitch) {
   for (const waitMs of retryDelays) {
+    if (!canSwitch()) return false
     if (waitMs) await wait(waitMs)
+    if (!canSwitch()) return false
     try {
       return await run()
-    } catch (_) {
-      onUnavailable()
+    } catch (error) {
+      if (onUnavailable(error) === false) return false
     }
   }
   return false
 }
 
+function probeFailure(error) {
+  if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) return 'HTTP ' + error.status
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return 'request timed out'
+  if (error?.code === 'OIDC_REFRESH_UNAVAILABLE') return 'login refresh unavailable'
+  return 'request failed'
+}
+
 async function finishStandaloneUpgrade({
   app, dataDir, resources, device, nodeMode, updated, read, restoreLoginStart, log,
-  execImpl = exec, spawnImpl = spawn, wait = delay, systemRoot = process.env.SystemRoot
+  canSwitch = () => true, execImpl = exec, spawnImpl = spawn, wait = delay, systemRoot = process.env.SystemRoot
 }) {
   const stateFile = path.join(dataDir, 'private', 'standalone-node-migration.json')
   const adopting = updated && nodeMode === 'external'
@@ -111,7 +120,7 @@ async function finishStandaloneUpgrade({
         return false
       }
       return true
-    }, () => log('Standalone Node migration plan unavailable'), wait)
+    }, () => log('Standalone Node migration plan unavailable'), wait, canSwitch)
     if (!planned) return
 
     const prefix = '/api/devices/' + encodeURIComponent(device)
@@ -131,34 +140,49 @@ async function finishStandaloneUpgrade({
       const state = await readForPreflight('owner state', '/api/state')
       if (checkOwner(state)) {
         const sessions = await readForPreflight('DSH sessions', prefix + '/dsh/sessions')
-        if (sessions?.sessions?.some((item) => item?.status === 'running')) {
+        if (!Array.isArray(sessions?.sessions) || sessions.sessions.some((item) => !['idle', 'completed'].includes(item?.status))) {
           log('Standalone Node migration owner checks refused')
           return false
         }
         const transfers = await readForPreflight('transfer jobs', prefix + '/fs/transfer_job_list', {})
         const copy = await readForPreflight('copy status', prefix + '/fs/transfer_status', {})
-        const matching = [sessions, transfers, copy].every((result) => result?.device_id == null || result.device_id === device)
+        const matching = [sessions, transfers, copy].every((result) =>
+          (result?.device_id == null || result.device_id === device) && (result?.target_id == null || result.target_id === device))
         if (matching && idleForMigration(state, sessions, transfers, copy, device)
             && checkOwner(await readForPreflight('owner recheck', '/api/state'), state.user.user_id)) return true
       }
       log('Standalone Node migration owner checks refused')
       return false
-    }, () => log('Standalone Node migration ' + readStep + ' unavailable'), wait)
-    if (!verified) return
+    }, (error) => {
+      log('Standalone Node migration ' + readStep + ' unavailable (' + probeFailure(error) + ')')
+      return ![401, 403, 404, 405, 501].includes(error?.status)
+    }, wait, canSwitch)
+    if (!verified || !canSwitch()) return
 
     const helper = spawnImpl(powershell, [...args('Switch'), '-OwnerActivityVerified', '-WaitForAppExit', String(process.pid)],
       { windowsHide: true, detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
     helperStarted = true
     let ready = false
-    helper.once('error', () => log('Standalone Node migration switch could not start'))
-    helper.once('exit', () => {
+    helper.once('error', () => {
+      adoptionInProgress.delete(adoptionKey)
+      log('Standalone Node migration switch could not start')
+    })
+    helper.once('exit', (code) => {
+      adoptionInProgress.delete(adoptionKey)
       if (!ready) log('Standalone Node migration switch did not request handoff')
+      else if (Number.isInteger(code) && code !== 0) log('Standalone Node migration switch failed (exit ' + code + ')')
     })
     const output = createInterface({ input: helper.stdout })
     output.on('line', (line) => {
       if (!ready && line === 'TETHER_MIGRATION_READY') {
         ready = true
         output.close()
+        if (!canSwitch()) {
+          // The helper has announced readiness but is still waiting for this APP to exit.
+          helper.kill()
+          log('Standalone Node migration deferred before handoff')
+          return
+        }
         helper.unref()
         app.quit()
       }

@@ -3,6 +3,16 @@ import { readAccount, writeAccount } from './agent-account-cache.js'
 import { createUiOverlays, TETHER_DIALOG_Z_INDEX } from './ui-overlays.js'
 
 const PLAN_LABELS = { plus: 'Plus', pro: 'Pro', free: 'Free', team: 'Team', business: 'Business' }
+const CODEX_AUTH_TIMEOUT_MS = 300_000
+
+function retryableAccountRead(error) {
+  if ([401, 403].includes(error?.status)) return false
+  return [408, 429, 502, 503, 504].includes(error?.status)
+    || ['device_offline', 'node_timeout', 'hub_unavailable'].includes(error?.code)
+    || (error?.status === 409 && /device offline/i.test(error.message || ''))
+    || error?.name === 'TimeoutError'
+    || /failed to fetch|fetch failed|network error|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ERR_CONNECTION|ERR_TIMED_OUT/i.test(error?.message || '')
+}
 
 function planLabel(plan) {
   const key = String(plan || '').toLowerCase()
@@ -69,7 +79,8 @@ function TargetAccountCard({ React, Glyph, post, C, device, agent }) {
     void refresh()
     return () => { active.current = false }
   }, [refresh])
-  const label = { logged_in: '已登录', logged_out: '未登录', configured: '已配置，登录未验证',
+  const dshKey = state?.login_mode === 'dsh' && state.api_key_configured === true
+  const label = { logged_in: '已登录', logged_out: '未登录', configured: dshKey ? 'API Key 已配置' : '已配置，登录未验证',
     unknown: '登录未验证', not_installed: '目标未安装' }
   const login = { dsh: '在目标 DSH 登录', provider_settings: '在目标 CodeG 账号设置连接',
     vendor: '使用目标 Agent 的官方登录' }
@@ -81,7 +92,7 @@ function TargetAccountCard({ React, Glyph, post, C, device, agent }) {
         style: { width: 24, height: 24, padding: 0, border: 0, borderRadius: 6,
           color: C.sub, background: 'transparent', cursor: loading ? 'default' : 'pointer' }
       }, h(Glyph, { name: 'refresh', size: 14 }))),
-    !loading && state?.installed && state.state !== 'logged_in' && login[state.login_mode]
+    !loading && !dshKey && state?.installed && state.state !== 'logged_in' && login[state.login_mode]
       ? h('span', { style: { color: C.mute, fontSize: 11 } }, login[state.login_mode]) : null)
 }
 
@@ -97,9 +108,10 @@ function QoderAccountCard({ React, Glyph, post, C, device }) {
   const alive = React.useRef(false)
   const postRef = React.useRef(post)
   postRef.current = post
+  const fsBase = '/api/devices/' + encodeURIComponent(device) + '/fs/'
   const call = React.useCallback((body) => postRef.current(
-    '/api/devices/' + encodeURIComponent(device) + '/fs/agents_qoder_auth', body
-  ), [device])
+    fsBase + 'agents_qoder_auth', body
+  ), [fsBase])
   const cancel = React.useCallback(() => {
     const requestId = attempt.current
     attempt.current = null
@@ -110,12 +122,18 @@ function QoderAccountCard({ React, Glyph, post, C, device }) {
     try {
       const result = await call({ action: 'probe' })
       if (alive.current) setStatus(result?.device_id === device ? result : null)
-    } catch (_) {
-      if (alive.current) setStatus(null)
+    } catch (error) {
+      const runtime = error?.code === 'qoder_auth' && canLogin && alive.current
+        ? await postRef.current(fsBase + 'agents_runtime_status', {}).catch(() => null) : null
+      if (alive.current) {
+        const stopped = runtime?.device_id === device && runtime.installed === true && runtime.running === false
+          && runtime.installing !== true && runtime.policy_blocked !== true
+        setStatus(stopped ? { runtimeStopped: true } : error?.code === 'bad_op' ? { unsupported: true } : null)
+      }
     } finally {
       if (alive.current) setLoading(false)
     }
-  }, [call, device])
+  }, [call, canLogin, device, fsBase])
   React.useEffect(() => {
     alive.current = true
     void refresh()
@@ -165,20 +183,36 @@ function QoderAccountCard({ React, Glyph, post, C, device }) {
       if (alive.current && (!attempt.current || attempt.current === requestId)) setStarting(false)
     }
   }
+  const startRuntime = async () => {
+    if (!canLogin || !status?.runtimeStopped || starting || loading) return
+    setStarting(true)
+    try {
+      const runtime = await postRef.current(fsBase + 'agents_runtime_start', {})
+      if (runtime?.device_id !== device || runtime.running !== true) throw new Error('工作台未就绪')
+      if (alive.current) await refresh()
+    } catch (_) {
+      if (alive.current) setStatus({ runtimeStopped: true, runtimeStartFailed: true })
+    } finally {
+      if (alive.current) setStarting(false)
+    }
+  }
   const action = (label, onClick, disabled = false, title) => h('button', {
     type: 'button', disabled, onClick, title, 'aria-label': title, className: 'tether-hover',
     style: { height: 28, padding: '0 8px', border: '1px solid ' + C.line, borderRadius: 6,
       background: 'transparent', color: C.sub, cursor: disabled ? 'default' : 'pointer' }
   }, label)
-  const label = pending ? '等待授权' : loading ? '检测中…' : !status ? '暂不支持 Qoder 网页登录'
-    : status.error ? '无法检测登录状态' : !status.installed ? '目标未安装' : status.logged_in ? '已登录' : '未登录'
+  const label = pending ? '等待授权' : starting ? '正在启动工作台…' : loading ? '检测中…'
+    : status?.runtimeStartFailed ? '工作台启动失败' : status?.runtimeStopped ? '工作台尚未启动'
+    : status?.unsupported ? '暂不支持 Qoder 网页登录' : !status || status.error ? '无法检测登录状态'
+    : !status.installed ? '目标未安装' : status.logged_in ? '已登录' : '未登录'
   return h('div', { style: { display: 'grid', gap: 8 } },
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'space-between' } },
       h('span', { style: { color: C.sub, fontSize: 12, fontWeight: 600 } }, status?.region === 'cn' ? 'Qoder CN' : 'Qoder'),
       h('span', { role: 'status', style: { color: C.mute, fontSize: 11 } }, label)),
     h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 4 } },
-      action(h(Glyph, { name: 'refresh', size: 14 }), () => { setFailed(false); void refresh() }, loading || !!pending, '刷新'),
+      action(h(Glyph, { name: 'refresh', size: 14 }), () => { setFailed(false); void refresh() }, loading || starting || !!pending, '刷新'),
       pending ? action('取消', () => { cancel(); setPending(''); setStarting(false) })
+        : canLogin && status?.runtimeStopped ? action('启动工作台', startRuntime, starting || loading)
         : canLogin && status?.installed && !status.logged_in && !status.error ? action('网页登录', start) : null),
     !canLogin && !loading && !status?.logged_in ? h('span', { style: { fontSize: 11, color: C.mute } }, '请在新版 Tether APP 中登录') : null,
     failed ? h('span', { role: 'status', style: { fontSize: 11, color: C.mute } }, '授权未完成') : null)
@@ -246,6 +280,11 @@ function AgentProfilesPanel({ React, Glyph, post, C, device, agent }) {
     let active = true
     const timer = setInterval(async () => {
       if (polling) return
+      if (login.expiresAt && Date.now() >= login.expiresAt) {
+        void closeCodexAttempt()
+        setLogin({ ...login, status: 'error', error: '授权已超时，请重新登录' })
+        return
+      }
       polling = true
       try {
         const status = await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_login_status',
@@ -263,7 +302,7 @@ function AgentProfilesPanel({ React, Glyph, post, C, device, agent }) {
           setLogin({ ...login, ...status })
         }
       } catch (cause) {
-        if (!active) return
+        if (!active || (agent.id === 'codex' && retryableAccountRead(cause))) return
         if (agent.id === 'codex') void closeCodexAttempt()
         setLogin({ ...login, status: 'error', error: String((cause && cause.message) || cause) })
       } finally {
@@ -311,7 +350,7 @@ function AgentProfilesPanel({ React, Glyph, post, C, device, agent }) {
       }
       if (!result) return
       if (result.mode === 'device' || result.mode === 'loopback' || result.loginId) {
-        setLogin({ ...result, status: 'pending' })
+        setLogin({ ...result, status: 'pending', ...(attempt && { expiresAt: Date.now() + CODEX_AUTH_TIMEOUT_MS }) })
       } else if (result.mode === 'command') {
         setLogin({ ...result, status: 'command' })
       }

@@ -107,6 +107,28 @@ test('a Hub proxy failure does not change the route for a different HTTPS origin
   assert.deepEqual(calls, ['proxy', 'direct', 'proxy'])
 })
 
+test('slow device work keeps the caller deadline on both routes and never probes a broken proxy', async (t) => {
+  let now = 20_000
+  t.mock.method(Date, 'now', () => now)
+  const signal = AbortSignal.timeout(25_000)
+  const session = 'https://hub.example/api/devices/laptop/dsh/sessions'
+  const hardware = 'https://hub.example/api/devices/laptop/fs/hardware_info'
+  const read = (url, options) => {
+    if (url !== hub) assert.equal(options.signal, signal)
+    return new Response('ok')
+  }
+  const { network, calls } = fixture({ direct: read, proxied: (url, options) => {
+    if (url === hub) throw new Error('net::ERR_PROXY_CONNECTION_FAILED')
+    return read(url, options)
+  } })
+  await network.fetch(session, { signal })
+  await network.fetch(hub)
+  await network.fetch(hardware, { method: 'POST', body: '{}', signal })
+  now += 61_000
+  await network.fetch(session, { signal })
+  assert.deepEqual(calls, ['proxy', 'proxy', 'direct', 'direct', 'direct'])
+})
+
 test('auto with no detected proxy goes directly to fetch', async () => {
   const { network, calls } = fixture({ proxy: '' })
   await network.fetch(hub)

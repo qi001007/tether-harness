@@ -1044,6 +1044,51 @@ test('modern same-device Codeg starts its stopped runtime once and opens through
   }
 })
 
+test('same-device Codeg checks a lost start response without sending another start', async () => {
+  const stopped = { device_id: 'target-1', installed: true, running: false, url: '' }
+  const running = { ...stopped, running: true, port: 4200,
+    loopback_url: 'http://127.0.0.1:4200/token.html?token=private-token' }
+  const timedOut = () => jsonResponse(504, { detail: { code: 'node_timeout', error: 'original start timeout' } })
+  const disconnected = () => { throw new Error('net::ERR_CONNECTION_RESET') }
+  const denied = () => jsonResponse(403, { detail: { code: 'denied', error: 'original denial' } })
+  const failed = () => jsonResponse(502, { detail: { code: 'agents_runtime_error', error: 'original runtime failure' } })
+
+  for (const [start, statusAfterStart, expectedError, expectedReads] of [
+    [timedOut, running, null, 2],
+    [disconnected, running, null, 2],
+    [timedOut, stopped, /original start timeout/, 2],
+    [timedOut, null, /original start timeout/, 2],
+    [denied, running, /original denial/, 1],
+    [failed, running, /original runtime failure/, 1]
+  ]) {
+    let starts = 0
+    let statusReads = 0
+    const workbench = workbenchWith(async (url) => {
+      const path = new URL(url).pathname
+      if (path.endsWith('/service_catalog')) return jsonResponse(200, {
+        protocol: 1, target_id: 'target-1', services: [{ id: 'codeg', state: 'stopped' }]
+      })
+      if (path.endsWith('/agents_runtime_start')) {
+        starts += 1
+        return start()
+      }
+      if (path.endsWith('/agents_runtime_status')) {
+        statusReads += 1
+        if (statusReads === 1) return jsonResponse(200, stopped)
+        if (statusAfterStart) return jsonResponse(200, statusAfterStart)
+        return jsonResponse(503, { detail: { error: 'status read failed' } })
+      }
+      throw new Error('unexpected request: ' + path)
+    }, { getServiceSession: () => legacySession(), getLocalDeviceId: async () => 'target-1' })
+
+    const opened = workbench.open('target-1', 'codeg')
+    if (expectedError) await assert.rejects(opened, expectedError)
+    else assert.equal((await opened).endpoint, 'http://127.0.0.1:4200/')
+    assert.equal(starts, 1)
+    assert.equal(statusReads, expectedReads)
+  }
+})
+
 test('modern same-device Codeg opens through the node loopback URL without a mesh route', async () => {
   const session = legacySession()
   const calls = []

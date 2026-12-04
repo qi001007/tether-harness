@@ -25,6 +25,15 @@ function isMeshDialUnavailable(error) {
     || message === 'Proxy connection timed out'
 }
 
+function codegStartInterrupted(error) {
+  if (!error || error.name === 'AbortError' || [401, 403].includes(error.status)) return false
+  if (['node_timeout', 'device_offline', 'hub_unavailable'].includes(error.code)) return true
+  if (error.status) return !error.code && [408, 502, 503, 504].includes(error.status)
+  const networkError = error.cause || error
+  return error.name === 'TimeoutError' || /fetch failed|ETIMEDOUT|ECONNREFUSED|ECONNRESET|ERR_CONNECTION|ERR_TIMED_OUT/i
+    .test(`${networkError.code || ''} ${networkError.message || ''}`)
+}
+
 function expiryMillis(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value * 1000
   const text = String(value || '')
@@ -1087,13 +1096,21 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         if ((actorGenerations.get(actorId) || 0) !== generation || clearingActors.has(actorId)) {
           throw new Error('工作台账号已切换，请重新打开服务。')
         }
-        await nodeCall(targetId, 'agents_runtime_start')
+        let startError
+        try {
+          await nodeCall(targetId, 'agents_runtime_start')
+        } catch (error) {
+          if (!allowModernLocal || !codegStartInterrupted(error)) throw error
+          startError = error
+        }
         if ((actorGenerations.get(actorId) || 0) !== generation || clearingActors.has(actorId)) {
           throw new Error('工作台账号已切换，请重新打开服务。')
         }
-        status = await nodeCall(targetId, 'agents_runtime_status')
+        // The Node may have finished starting Codeg after the request lost its response.
+        status = await nodeCall(targetId, 'agents_runtime_status').catch((error) => { throw startError || error })
         localFallbackUrl = localCodegFallbackUrl(status)
         current = legacyCodegService(status, targetId, { allowLoopback: allowModernLocal, fallbackUrl: localFallbackUrl })
+        if (startError && current.state !== 'ready') throw startError
       }
       const statusUrl = status ? strictLegacyCodegUrl(status.url) : null
       const loopbackStatusUrl = statusUrl && ['127.0.0.1', '[::1]'].includes(statusUrl.hostname) ? statusUrl : null
@@ -2140,6 +2157,8 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         ? result.state : 'unknown'
       return {
         ok: true, state,
+        api_key_configured: result.api_key_configured === true,
+        account_login_available: result.account_login_available !== false,
         instance: result?.device_id === targetId && result.instance ? {
           profile: result.instance.profile, pid: result.instance.pid, port: result.instance.port,
           ...(result.instance.pid_started_at ? { pid_started_at: result.instance.pid_started_at } : {}),

@@ -36359,7 +36359,7 @@ monaco-editor/esm/vs/languages/definitions/swift/swift.js:
 
     const EditorRuntime = TetherMonacoRuntime
     const PANEL_ID = 'tether'
-    const PLUGIN_VERSION = "1.0.2"
+    const PLUGIN_VERSION = "1.0.3"
 const TAB_MOTION_EASE = /** @type {const} */ ([0.22, 1, 0.36, 1])
 const TAB_MOTION_MS = 150
 const TAB_MOTION_EASING = 'cubic-bezier(' + TAB_MOTION_EASE.join(', ') + ')'
@@ -47599,7 +47599,16 @@ function useDeviceHardware(React, { devices, owner, hub, generation, refresh, po
       busy.add(id)
       try {
         const body = force && device.capabilities.hardware_refresh ? { refresh: true } : {}
-        const result = await post('/api/devices/' + encodeURIComponent(id) + '/fs/hardware_info', body)
+        const path = '/api/devices/' + encodeURIComponent(id) + '/fs/hardware_info'
+        let result
+        try {
+          result = await post(path, body)
+        } catch (error) {
+          if (previous?.data || !['device_offline', 'node_timeout'].includes(error.code)) throw error
+          await new Promise(resolve => setTimeout(resolve, 1500))
+          if (!active || (document.hidden && !force)) return
+          result = await post(path, body)
+        }
         if (!active) return
         if (result?.device_id !== id || result.hardware_info_protocol !== 1 || !result.hardware) {
           throw new Error('设备信息不匹配')
@@ -47643,7 +47652,13 @@ function useDeviceHardware(React, { devices, owner, hub, generation, refresh, po
   const active = state?.scope === scope && targets.size > 0
   return {
     busy: !!(active && state.busy),
-    get: device => active && device && targets.has(device.device_id) ? state.items.get(device.device_id) : null
+    get(device) {
+      const target = active && device && targets.get(device.device_id)
+      if (!target) return null
+      const entry = state.items.get(target.device_id)
+      const cached = desktop && target.hardware_snapshot
+      return !entry?.data && cached?.data ? { ...cached, ...entry } : entry
+    }
   }
 }
 
@@ -47762,6 +47777,16 @@ function writeAccount(device, agent, data) {
   persist()
 }
 const PLAN_LABELS = { plus: 'Plus', pro: 'Pro', free: 'Free', team: 'Team', business: 'Business' }
+const CODEX_AUTH_TIMEOUT_MS = 300_000
+
+function retryableAccountRead(error) {
+  if ([401, 403].includes(error?.status)) return false
+  return [408, 429, 502, 503, 504].includes(error?.status)
+    || ['device_offline', 'node_timeout', 'hub_unavailable'].includes(error?.code)
+    || (error?.status === 409 && /device offline/i.test(error.message || ''))
+    || error?.name === 'TimeoutError'
+    || /failed to fetch|fetch failed|network error|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ERR_CONNECTION|ERR_TIMED_OUT/i.test(error?.message || '')
+}
 
 function planLabel(plan) {
   const key = String(plan || '').toLowerCase()
@@ -47828,7 +47853,8 @@ function TargetAccountCard({ React, Glyph, post, C, device, agent }) {
     void refresh()
     return () => { active.current = false }
   }, [refresh])
-  const label = { logged_in: '已登录', logged_out: '未登录', configured: '已配置，登录未验证',
+  const dshKey = state?.login_mode === 'dsh' && state.api_key_configured === true
+  const label = { logged_in: '已登录', logged_out: '未登录', configured: dshKey ? 'API Key 已配置' : '已配置，登录未验证',
     unknown: '登录未验证', not_installed: '目标未安装' }
   const login = { dsh: '在目标 DSH 登录', provider_settings: '在目标 CodeG 账号设置连接',
     vendor: '使用目标 Agent 的官方登录' }
@@ -47840,7 +47866,7 @@ function TargetAccountCard({ React, Glyph, post, C, device, agent }) {
         style: { width: 24, height: 24, padding: 0, border: 0, borderRadius: 6,
           color: C.sub, background: 'transparent', cursor: loading ? 'default' : 'pointer' }
       }, h(Glyph, { name: 'refresh', size: 14 }))),
-    !loading && state?.installed && state.state !== 'logged_in' && login[state.login_mode]
+    !loading && !dshKey && state?.installed && state.state !== 'logged_in' && login[state.login_mode]
       ? h('span', { style: { color: C.mute, fontSize: 11 } }, login[state.login_mode]) : null)
 }
 
@@ -47856,9 +47882,10 @@ function QoderAccountCard({ React, Glyph, post, C, device }) {
   const alive = React.useRef(false)
   const postRef = React.useRef(post)
   postRef.current = post
+  const fsBase = '/api/devices/' + encodeURIComponent(device) + '/fs/'
   const call = React.useCallback((body) => postRef.current(
-    '/api/devices/' + encodeURIComponent(device) + '/fs/agents_qoder_auth', body
-  ), [device])
+    fsBase + 'agents_qoder_auth', body
+  ), [fsBase])
   const cancel = React.useCallback(() => {
     const requestId = attempt.current
     attempt.current = null
@@ -47869,12 +47896,18 @@ function QoderAccountCard({ React, Glyph, post, C, device }) {
     try {
       const result = await call({ action: 'probe' })
       if (alive.current) setStatus(result?.device_id === device ? result : null)
-    } catch (_) {
-      if (alive.current) setStatus(null)
+    } catch (error) {
+      const runtime = error?.code === 'qoder_auth' && canLogin && alive.current
+        ? await postRef.current(fsBase + 'agents_runtime_status', {}).catch(() => null) : null
+      if (alive.current) {
+        const stopped = runtime?.device_id === device && runtime.installed === true && runtime.running === false
+          && runtime.installing !== true && runtime.policy_blocked !== true
+        setStatus(stopped ? { runtimeStopped: true } : error?.code === 'bad_op' ? { unsupported: true } : null)
+      }
     } finally {
       if (alive.current) setLoading(false)
     }
-  }, [call, device])
+  }, [call, canLogin, device, fsBase])
   React.useEffect(() => {
     alive.current = true
     void refresh()
@@ -47924,20 +47957,36 @@ function QoderAccountCard({ React, Glyph, post, C, device }) {
       if (alive.current && (!attempt.current || attempt.current === requestId)) setStarting(false)
     }
   }
+  const startRuntime = async () => {
+    if (!canLogin || !status?.runtimeStopped || starting || loading) return
+    setStarting(true)
+    try {
+      const runtime = await postRef.current(fsBase + 'agents_runtime_start', {})
+      if (runtime?.device_id !== device || runtime.running !== true) throw new Error('工作台未就绪')
+      if (alive.current) await refresh()
+    } catch (_) {
+      if (alive.current) setStatus({ runtimeStopped: true, runtimeStartFailed: true })
+    } finally {
+      if (alive.current) setStarting(false)
+    }
+  }
   const action = (label, onClick, disabled = false, title) => h('button', {
     type: 'button', disabled, onClick, title, 'aria-label': title, className: 'tether-hover',
     style: { height: 28, padding: '0 8px', border: '1px solid ' + C.line, borderRadius: 6,
       background: 'transparent', color: C.sub, cursor: disabled ? 'default' : 'pointer' }
   }, label)
-  const label = pending ? '等待授权' : loading ? '检测中…' : !status ? '暂不支持 Qoder 网页登录'
-    : status.error ? '无法检测登录状态' : !status.installed ? '目标未安装' : status.logged_in ? '已登录' : '未登录'
+  const label = pending ? '等待授权' : starting ? '正在启动工作台…' : loading ? '检测中…'
+    : status?.runtimeStartFailed ? '工作台启动失败' : status?.runtimeStopped ? '工作台尚未启动'
+    : status?.unsupported ? '暂不支持 Qoder 网页登录' : !status || status.error ? '无法检测登录状态'
+    : !status.installed ? '目标未安装' : status.logged_in ? '已登录' : '未登录'
   return h('div', { style: { display: 'grid', gap: 8 } },
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'space-between' } },
       h('span', { style: { color: C.sub, fontSize: 12, fontWeight: 600 } }, status?.region === 'cn' ? 'Qoder CN' : 'Qoder'),
       h('span', { role: 'status', style: { color: C.mute, fontSize: 11 } }, label)),
     h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 4 } },
-      action(h(Glyph, { name: 'refresh', size: 14 }), () => { setFailed(false); void refresh() }, loading || !!pending, '刷新'),
+      action(h(Glyph, { name: 'refresh', size: 14 }), () => { setFailed(false); void refresh() }, loading || starting || !!pending, '刷新'),
       pending ? action('取消', () => { cancel(); setPending(''); setStarting(false) })
+        : canLogin && status?.runtimeStopped ? action('启动工作台', startRuntime, starting || loading)
         : canLogin && status?.installed && !status.logged_in && !status.error ? action('网页登录', start) : null),
     !canLogin && !loading && !status?.logged_in ? h('span', { style: { fontSize: 11, color: C.mute } }, '请在新版 Tether APP 中登录') : null,
     failed ? h('span', { role: 'status', style: { fontSize: 11, color: C.mute } }, '授权未完成') : null)
@@ -48005,6 +48054,11 @@ function AgentProfilesPanel({ React, Glyph, post, C, device, agent }) {
     let active = true
     const timer = setInterval(async () => {
       if (polling) return
+      if (login.expiresAt && Date.now() >= login.expiresAt) {
+        void closeCodexAttempt()
+        setLogin({ ...login, status: 'error', error: '授权已超时，请重新登录' })
+        return
+      }
       polling = true
       try {
         const status = await post('/api/devices/' + encodeURIComponent(device) + '/fs/agents_account_login_status',
@@ -48022,7 +48076,7 @@ function AgentProfilesPanel({ React, Glyph, post, C, device, agent }) {
           setLogin({ ...login, ...status })
         }
       } catch (cause) {
-        if (!active) return
+        if (!active || (agent.id === 'codex' && retryableAccountRead(cause))) return
         if (agent.id === 'codex') void closeCodexAttempt()
         setLogin({ ...login, status: 'error', error: String((cause && cause.message) || cause) })
       } finally {
@@ -48070,7 +48124,7 @@ function AgentProfilesPanel({ React, Glyph, post, C, device, agent }) {
       }
       if (!result) return
       if (result.mode === 'device' || result.mode === 'loopback' || result.loginId) {
-        setLogin({ ...result, status: 'pending' })
+        setLogin({ ...result, status: 'pending', ...(attempt && { expiresAt: Date.now() + CODEX_AUTH_TIMEOUT_MS }) })
       } else if (result.mode === 'command') {
         setLogin({ ...result, status: 'command' })
       }
@@ -52273,6 +52327,17 @@ function deviceUpdateOriginFor(updateInfo, deviceId, capabilities = {}) {
   return capabilities.node_self_update_enabled === true && !installerOwnedNode ? 'node' : ''
 }
 
+function remotePluginUpdateAvailable(device, owner, info) {
+  const installed = device?.capabilities?.plugin_version
+  return !!(owner && owner === device?.owner_id && device.online && installed
+    && info?.update_available === true && !isUpdateInfoStale(info)
+    && isVersionNewer(info.latest_version, displayedUpdateVersion(info, installed)))
+}
+
+function containsOnlyPlugin(update) {
+  return Array.isArray(update?.components) && update.components.length === 1 && update.components[0] === 'plugin'
+}
+
 function localPluginNeedsRestart(info) {
   return !!(info && info.runtime_version && info.current_version && info.runtime_version !== info.current_version)
 }
@@ -52531,14 +52596,20 @@ function buildTablePreview({ name, text, sourceTruncated, rowLimit, columnLimit 
 
 function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onRemoteDone, host, C, Glyph,
                                      originProduct: requestedOriginProduct, triggerLabel = '', disabled = false, busy = false,
-                                     alwaysVisible = false, onJobChange, refreshKey, deviceProgress }) {
+                                     alwaysVisible = false, onJobChange, refreshKey, deviceProgress, pluginOnly = false }) {
   const apiRef = React.useRef(api)
   apiRef.current = api
   const mountedRef = React.useRef(true)
   const doneJobRef = React.useRef('')
   const [summary, setSummary] = React.useState(null)
   const [storedJob, setJob] = React.useState(null)
-  const observedJob = currentDeviceUpdateJob(summary, storedJob)
+  const matchingJob = (data, candidate) => {
+    if (!pluginOnly) return currentDeviceUpdateJob(data, candidate)
+    if (['error', 'failed', 'cancelled'].includes(candidate?.status)
+        && (candidate.origin_product !== 'plugin' || !containsOnlyPlugin(candidate))) return null
+    return currentDeviceUpdateJob(data && { ...data, target_version: data.latest?.plugin }, candidate)
+  }
+  const observedJob = matchingJob(summary, storedJob)
   const [error, setError] = React.useState('')
   const [detailsOpen, setDetailsOpen] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
@@ -52583,14 +52654,14 @@ function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onR
         setSummary(data || null)
         setError('')
         if (data && Object.hasOwn(data, 'job')) {
-          const current = currentDeviceUpdateJob(data, data.job)
+          const current = matchingJob(data, data.job)
           setJob(current)
           notifyObservedJob(current)
         } else {
           try {
             const latest = await apiRef.current(devicePath + '/update/job', { method: 'GET' }, hubUrl)
             if (cancelled) return
-            const restored = currentDeviceUpdateJob(data, latest && latest.status !== 'done' ? latest : null)
+            const restored = matchingJob(data, latest && latest.status !== 'done' ? latest : null)
             setJob(restored)
             setError(restored && ['error', 'failed', 'cancelled'].includes(restored.status)
               ? ((restored.error && (restored.error.detail || restored.error.code)) || '更新失败') : '')
@@ -52609,13 +52680,13 @@ function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onR
     void check()
     const timer = setInterval(check, 60000)
     return () => { cancelled = true; clearInterval(timer) }
-  }, [hubUrl, devicePath, originProduct, refreshKey])
+  }, [hubUrl, devicePath, originProduct, refreshKey, pluginOnly])
   React.useEffect(() => {
     if (!hubUrl || !devicePath || !job || ['done', 'error', 'failed', 'cancelled'].includes(job.status)) return undefined
     let cancelled = false
     const poll = async () => {
       try {
-        const next = currentDeviceUpdateJob(summary, await apiRef.current(devicePath + '/update/job', { method: 'GET' }, hubUrl))
+        const next = matchingJob(summary, await apiRef.current(devicePath + '/update/job', { method: 'GET' }, hubUrl))
         if (cancelled) return
         setJob(next)
         if (next?.status === 'done' && next.job_id === job.job_id && showsJob(job)) notifyJobChange(next)
@@ -52661,7 +52732,7 @@ function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onR
     }
     const timer = setInterval(poll, 1000)
     return () => { cancelled = true; clearInterval(timer) }
-  }, [hubUrl, devicePath, job && job.job_id, job && job.status, summary?.target_version, summary?.update_available])
+  }, [hubUrl, devicePath, job && job.job_id, job && job.status, summary?.target_version, summary?.latest?.plugin, summary?.update_available, pluginOnly])
   const start = async () => {
     if (disabled || busy || !available || (job && job.status !== 'done')) return
     const release = beginDeviceUpdate(hubUrl, deviceId)
@@ -52675,6 +52746,12 @@ function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onR
     setDetailsOpen(false)
     setSubmitting(true)
     try {
+      if (pluginOnly) {
+        const checked = await apiRef.current(devicePath + '/update?origin_product=' + originProduct, { method: 'GET' }, hubUrl)
+        if (!isCurrentScope()) return
+        setSummary(checked)
+        if (checked?.update_available !== true || !containsOnlyPlugin(checked)) return
+      }
       const created = await apiRef.current(devicePath + '/update/apply', {
         method: 'POST', body: JSON.stringify({ origin_product: originProduct })
       }, hubUrl)
@@ -52729,6 +52806,7 @@ function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onR
   }
   if (!hubUrl || !devicePath) return null
   const available = summary?.update_available === true && job?.status !== 'done'
+    && (!pluginOnly || containsOnlyPlugin(summary))
   // A job created from another machine is remote work for this target: keep its
   // page untouched and let the initiator show progress.
   if (job && !showsJob(job)) return null
@@ -52786,8 +52864,9 @@ function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onR
   return h('div', { style: { display: 'contents' } },
     hasOpenJob || available || (alwaysVisible && !summary) ? h('button', {
       type: 'button', disabled: submitting || (!hasOpenJob && (disabled || busy || !available)),
-      title: hasOpenJob ? statusLabel : available ? '更新到 ' + (summary.target_version || '最新版本') : '检查更新中',
-      'aria-label': hasOpenJob ? '查看更新状态' : available ? '更新到最新版本' : '检查更新中',
+      title: hasOpenJob ? statusLabel : available ? (pluginOnly ? '更新插件到 ' : '更新到 ')
+        + ((pluginOnly ? summary.latest?.plugin : summary.target_version) || '最新版本') : '检查更新中',
+      'aria-label': hasOpenJob ? '查看更新状态' : available ? (pluginOnly ? '更新 DSH 插件' : '更新到最新版本') : '检查更新中',
       onClick: hasOpenJob ? () => setDetailsOpen(true) : start,
       className: 'tether-hover',
       style: { width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: jobFailed ? C.red : C.sub, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.6 : 1, flex: '0 0 auto' }
@@ -55108,10 +55187,12 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       try { return new URL(currentUrl).host === new URL(sourceUrl).host } catch (_) { return false }
     }
 
-    function nativeSurfaceTransientError(error) {
-      return !!error && (error.surfaceStatus === 502 || error.surfaceStatus === 504
-        || error.surfaceCode === 'device_offline' || error.surfaceCode === 'surface_timeout'
-        || error.surfaceCode === 'surface_error')
+    function nativeSurfaceTransientError(error, localApp) {
+      if (!error) return false
+      const { surfaceStatus, surfaceCode } = error
+      if (surfaceCode === 'device_offline' || surfaceCode === 'surface_timeout') return true
+      if (localApp && surfaceCode && surfaceCode !== 'surface_error') return false
+      return surfaceStatus === 502 || surfaceStatus === 504 || (!localApp && surfaceCode === 'surface_error')
     }
 
     function reportNativeSurfaceTiming(phase, startedAt) {
@@ -55630,13 +55711,16 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             || previous.url !== state.url || previous.identity !== identity) return
         const priorInstance = previous.accountInstance
         const nextInstance = result.instance
+        const apiKeyConfigured = result.api_key_configured === true
+        const accountLoginAvailable = result.account_login_available !== false
         if (previous.loginState === result.state && previous.loginReason === result.reason
+          && previous.apiKeyConfigured === apiKeyConfigured && previous.accountLoginAvailable === accountLoginAvailable
             && ['profile', 'pid', 'port', 'pid_started_at'].every((key) => priorInstance?.[key] === nextInstance?.[key])) return
         const reloadAfterLogin = previous.loginState === 'logged_out' && result.state === 'logged_in'
           && ['native-document-loaded', 'native-document-error', 'document-loaded', 'error'].includes(previous.status)
         setState((prev) => prev.deviceId === deviceId && prev.grantId === state.grantId && prev.url === state.url && prev.identity === identity
           ? { ...prev, loginState: result.state, loginReason: result.reason,
-            accountInstance: result.instance, reloadAfterLogin } : prev)
+            apiKeyConfigured, accountLoginAvailable, accountInstance: result.instance, reloadAfterLogin } : prev)
         if (reloadAfterLogin) {
           setState((prev) => prev.deviceId === deviceId && prev.grantId === state.grantId && prev.identity === identity
             ? { ...prev, status: 'loading', url: '', message: 'DSH 已登录，正在重新加载工作区…' } : prev)
@@ -55820,7 +55904,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
               }, localApp ? nativeSurfaceRetryDelay(descriptorRetryCountRef.current) : 4000)
               return
             }
-            if (!localApp && nativeSurfaceTransientError(error) && !retryTimerRef.current && retryCountRef.current < NATIVE_SURFACE_RETRIES) {
+            if (nativeSurfaceTransientError(error, localApp) && !retryTimerRef.current && retryCountRef.current < NATIVE_SURFACE_RETRIES) {
               retryCountRef.current += 1
               setState({ deviceId, status: 'loading', url: '', message: '目标设备连接中断，正在自动重连…' })
               retryTimerRef.current = setTimeout(() => {
@@ -56610,7 +56694,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         h('path', { d: 'M5.2 7.2L8 10l2.8-2.8' }),
         h('path', { d: 'M3 11.4v1.4c0 .4.3.7.7.7h8.6c.4 0 .7-.3.7-.7v-1.4' }))
 
-      const canStartDshLogin = !!(accountBridge?.startDshAccountLogin && (dshLoginState === 'logged_out' || currentState.loginReason === 'account_rpc_unavailable'))
+      const canStartDshLogin = !!(accountBridge?.startDshAccountLogin && currentState.accountLoginAvailable !== false
+        && (dshLoginState === 'logged_out' || currentState.loginReason === 'account_rpc_unavailable'))
       const dshUpdatePillStyle = {
         height: 24, padding: '0 8px', border: 0, borderRadius: 6,
         display: 'inline-flex', alignItems: 'center', gap: 4,
@@ -56662,8 +56747,9 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           : h('button', {
             type: 'button', className: 'tether-hover tether-press',
             onClick: () => { void openTargetDshLogin() },
+            title: '登录 DeepSeek 网页账号。已配置 API Key 时可直接使用对应模型。',
             style: { height: 24, padding: '0 10px', border: 0, borderRadius: 6, background: C.primary, color: C.onPrimary, fontSize: 12, fontWeight: 500, cursor: 'pointer' }
-          }, '登录'))
+          }, '网页登录'))
         : null
 
       const reopenTargetDsh = () => {
@@ -56682,7 +56768,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         bindingUnavailable,
         accountInstance: currentState.accountInstance,
         loginState: dshLoginState,
-        hasLoginControl: !!dshLoginPill,
+        hasLoginControl: !!dshLoginPill || currentState.apiKeyConfigured,
         hasUpdateAction: hasActionableUpdate,
         installing: !!upgradeStatus?.installing,
         error: dshLoginError || upgradeStatus?.error || '',
@@ -56714,7 +56800,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
               }
             },
               dshPersonIcon,
-              h('span', null, dshLoginState === 'logged_in' ? 'DSH 更新' : dshLoginState === 'logged_out' ? '尚未登录' : 'DeepSeek')),
+              h('span', null, currentState.apiKeyConfigured ? 'API Key 已配置'
+                : dshLoginState === 'logged_in' ? 'DSH 更新' : dshLoginState === 'logged_out' ? '网页账号未登录' : 'DeepSeek')),
             dshLoginPill,
             dshUpdatePill,
             (dshLoginError || upgradeStatus?.error) ? h('span', {
@@ -61535,6 +61622,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const makeRow = (item, local, product) => {
           const caps = (item && item.capabilities) || {}
           const hasApp = hasInstalledApp(caps)
+          const hasPlugin = !local && localProduct === 'desktop' && !!caps.plugin_version
           // The local app uses its own updater. Only remote APP updates need the Node bridge.
           const appUpdateUnavailable = !local && caps.app_update_owner === 'electron_updater'
             && caps.app_update_bridge_available !== true
@@ -61542,10 +61630,9 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           // real component; hiding it behind a note reads as a regression.
           const components = local
             ? (product === 'desktop' ? ['app', 'node'] : ['plugin'])
-            : [...(hasApp ? ['app'] : []), ...(caps.node_version ? ['node'] : [])]
+            : [...(hasApp ? ['app'] : []), ...(caps.node_version ? ['node'] : []), ...(hasPlugin ? ['plugin'] : [])]
           const updateOrigin = local ? '' : deviceUpdateOrigin(caps)
           const infos = components.map((component) => scopedInfo(item.device_id, component))
-          const deviceProgress = updateProgressFor(infos)
           const products = components.map((component, index) => ({
             label: component === 'app' ? 'APP' : component === 'plugin' ? '插件' : 'Node',
             current: displayedUpdateVersion(infos[index], fallbackVersion(caps, component)),
@@ -61554,21 +61641,30 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const key = local ? 'product:' + product : 'device:' + item.device_id
           const run = updateRuns[key]
           const appInfo = scopedInfo(item.device_id, 'app')
+          const nodeInfo = scopedInfo(item.device_id, 'node')
+          const pluginInfo = scopedInfo(item.device_id, 'plugin')
           // The withdrawn 0.5.14 Windows APP payload never ships through a device
           // update; a target with a usable Node keeps that path instead.
           const appQuarantined = updatePayloadQuarantined('app', appInfo)
           const nodeOrigin = caps.node_self_update_enabled !== false && caps.node_version
             && !['app_installer', 'bundle_installer'].includes(caps.node_update_owner) ? 'node' : ''
           const appCheckFailed = !!(appInfo.check_error || updateErrors.devices[item.device_id]?.app)
-          const remoteOrigin = !local
+          const regularOrigin = !local
             ? (hasApp && !appQuarantined && !appUpdateUnavailable && !appCheckFailed ? 'app' : nodeOrigin)
             : ''
+          const regularUpdateAvailable = (regularOrigin === 'app' && appInfo.update_available === true && !isUpdateInfoStale(appInfo))
+            || (nodeOrigin && nodeInfo.update_available === true && !isUpdateInfoStale(nodeInfo))
+          const pluginOnly = hasPlugin && (run?.state === 'running' ? run.job?.origin_product === 'plugin'
+            : (!regularUpdateAvailable && remotePluginUpdateAvailable(item, deviceSnapshot?.user?.user_id, pluginInfo)))
+          const remoteOrigin = pluginOnly ? 'plugin' : regularOrigin
+          const deviceProgress = updateProgressFor(pluginOnly ? [pluginInfo] : infos)
           const updateAction = !local && remoteOrigin
             ? h(MinimalUpdateButton, {
+              key: remoteOrigin,
               React, h, api, post, deviceId: item.device_id, localDeviceId: localId,
               onRemoteDone: async () => { await loadState(true); await refreshUpdateCenter(true) },
               host, C, Glyph, originProduct: remoteOrigin, refreshKey: updateRefreshing,
-              deviceProgress,
+              deviceProgress, pluginOnly,
               disabled: !item.online, busy: run?.state === 'running',
               onJobChange: (job) => trackDeviceUpdateJob(key, job)
             })
@@ -61580,6 +61676,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             products,
             updateAction,
             updateReason: local && !item.online ? '本机 Node 离线，仍可更新桌面 APP'
+              : pluginOnly ? ''
               : appUpdateUnavailable ? '请先启动目标桌面 APP 后再更新'
               : !local && hasApp && appCheckFailed ? (nodeOrigin ? '未能检查 APP 新版本，仍可检查 Node' : '未能检查 APP 新版本，请刷新重试')
               : appQuarantined ? 'APP 0.5.14 已暂停分发，等 0.5.15 修复；Node 可单独更新'

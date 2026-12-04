@@ -80,7 +80,7 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     return proxyUrl
   }
 
-  async function proxyFetch(input, init) {
+  async function proxyFetch(input, init, deviceRequest) {
     proxySession ??= Promise.resolve().then(async () => {
       const sess = getSession('tether-hub-net')
       await sess.setProxy({ proxyRules: proxyUrl, proxyBypassRules: '<local>' })
@@ -91,7 +91,9 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     })
     const sess = await proxySession
     init.signal?.throwIfAborted()
-    // The short timeout selects a route in auto mode. A required proxy has no alternate route.
+    // Device work includes the Hub-to-node round trip and possibly a cold service start.
+    // The caller (or the Hub RPC) owns that deadline, not the proxy health check.
+    if (deviceRequest) return sess.fetch(input, init)
     return fetchWithHeaderTimeout(sess.fetch.bind(sess), input, init, mode === 'proxy' ? 12_000 : 2000)
   }
 
@@ -107,27 +109,29 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     const options = { ...init, signal }
     const body = options.body ?? input?.body
     const replayable = !body?.getReader && !body?.pipe && !body?.[Symbol.asyncIterator]
-    if (mode === 'proxy') return proxyFetch(input, options)
+    const deviceRequest = url.pathname.startsWith('/api/devices/')
+    if (mode === 'proxy') return proxyFetch(input, options, deviceRequest)
     let route = routes.get(url.origin)
     if (!route) routes.set(url.origin, route = { directUntil: 0, probing: false })
     const cooldown = route.directUntil !== 0
     const method = String(options.method ?? input?.method ?? 'GET').toUpperCase()
     const probing = route.probing
     // One normal read probes recovery while the rest of the polling burst stays direct.
-    const probe = cooldown && route.directUntil <= Date.now() && !probing && method === 'GET' && replayable
+    const probe = cooldown && !deviceRequest && route.directUntil <= Date.now() && !probing && method === 'GET' && replayable
     if (cooldown && !probe) {
       try {
+        if (deviceRequest) return await fetchImpl(input, options)
         return await fetchWithHeaderTimeout(fetchImpl, input, options, 2000)
       } catch (error) {
         if (signal?.aborted || !isTransportError(error) || !replayable || probing || route.probing) throw error
-        const response = await proxyFetch(input, options)
+        const response = await proxyFetch(input, options, deviceRequest)
         route.directUntil = 0
         return response
       }
     }
     if (probe) route.probing = true
     try {
-      const response = await proxyFetch(input, options)
+      const response = await proxyFetch(input, options, deviceRequest)
       if (probe) route.directUntil = 0
       return response
     } catch (error) {

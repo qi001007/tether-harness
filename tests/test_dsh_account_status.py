@@ -64,3 +64,29 @@ def test_dsh_status_uses_the_selected_owner_channel_and_rejects_another_host(tmp
     assert result["state"] == "unknown"
     assert result["reason"] == "credential_unverified"
     assert requests[-1] == ("POST", "http://127.0.0.1:5050/tether-dsh-account-status/get")
+
+
+def test_legacy_plugin_uses_native_read_only_account_and_key_metadata(tmp_path, monkeypatch):
+    svc = service(tmp_path)
+    instance = {"profile": "desktop", "pid": 24, "port": 5050}
+    svc.dsh_account_surface = SimpleNamespace(
+        descriptor_info=lambda: instance,
+        account_binding=lambda: ("http://127.0.0.1:5050/", ""),
+    )
+    def transport(_client, method, url, headers, body, **options):
+        if method == "GET":
+            return 303, [("Set-Cookie", "dsh-auth=synthetic; Path=/; HttpOnly")], b""
+        if url.endswith("/tether-dsh-account-status/get"):
+            return 405, [], b""
+        if url.endswith("/api/account/getState"):
+            value = {"status": "signed-out"}
+        else:
+            assert url.endswith("/api/credentials/describe")
+            assert json.loads(body)["payload"]["args"] == {"refs": ["DEEPSEEK_API_KEY"]}
+            value = {"DEEPSEEK_API_KEY": {"configured": True, "other": "not-for-the-client"}}
+        return 200, [], json.dumps({"result": {"ok": True, "value": value}}).encode()
+    monkeypatch.setattr(DshRpcClient, "_http_transport", transport)
+    result = svc.dispatch("dsh_account_status", {"instance": instance})
+    assert result["state"] == "logged_out" and result["api_key_configured"] is True
+    assert result["account_login_available"] is False
+    assert result["instance"] == instance and "not-for-the-client" not in str(result)
