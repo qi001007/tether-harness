@@ -9,7 +9,7 @@ const { createHubNetwork, isTransportError } = require('./hub-network.js')
 const { waitForSupervisorStart, waitForLocalNodeApi, probeLocalNodeApiStatus, getLocalMeshRoute } = require('./startup-readiness.js')
 const { createSftpRelayManager, requiresLocalRelayConsent } = require('./sftp-relay.js')
 const { UpdateService } = require('./update-service.js')
-const { finishStandaloneUpgrade, canResumeManagedNode } = require('./standalone-node-migration.js')
+const { finishStandaloneUpgrade, canResumeManagedNode, completedStandaloneInstall } = require('./standalone-node-migration.js')
 const { EventSource } = require('eventsource')
 const iconv = require('iconv-lite')
 const { migrateLegacyData, registerAppInstallation } = require('./app-installation.js')
@@ -300,6 +300,7 @@ let startupAuth
 let legacyUserToken = env.TETHER_USER_TOKEN || ''
 let appUpdateBridgeStarted = false
 let appUpdateBridgeRegistrationPromise = null
+let standaloneInstallCompleted = false
 let uiOrigin = ''
 
 function log(line) {
@@ -759,6 +760,9 @@ async function createWindow() {
       if (bridge) {
         supervisor.setAppUpdateBridge(bridge)
         appUpdateBridgeStarted = true
+        if (process.platform === 'win32' && !candidateMode && process.argv.includes('--updated')) {
+          standaloneInstallCompleted = completedStandaloneInstall(dataDir, app.getVersion(), appStartedAt)
+        }
       }
     } catch (error) {
       log('APP update bridge unavailable code=' + String(error && error.code || 'bridge_start_failed').slice(0, 64))
@@ -1311,7 +1315,7 @@ async function ensureStandaloneUpgradeActor() {
   if (auth?.authenticated === true && controllerAuthMode && workbenchActorId
       && auth.user?.user_id === workbenchActorId) return
   if (auth?.retryable) throw Object.assign(new Error('Controller login is temporarily unavailable'), { code: 'OIDC_REFRESH_UNAVAILABLE' })
-  throw Object.assign(new Error('Controller login required for Node adoption'), { status: 401 })
+  throw Object.assign(new Error('Controller login required for Node adoption'), { status: 401, code: 'NODE_ADOPTION_LOGIN_REQUIRED' })
 }
 async function readWorkbenchAuthStatus() {
   const oidcStatus = await oidcAuth.ensureSession()
@@ -2039,12 +2043,13 @@ if (!locked) {
 } else {
   const installedWindows = packaged && !candidateMode && process.platform === 'win32'
   const updated = installedWindows && !shotPath && process.argv.includes('--updated')
-  let usedAppSinceUpdate = false
-  if (updated) {
+  const resumeDeferred = !process.argv.some((argument) => ['--sign-in', '--device-sign-in'].includes(argument))
+  let usedAppSinceStartup = false
+  if (installedWindows && !shotPath) {
     app.on('web-contents-created', (_event, contents) => {
       contents.on('input-event', (_inputEvent, input) => {
         if (['mouseDown', 'mouseWheel', 'rawKeyDown', 'keyDown', 'touchStart', 'pointerDown'].includes(input.type)) {
-          usedAppSinceUpdate = true
+          usedAppSinceStartup = true
         }
       })
     })
@@ -2172,11 +2177,12 @@ if (!locked) {
     if (installedWindows && !shotPath) {
       await startupAuth
       void finishStandaloneUpgrade({ app, dataDir, resources: process.resourcesPath,
-        device: supervisor.device, nodeMode: supervisor.nodeMode, updated, log,
-        canSwitch: () => !isQuitting && !usedAppSinceUpdate && process.uptime() < 60,
+        device: supervisor.device, nodeMode: supervisor.nodeMode, updated, resumeDeferred, log,
+        readConfig: readHubConfig, completedInstall: standaloneInstallCompleted,
+        canSwitch: () => !isQuitting && !usedAppSinceStartup && process.uptime() < 60,
         restoreLoginStart: () => setAutoStartAtLogin(true),
-        read: async (route, body) => {
-          if (updated && supervisor.nodeMode === 'external') await ensureStandaloneUpgradeActor()
+        read: async (route, body, ownerRequired) => {
+          if (ownerRequired) await ensureStandaloneUpgradeActor()
           // The Hub can wait 20 seconds for a Node RPC, plus network time in either direction.
           const options = { cache: 'no-store', signal: AbortSignal.timeout(route.startsWith('/api/devices/') ? 25000 : 15000) }
           if (body) Object.assign(options, { method: 'POST', headers: { 'content-type': 'application/json' },

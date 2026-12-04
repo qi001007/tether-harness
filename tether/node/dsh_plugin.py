@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .dsh_desktop import CREATE_NO_WINDOW, DshDesktop, DshError
+from .dsh_restart import SHADOWED_HOST_UI_PACKAGES
 
 PROFILE = "desktop"
 PLUGIN_PACKAGE = "tether-dsh-plugin"
@@ -30,15 +31,6 @@ PACKAGE_DIR_MAP = (
     ("tether-dsh-surface", "tether-dsh-surface"),
 )
 _IGNORE_NAMES = {"node_modules", "__pycache__", ".git", ".pytest_cache", ".source-digest"}
-# Host UI bundles must come from DSH's own runtime rather than pinned copies in the
-# profile node_modules; an old pinned copy shadows 0.2.2+ built-in UI and breaks Composer.
-SHADOWED_HOST_UI_PACKAGES = (
-    "dsh-client-ui-chat",
-    "dsh-client-ui-conversation",
-    "dsh-client-ui-sidebar-files",
-    "dsh-client-ui-tool",
-    "dsh-client-ui-workspace",
-)
 PROFILE_TIMEOUT = 30.0
 INSTALL_TIMEOUT = 300.0
 DESCRIPTOR_TIMEOUT = 180.0

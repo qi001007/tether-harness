@@ -2079,6 +2079,29 @@ class UpdateManager:
             if not (packages / package).is_dir():
                 raise UpdateError("plugin_package_missing")
 
+    def _retire_pinned_dsh_ui(self, replaced: list[tuple[Path, Path | None]]) -> bool:
+        from .node.dsh_restart import SHADOWED_HOST_UI_PACKAGES
+
+        profile = self.dsh_home / "profiles" / self.profile
+        modules = profile / "node_modules"
+        scope = modules / "@deepseek-ai"
+        if not scope.is_dir():
+            return False
+        native = _json_object(self._safe_target(modules / "tether-dsh-native-ui" / "package.json").read_bytes())
+        backup = None
+        for name in SHADOWED_HOST_UI_PACKAGES:
+            package = scope / name
+            if not (package / "package.json").is_file() or "@deepseek-ai/" + name in native.get("dependencies", {}):
+                continue
+            metadata = _json_object(self._safe_target(package / "package.json").read_bytes())
+            if metadata.get("name") != "@deepseek-ai/" + name or metadata.get("version") != "0.2.1-rc.2":
+                continue
+            if backup is None:
+                backup = Path(tempfile.mkdtemp(prefix=".tether-previous-ui-", dir=profile))
+            package.rename(backup / name)
+            replaced.append((package, backup / name))
+        return backup is not None
+
     def _component_targets(self, path: str) -> list[tuple[Path, str]]:
         mapping = self._component_files(path)
         if mapping is None:
@@ -3112,6 +3135,7 @@ class UpdateManager:
                 self._write_progress("installing", 5 + int(85 * (target_index + 1) / total_files),
                                      relative)
 
+            retired_ui = self.component == "plugin" and self._retire_pinned_dsh_ui(replaced)
             applying_file = ""
             self._write_progress("installing", 92, expected_version)
             installed_path = self.state_dir / f"installed-{self.component}.json"
@@ -3242,9 +3266,10 @@ class UpdateManager:
             if self.component == "plugin" and dsh_pid:
                 # Give a hot-reload-capable host a short window to load the new
                 # bundle in place; older surfaces keep the immediate restart.
-                delay = PLUGIN_HOT_RELOAD_GRACE if self._hot_reload_capable() else 1.5
+                # A new plugin version alone cannot evict already loaded host UI modules.
+                delay = PLUGIN_HOT_RELOAD_GRACE if not retired_ui and self._hot_reload_capable() else 1.5
                 restart_scheduled = self._spawn_dsh_restart(
-                    delay=delay, expect_plugin_version=expected_version)
+                    delay=delay, expect_plugin_version="" if retired_ui else expected_version)
             self._write_progress("installed", 100, expected_version)
             return {"ok": True, "component": self.component, "version": expected_version,
                     "backup_dir": str(backup_dir), "restart_required": True,
@@ -3312,6 +3337,8 @@ class UpdateManager:
                 if backup is None:
                     if target.exists():
                         target.unlink()
+                elif backup.is_dir():
+                    backup.rename(target)
                 elif backup.exists():
                     self._write_atomic(target, backup.read_bytes())
                 else:

@@ -200,7 +200,7 @@ test('controller state probe waits for the desktop login and uses its authentica
 test('startup Node adoption retries a temporarily unavailable saved login and stops when signed out', async () => {
   const authStart = main.indexOf('function trustedControllerOrigin()')
   const authEnd = main.indexOf('async function setWorkbenchActor(', authStart)
-  const readStart = main.indexOf('read: async (route, body) => {', main.indexOf('void finishStandaloneUpgrade('))
+  const readStart = main.indexOf('read: async (', main.indexOf('void finishStandaloneUpgrade('))
   const readEnd = main.indexOf('} }).catch(', readStart)
   const code = main.slice(authStart, authEnd) + '\n(' + main.slice(readStart + 'read: '.length, readEnd + 1) + ')'
 
@@ -253,7 +253,7 @@ test('startup Node adoption retries a temporarily unavailable saved login and st
     if (switched) helper.emit('exit', 0)
     assert.equal(switched, signedIn)
     assert.deepEqual(waits, signedIn ? [2000] : [])
-    assert.match(logs[0], signedIn ? /login refresh unavailable/ : /HTTP 401/)
+    assert.match(logs[0], signedIn ? /login refresh unavailable/ : /login required/)
     assert.deepEqual(requests, signedIn ? ['/api/auth/me', '/api/auth/me', '/api/auth/me', '/api/state',
       '/api/devices/target-a/dsh/sessions', '/api/devices/target-a/fs/transfer_job_list',
       '/api/devices/target-a/fs/transfer_status', '/api/state'] : [])

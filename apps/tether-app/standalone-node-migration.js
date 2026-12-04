@@ -1,4 +1,5 @@
 const { execFile, spawn } = require('node:child_process')
+const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { promisify } = require('node:util')
@@ -59,18 +60,64 @@ async function retryPreflight(run, onUnavailable, wait, canSwitch) {
 }
 
 function probeFailure(error) {
+  if (error?.code === 'NODE_ADOPTION_LOGIN_REQUIRED') return 'login required'
   if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) return 'HTTP ' + error.status
   if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return 'request timed out'
   if (error?.code === 'OIDC_REFRESH_UNAVAILABLE') return 'login refresh unavailable'
   return 'request failed'
 }
 
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) } catch (_) { return null }
+}
+
+function deferredIdentity(app, config, device) {
+  if (!device || config?.device !== device || config.nodeMode !== 'external' || config.externalNode || config.managedNode) return null
+  try {
+    return { device, controller: new URL(config.url).origin, version: app.getVersion(),
+      appExe: fs.realpathSync.native(app.getPath('exe')).toLowerCase() }
+  } catch (_) { return null }
+}
+
+function sameDeferredIdentity(saved, identity) {
+  return !!identity && Object.keys(identity).every((key) => saved?.[key] === identity[key])
+}
+
+function fingerprintPlan(plan) {
+  const paths = [plan.legacy_executable, plan.listener_executable, plan.workspace, plan.database]
+  if (!paths.every((value) => typeof value === 'string' && path.isAbsolute(value))
+      || !Number.isInteger(plan.console_port) || plan.console_port < 1 || plan.console_port > 65535) return ''
+  return createHash('sha256').update(JSON.stringify([...paths.map((value) => value.toLowerCase()), plan.console_port])).digest('hex')
+}
+
+function completedStandaloneInstall(dataDir, version, startedAt) {
+  const receipt = readJson(path.join(dataDir, 'updates', 'windows-app-receipt.json'))
+  const completedAt = Date.parse(receipt?.updated_at)
+  return receipt?.status === 'completed' && receipt.target_version === version && !!receipt.from_version
+    && receipt.from_version !== version && Number.isFinite(startedAt) && completedAt >= startedAt
+}
+
+function saveDeferredAdoption(file, identity, fingerprint) {
+  const temporary = file + '.tmp'
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(temporary, JSON.stringify({ ...identity, fingerprint }), { mode: 0o600 })
+  fs.renameSync(temporary, file)
+}
+
 async function finishStandaloneUpgrade({
   app, dataDir, resources, device, nodeMode, updated, read, restoreLoginStart, log,
-  canSwitch = () => true, execImpl = exec, spawnImpl = spawn, wait = delay, systemRoot = process.env.SystemRoot
+  resumeDeferred = true, completedInstall = false, readConfig = () => null, canSwitch = () => true,
+  execImpl = exec, spawnImpl = spawn, wait = delay, systemRoot = process.env.SystemRoot
 }) {
   const stateFile = path.join(dataDir, 'private', 'standalone-node-migration.json')
-  const adopting = updated && nodeMode === 'external'
+  const deferredFile = path.join(dataDir, 'private', 'standalone-node-adoption-pending.json')
+  const config = nodeMode === 'external' ? readConfig() : null
+  const identity = deferredIdentity(app, config, device)
+  const deferred = !updated && resumeDeferred ? readJson(deferredFile) : null
+  const resuming = sameDeferredIdentity(deferred, identity) && !fs.existsSync(stateFile)
+  if (!updated && resumeDeferred && !resuming && fs.existsSync(deferredFile)) fs.unlinkSync(deferredFile)
+  if (config?.externalNode) return
+  const adopting = nodeMode === 'external' && (updated || resuming)
   if (!adopting && (nodeMode !== 'managed' || !fs.existsSync(stateFile))) return
   const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const script = path.join(resources, 'tools', 'migrate-standalone-node.ps1')
@@ -119,15 +166,20 @@ async function finishStandaloneUpgrade({
         log('Standalone Node migration plan refused')
         return false
       }
-      return true
+      return plan
     }, () => log('Standalone Node migration plan unavailable'), wait, canSwitch)
     if (!planned) return
+    const fingerprint = fingerprintPlan(planned)
+    if (resuming && (!fingerprint || deferred.fingerprint !== fingerprint)) {
+      fs.unlinkSync(deferredFile)
+      return
+    }
 
     const prefix = '/api/devices/' + encodeURIComponent(device)
     let readStep
     const readForPreflight = (step, route, body) => {
       readStep = step
-      return read(route, body)
+      return read(route, body, true)
     }
     const verified = await retryPreflight(async () => {
       const checkOwner = (state, userId = state?.user?.user_id) => {
@@ -155,9 +207,19 @@ async function finishStandaloneUpgrade({
       return false
     }, (error) => {
       log('Standalone Node migration ' + readStep + ' unavailable (' + probeFailure(error) + ')')
+      if (updated && completedInstall && fingerprint && readStep === 'owner state' && error?.code === 'NODE_ADOPTION_LOGIN_REQUIRED'
+          && !fs.existsSync(stateFile) && sameDeferredIdentity(identity, deferredIdentity(app, readConfig(), device))) {
+        saveDeferredAdoption(deferredFile, identity, fingerprint)
+        log('Standalone Node migration deferred until a later startup')
+      }
       return ![401, 403, 404, 405, 501].includes(error?.status)
     }, wait, canSwitch)
     if (!verified || !canSwitch()) return
+    if (resuming) {
+      if (fs.existsSync(stateFile) || !sameDeferredIdentity(deferred, deferredIdentity(app, readConfig(), device))) return
+      // Consume before starting the helper: a failed switch or rollback may not trigger a second handoff.
+      fs.unlinkSync(deferredFile)
+    }
 
     const helper = spawnImpl(powershell, [...args('Switch'), '-OwnerActivityVerified', '-WaitForAppExit', String(process.pid)],
       { windowsHide: true, detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
@@ -192,4 +254,4 @@ async function finishStandaloneUpgrade({
   }
 }
 
-module.exports = { finishStandaloneUpgrade, idleForMigration, ownerDevice, canResumeManagedNode }
+module.exports = { finishStandaloneUpgrade, idleForMigration, ownerDevice, canResumeManagedNode, completedStandaloneInstall }

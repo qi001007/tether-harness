@@ -23,6 +23,16 @@ import psutil
 
 DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
 
+# Both plugin installation and in-place updates must let DSH 0.2.2+ load its own
+# UI. The copies pinned by older Tether profiles break the message composer.
+SHADOWED_HOST_UI_PACKAGES = (
+    "dsh-client-ui-chat",
+    "dsh-client-ui-conversation",
+    "dsh-client-ui-sidebar-files",
+    "dsh-client-ui-tool",
+    "dsh-client-ui-workspace",
+)
+
 
 def _log(path: Path | None, message: str) -> None:
     if path is None:

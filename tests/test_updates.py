@@ -1523,8 +1523,9 @@ def test_plugin_version_prefers_the_installed_profile_over_a_newer_source_checko
     assert checked["update_available"] is True
 
 
+@pytest.mark.parametrize("legacy_ui", [False, True])
 def test_plugin_apply_reports_a_scheduled_dsh_restart(
-        artifact_server: ArtifactServer, tmp_path: Path, monkeypatch) -> None:
+        artifact_server: ArtifactServer, tmp_path: Path, monkeypatch, legacy_ui: bool) -> None:
     root = tmp_path / "app-root"
     seed_version(root)
     dsh_home = tmp_path / "dsh"
@@ -1552,12 +1553,27 @@ def test_plugin_apply_reports_a_scheduled_dsh_restart(
         return True
 
     monkeypatch.setattr(manager, "_spawn_dsh_restart", fake_restart)
+    if legacy_ui:
+        from tether.node.dsh_restart import SHADOWED_HOST_UI_PACKAGES
+        scope = packages / "@deepseek-ai"
+        for name in SHADOWED_HOST_UI_PACKAGES:
+            (scope / name).mkdir(parents=True)
+            (scope / name / "package.json").write_text(json.dumps({
+                "name": "@deepseek-ai/" + name, "version": "0.2.1-rc.2",
+            }), encoding="utf-8")
+        (scope / "other").mkdir()
     result = manager.apply(prepared["prepared_id"])
 
     assert result["ok"] is True, result
     assert result["restart_required"] is True
     assert result["restart_scheduled"] is True
-    assert seen == {"delay": PLUGIN_HOT_RELOAD_GRACE, "expect_plugin_version": "0.2.1"}
+    if legacy_ui:
+        assert seen == {"delay": 1.5, "expect_plugin_version": ""}
+        assert [p.name for p in scope.iterdir()] == ["other"]
+        backup, = packages.parent.glob(".tether-previous-ui-*")
+        assert {p.name for p in backup.iterdir()} == set(SHADOWED_HOST_UI_PACKAGES)
+    else:
+        assert seen == {"delay": PLUGIN_HOT_RELOAD_GRACE, "expect_plugin_version": "0.2.1"}
 
 
 def test_plugin_apply_refuses_if_host_profile_changes_after_prepare(artifact_server: ArtifactServer, tmp_path: Path) -> None:
@@ -2190,8 +2206,7 @@ def test_plugin_apply_schedules_the_dsh_restart_helper():
     assert 'dsh_pid = self._dsh_host_pid() if self.component == "plugin" else None' in text
     assert 'if self.component == "plugin" and dsh_pid:' in text
     assert "self._spawn_dsh_restart()" in text
-    assert "delay = PLUGIN_HOT_RELOAD_GRACE if self._hot_reload_capable() else 1.5" in text
-    assert "expect_plugin_version=expected_version" in text
+    # Restart delay and hot reload eligibility are exercised with real profiles above.
     assert '_restart_cleared(applied, self._dsh_host_pid())' not in text
     assert '_restart_cleared(applied, host["descriptor_pid"], host["updated_at"])' in text
     assert '_runtime_loaded(applied, host)' in text

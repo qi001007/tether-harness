@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Supervisor } from '../apps/tether-app/supervisor.js'
-import { canResumeManagedNode, finishStandaloneUpgrade, idleForMigration, ownerDevice } from '../apps/tether-app/standalone-node-migration.js'
+import { canResumeManagedNode, completedStandaloneInstall, finishStandaloneUpgrade, idleForMigration, ownerDevice } from '../apps/tether-app/standalone-node-migration.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -153,6 +153,74 @@ test('standalone adoption cancels the waiting helper if the APP becomes active b
   helper.stdout.end('TETHER_MIGRATION_READY\n')
   assert.equal(helperStopped, true)
   helper.emit('exit', null)
+})
+
+function deferredAdoptionFixture(t) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tether-deferred-adoption-'))
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+  const receiptFile = path.join(dataDir, 'updates', 'windows-app-receipt.json')
+  const pendingFile = path.join(dataDir, 'private', 'standalone-node-adoption-pending.json')
+  const journalFile = path.join(dataDir, 'private', 'standalone-node-migration.json')
+  fs.mkdirSync(path.dirname(receiptFile))
+  const startedAt = Date.now()
+  const receipt = { status: 'completed', target_version: '1.0.4', from_version: '1.0.3', updated_at: new Date(startedAt).toISOString() }
+  fs.writeFileSync(receiptFile, JSON.stringify(receipt))
+  const state = { user: { user_id: 'owner' }, devices: [{ device_id: 'a', online: true, owner_id: 'owner' }], runs: [] }
+  const plan = { status: 'plan', device: 'a', switch_ready: true, workspace: dataDir, database: path.join(dataDir, 'node.db'),
+    legacy_executable: process.execPath, listener_executable: process.execPath, console_port: 18894 }
+  const config = { device: 'a', nodeMode: 'external', url: 'https://hub.example' }
+  const calls = []
+  const helper = Object.assign(new EventEmitter(), { stdout: new PassThrough(), unref() {} })
+  const settings = { systemRoot: root, dataDir, resources: root, nodeMode: 'external', device: 'a',
+    app: { getPath: () => process.execPath, getVersion: () => '1.0.4', quit: () => calls.push('quit') },
+    log: () => {}, readConfig: () => config,
+    execImpl: async () => { calls.push('plan'); return { stdout: Buffer.from(JSON.stringify(plan)) } },
+    spawnImpl: () => { calls.push('switch'); return helper },
+    read: async (route, _body, ownerRequired) => {
+      assert.equal(ownerRequired, true)
+      const step = route.split('/').at(-1)
+      calls.push(step)
+      return { state, sessions: { sessions: [] }, transfer_job_list: { jobs: [] }, transfer_status: { state: 'idle' } }[step]
+    } }
+  const signedOut = async () => { throw Object.assign(new Error('login required'), { status: 401, code: 'NODE_ADOPTION_LOGIN_REQUIRED' }) }
+  return { receipt, receiptFile, pendingFile, journalFile, startedAt, plan, config, calls, helper, settings, signedOut }
+}
+
+test('a signed-out installation can resume once on a later idle startup', async (t) => {
+  const fixture = deferredAdoptionFixture(t)
+  const { receipt, receiptFile, pendingFile, startedAt, calls, helper, settings, signedOut } = fixture
+  const completedInstall = completedStandaloneInstall(settings.dataDir, '1.0.4', startedAt)
+  assert.equal(completedInstall, true)
+  await finishStandaloneUpgrade({ ...settings, updated: true, completedInstall, read: signedOut })
+  assert.equal(fs.existsSync(pendingFile), true)
+  assert.deepEqual(calls, ['plan'])
+  // A subsequent update check may overwrite the Windows receipt after this install.
+  fs.writeFileSync(receiptFile, JSON.stringify({ ...receipt, status: 'failed' }))
+  await finishStandaloneUpgrade({ ...settings, updated: false, resumeDeferred: false })
+  await finishStandaloneUpgrade({ ...settings, updated: false, canSwitch: () => false })
+  assert.deepEqual(calls, ['plan'])
+  assert.equal(fs.existsSync(pendingFile), true)
+  await finishStandaloneUpgrade({ ...settings, updated: false })
+  assert.equal(fs.existsSync(pendingFile), false)
+  helper.stdout.end('TETHER_MIGRATION_READY\n')
+  helper.emit('exit', 0)
+  await finishStandaloneUpgrade({ ...settings, updated: false })
+  assert.deepEqual(calls, ['plan', 'plan', 'state', 'sessions', 'transfer_job_list', 'transfer_status', 'state', 'switch', 'quit'])
+})
+
+test('a stale or unrelated install does not qualify for deferred adoption', async (t) => {
+  for (const cause of ['old_receipt', 'changed_plan', 'configured_external', 'rolled_back']) {
+    const { pendingFile, journalFile, startedAt, plan, config, calls, settings, signedOut } = deferredAdoptionFixture(t)
+    await finishStandaloneUpgrade({ ...settings, updated: true,
+      completedInstall: completedStandaloneInstall(settings.dataDir, '1.0.4', startedAt + (cause === 'old_receipt' ? 1 : 0)),
+      read: signedOut })
+    if (cause === 'changed_plan') plan.console_port += 1
+    if (cause === 'configured_external') config.externalNode = {}
+    if (cause === 'rolled_back') fs.writeFileSync(journalFile, JSON.stringify({ phase: 'rolled_back' }))
+    await finishStandaloneUpgrade({ ...settings, updated: false })
+    assert.equal(fs.existsSync(pendingFile), false, cause)
+    assert.deepEqual(calls, cause === 'changed_plan' ? ['plan', 'plan'] : ['plan'], cause)
+  }
 })
 
 test('the packaged Node adopts the existing data and workspace under the App installer', async (t) => {
