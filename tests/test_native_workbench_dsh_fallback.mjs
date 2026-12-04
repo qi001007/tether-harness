@@ -13,7 +13,7 @@ function response(status, body) {
 }
 
 function fixture({ serviceId = 'dsh', dialError = new Error('connect ECONNREFUSED 10.224.0.2:52000'),
-  openStatus = 200, badCa = false, beforeBootstrap = async () => {} } = {}) {
+  openStatus = 200, badCa = false, beforeBootstrap = async () => {}, documentStatus = null } = {}) {
   const requests = []
   const sessions = []
   const ca = 'test CA'
@@ -56,10 +56,16 @@ function fixture({ serviceId = 'dsh', dialError = new Error('connect ECONNREFUSE
     controllerUrl: 'https://controller.test', loginSession: { fetch: fetcher }, getServiceSession,
     createBootstrapContents: () => {
       let url = ''
+      let navigate
       return { contents: { session: sessions.at(-1), loadURL: async () => {
         await beforeBootstrap()
         url = 'https://g24001.controller.test/?tether_native=1'
-      }, getURL: () => url, on: () => {}, stop: () => {} }, destroy: () => {} }
+        if (documentStatus !== null) {
+          navigate({}, url, documentStatus)
+          return new Promise(() => {}) // subresources never finish
+        }
+      }, getURL: () => url, on: (name, fn) => { if (name === 'did-navigate') navigate = fn }, stop: () => {} },
+      destroy: () => {} }
     },
     getActorId: async () => 'owner-1', getLocalDeviceId: async () => 'local-1',
     getSourceRoute: async () => ({ protocol: 1, state: 'ready', device_id: 'local-1',
@@ -67,6 +73,14 @@ function fixture({ serviceId = 'dsh', dialError = new Error('connect ECONNREFUSE
   })
   return { workbench, requests, sessions, dialError }
 }
+
+test('DSH gateway validates the committed page without waiting for hidden subresources', async () => {
+  const ready = fixture({ documentStatus: 200 })
+  const opened = await ready.workbench.openDshSurface('target-1')
+  assert.equal(opened.endpoint, 'https://g24001.controller.test/?tether_native=1')
+  const failed = fixture({ documentStatus: 503 })
+  await assert.rejects(failed.workbench.openDshSurface('target-1'))
+})
 
 test('DSH uses a new authorized Surface session only after an unreachable private dial', async () => {
   const original = SocksClient.createConnection
@@ -419,6 +433,13 @@ test('DSH browser passes only the matching challenge state, once', async () => {
   } finally {
     workbench.cancelDshAccountLogin(grantId)
   }
+})
+
+test('opening a ready local DSH reads its surface only once', async () => {
+  const state = localDshFixture()
+  const opened = await state.workbench.open('local-1', 'dsh')
+  assert.equal(opened.localDirect, true)
+  assert.equal(state.requests.filter((item) => item.path.endsWith('/dsh/surface')).length, 1)
 })
 
 test('local DSH bootstrap hands authenticated_url to the workbench partition without Hub', async () => {

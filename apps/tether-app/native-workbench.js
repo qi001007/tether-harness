@@ -513,10 +513,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     }
     const tryReadySurface = async () => {
       try {
-        const raw = await localDshSurfaceDescriptor(targetId)
-        if (localDshSurfaceBootstrap(raw)) {
-          return await openLocalDshSurface(targetId, 'dsh', actorId, generation)
-        }
+        return await openLocalDshSurface(targetId, 'dsh', actorId, generation)
       } catch (_) { /* not ready yet */ }
       return null
     }
@@ -678,7 +675,20 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       contents.on('did-start-navigation', (_event, url, _isInPlace, isMainFrame) => {
         if (isMainFrame !== false && !allowsOrigin(url)) block()
       })
-      await contents.loadURL(ticketUrl.toString())
+      // The gateway sets its cookie on a 303. Once the main document commits,
+      // the visible guest can load DSH without waiting for a second copy of
+      // the page's scripts, images and stylesheets in this hidden window.
+      const committed = new Promise((resolve, reject) => {
+        contents.on('did-navigate', (_event, url, status) => {
+          if (!allowsOrigin(url) || !(status >= 200 && status < 300)) {
+            reject(new Error('invalid bootstrap navigation'))
+          } else {
+            resolve()
+          }
+        })
+      })
+      await Promise.race([committed, contents.loadURL(ticketUrl.toString())])
+      signal.throwIfAborted()
       if (blocked) throw new Error('blocked bootstrap navigation')
       bootstrapStage = 'validate-endpoint'
       let endpoint
@@ -1110,6 +1120,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
 
       const localCodegFallbackUrl = (candidate) => {
         if (!allowModernLocal || !candidate || candidate.running !== true) return null
+        if (strictLegacyCodegUrl(candidate.loopback_url)) return null
         const port = Number(candidate.port)
         if (!Number.isInteger(port) || port <= 0) return null
         let runtime
@@ -1119,7 +1130,8 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         if (runtimePort !== port || !token) return null
         return strictLegacyCodegUrl('http://127.0.0.1:' + port + '/token.html?token=' + encodeURIComponent(token))
       }
-      let status = await nodeCall(targetId, 'agents_runtime_status', {}, { signal })
+      const routeRequest = { connection_only: true, loopback_only: allowModernLocal }
+      let status = await nodeCall(targetId, 'agents_runtime_status', routeRequest, { signal })
       checkRecovery()
       let localFallbackUrl = localCodegFallbackUrl(status)
       let current = legacyCodegService(status, targetId, { allowLoopback: allowModernLocal, fallbackUrl: localFallbackUrl })
@@ -1127,9 +1139,9 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         if ((actorGenerations.get(actorId) || 0) !== generation || clearingActors.has(actorId)) {
           throw new Error('工作台账号已切换，请重新打开服务。')
         }
-        let startError
+        let startError, started
         try {
-          await nodeCall(targetId, 'agents_runtime_start')
+          started = await nodeCall(targetId, 'agents_runtime_start', routeRequest)
         } catch (error) {
           if (!allowModernLocal || !codegStartInterrupted(error)) throw error
           startError = error
@@ -1137,8 +1149,12 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         if ((actorGenerations.get(actorId) || 0) !== generation || clearingActors.has(actorId)) {
           throw new Error('工作台账号已切换，请重新打开服务。')
         }
-        // The Node may have finished starting Codeg after the request lost its response.
-        status = await nodeCall(targetId, 'agents_runtime_status').catch((error) => { throw startError || error })
+        // Reuse a complete reply from this node. Lost or partial start replies still
+        // require a fresh status check, never a second start.
+        status = started?.device_id === targetId
+          && legacyCodegService(started, targetId, { allowLoopback: allowModernLocal }).state === 'ready'
+          ? started
+          : await nodeCall(targetId, 'agents_runtime_status', routeRequest).catch((error) => { throw startError || error })
         localFallbackUrl = localCodegFallbackUrl(status)
         current = legacyCodegService(status, targetId, { allowLoopback: allowModernLocal, fallbackUrl: localFallbackUrl })
         if (startError && current.state !== 'ready') throw startError

@@ -89,17 +89,20 @@ test('local plugin status reports loaded code separately from disk so a restart 
     fs.writeFileSync(path.join(client, 'package.json'), JSON.stringify({ name: 'tether-dsh-client', version: '0.2.5' }))
     fs.writeFileSync(path.join(client, 'lib', 'client.js'), "const PLUGIN_VERSION = '0.2.5'")
     assert.equal(loadedPluginVersion(surface, path.join(home, '.dsh'), 'desktop'), '0.2.5')
+    let status = { ok: true, component: 'plugin', current_version: '0.2.10', latest_version: '0.2.10', restart_required: false }
     const handler = createLocalPluginUpdateHandler({
       env: { DSH_HOME: path.join(home, '.dsh') }, homeDir: home, packageRoot: surface,
       existsSync: () => true,
-      execFileImpl: async () => ({ stdout: JSON.stringify({
-        ok: true, component: 'plugin', current_version: '0.2.10', latest_version: '0.2.10', restart_required: false,
-      }) })
+      execFileImpl: async () => ({ stdout: JSON.stringify(status) })
     })
     const response = await handler('status', {}, undefined, ownerPeer)
     assert.equal(response.value.runtime_version, '0.2.5')
     assert.equal(response.value.current_version, '0.2.10')
     assert.equal(response.value.restart_required, true)
+    status = { ...status, current_version: '0.2.5', restart_required: true, requires_host_restart: true }
+    const pending = await handler('status', {}, undefined, ownerPeer)
+    assert.equal(pending.value.runtime_version, pending.value.current_version)
+    assert.equal(pending.value.restart_required, true)
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }

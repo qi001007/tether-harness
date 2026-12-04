@@ -359,6 +359,20 @@ def _runtime_loaded(applied: dict[str, Any] | None, host: dict[str, Any] | None)
     return host.get("plugin_version") == version
 
 
+def _dsh_host_restarted(applied: dict[str, Any], host: dict[str, Any]) -> bool:
+    if not _runtime_loaded(applied, host) or host.get("profile") != applied.get("dsh_profile"):
+        return False
+    applied_at, started_at = applied.get("applied_at"), host.get("started_at")
+    if type(applied_at) not in (int, float) or type(started_at) not in (int, float):
+        return False
+    old_pid = applied.get("dsh_pid")
+    # When no old PID was discoverable, the Host start time still distinguishes
+    # a fresh launch from an existing Host republishing after hot reload.
+    return started_at >= applied_at and (
+        old_pid is None or (host["descriptor_pid"] != old_pid and not psutil.pid_exists(old_pid))
+    )
+
+
 def _looks_like_dsh_host(process: psutil.Process) -> bool | None:
     """True for the running DSH host, None when its command line is unreadable."""
     try:
@@ -2085,13 +2099,18 @@ class UpdateManager:
         profile = self.dsh_home / "profiles" / self.profile
         modules = profile / "node_modules"
         scope = modules / "@deepseek-ai"
-        if not scope.is_dir():
-            return False
-        native = _json_object(self._safe_target(modules / "tether-dsh-native-ui" / "package.json").read_bytes())
+        manifest = self._safe_target(modules / "tether-dsh-native-ui" / "package.json")
+        native = _json_object(manifest.read_bytes()).get("dependencies", {})
+        # A repair can move the old copies while the host still has them in
+        # memory. Dropping the old pins also needs a fresh host in this case.
+        previous = next((old for target, old in replaced if target == manifest), None)
+        pins = _json_object(previous.read_bytes()).get("dependencies", {}) if previous else {}
+        dropped_pin = any(pins.get("@deepseek-ai/" + name) == "0.2.1-rc.2"
+                          and "@deepseek-ai/" + name not in native for name in SHADOWED_HOST_UI_PACKAGES)
         backup = None
         for name in SHADOWED_HOST_UI_PACKAGES:
             package = scope / name
-            if not (package / "package.json").is_file() or "@deepseek-ai/" + name in native.get("dependencies", {}):
+            if not (package / "package.json").is_file() or "@deepseek-ai/" + name in native:
                 continue
             metadata = _json_object(self._safe_target(package / "package.json").read_bytes())
             if metadata.get("name") != "@deepseek-ai/" + name or metadata.get("version") != "0.2.1-rc.2":
@@ -2100,7 +2119,7 @@ class UpdateManager:
                 backup = Path(tempfile.mkdtemp(prefix=".tether-previous-ui-", dir=profile))
             package.rename(backup / name)
             replaced.append((package, backup / name))
-        return backup is not None
+        return dropped_pin or backup is not None
 
     def _component_targets(self, path: str) -> list[tuple[Path, str]]:
         mapping = self._component_files(path)
@@ -3135,12 +3154,12 @@ class UpdateManager:
                 self._write_progress("installing", 5 + int(85 * (target_index + 1) / total_files),
                                      relative)
 
+            dsh_pid = self._dsh_host_pid() if self.component == "plugin" else None
             retired_ui = self.component == "plugin" and self._retire_pinned_dsh_ui(replaced)
             applying_file = ""
             self._write_progress("installing", 92, expected_version)
             installed_path = self.state_dir / f"installed-{self.component}.json"
             applied_path = self.state_dir / f"applied-{self.component}.json"
-            dsh_pid = self._dsh_host_pid() if self.component == "plugin" else None
             existing_applied: dict[str, Any] | None = None
             if self.component == "app":
                 try:
@@ -3164,6 +3183,8 @@ class UpdateManager:
                 applied_record["download"] = record["download"]
             if dsh_pid:
                 applied_record["dsh_pid"] = dsh_pid
+            if retired_ui:
+                applied_record.update(requires_host_restart=True, dsh_profile=self.profile)
             for path, content in (
                 (applied_path, applied_record),
                 (installed_path, {"schema": 1, "component": self.component, "version": expected_version}),
@@ -3269,11 +3290,12 @@ class UpdateManager:
                 # A new plugin version alone cannot evict already loaded host UI modules.
                 delay = PLUGIN_HOT_RELOAD_GRACE if not retired_ui and self._hot_reload_capable() else 1.5
                 restart_scheduled = self._spawn_dsh_restart(
-                    delay=delay, expect_plugin_version="" if retired_ui else expected_version)
+                    delay=delay, expect_plugin_version="" if retired_ui else expected_version, host_pid=dsh_pid)
             self._write_progress("installed", 100, expected_version)
             return {"ok": True, "component": self.component, "version": expected_version,
                     "backup_dir": str(backup_dir), "restart_required": True,
                     "restart_scheduled": restart_scheduled,
+                    **({"requires_host_restart": True} if retired_ui else {}),
                     **({"status": "awaiting_acceptance", "prepared_id": prepared_id,
                         **({"sentinel_pid": sentinel_pid} if sentinel_pid is not None else {})}
                        if transaction is not None else {}),
@@ -3373,8 +3395,11 @@ class UpdateManager:
             # host keeps running; a stale descriptor must not hide a live host.
             host_pid = _scan_dsh_host_pid(self.dsh_home)
         plugin_version = data.get("plugin_version") if isinstance(data, dict) else None
+        started = data.get("pid_started_at") if isinstance(data, dict) else None
+        profile = data.get("profile") if isinstance(data, dict) else None
         return {"pid": host_pid, "descriptor_pid": descriptor_pid,
                 "updated_at": float(updated) if isinstance(updated, (int, float)) and not isinstance(updated, bool) and updated > 0 else None,
+                "started_at": started, "profile": profile,
                 "plugin_version": plugin_version if isinstance(plugin_version, str) and 0 < len(plugin_version) <= 64 else None}
 
     def _dsh_host_pid(self) -> int | None:
@@ -3389,13 +3414,16 @@ class UpdateManager:
         version = data.get("plugin_version") if isinstance(data, dict) else None
         return isinstance(version, str) and bool(version)
 
-    def _spawn_dsh_restart(self, delay: float = 1.5, expect_plugin_version: str = "") -> bool:
+    def _spawn_dsh_restart(self, delay: float = 1.5, expect_plugin_version: str = "",
+                           host_pid: int | None = None) -> bool:
         log = self.state_dir / "dsh-restart.log"
         args = [sys.executable, "-m", "tether.node.dsh_restart",
                 "--descriptor", str(self._dsh_descriptor()), "--log", str(log),
                 "--delay", str(delay), "--wait", "60", "--dsh-home", str(self.dsh_home)]
         if expect_plugin_version:
             args.extend(["--expect-plugin-version", expect_plugin_version])
+        if host_pid:
+            args.extend(["--host-pid", str(host_pid)])
         env = dict(os.environ)
         env["PYTHONPATH"] = str(self.root) + ((os.pathsep + env["PYTHONPATH"]) if env.get("PYTHONPATH") else "")
         env["PYTHONIOENCODING"] = "utf-8"
@@ -3483,6 +3511,7 @@ class UpdateManager:
                                      "to_version": to_version,
                                      **({"download": record["download"]} if record.get("download") else {})})
             restart_required = False
+            requires_host_restart = False
             last_download = None
             try:
                 applied = _json_object((self.state_dir / f"applied-{self.component}.json").read_bytes())
@@ -3499,8 +3528,15 @@ class UpdateManager:
                         pass
                 if restart_required and self.component == "plugin":
                     host = self._dsh_host_state()
-                    if _restart_cleared(applied, host["descriptor_pid"], host["updated_at"]) or _runtime_loaded(applied, host):
+                    requires_host_restart = applied.get("requires_host_restart") is True
+                    if requires_host_restart:
+                        restart_complete = _dsh_host_restarted(applied, host)
+                    else:
+                        restart_complete = (_restart_cleared(applied, host["descriptor_pid"], host["updated_at"])
+                                            or _runtime_loaded(applied, host))
+                    if restart_complete:
                         restart_required = False
+                        requires_host_restart = False
                         try:
                             applied["restart_required"] = False
                             self._write_atomic(self.state_dir / f"applied-{self.component}.json",
@@ -3572,6 +3608,7 @@ class UpdateManager:
                       "policy_rejected_primary": policy_rejected_primary,
                       "rollout_paused": rollout_paused, "device": self.device,
                       "prepared": prepared, "restart_required": restart_required,
+                      **({"requires_host_restart": True} if requires_host_restart else {}),
                       "installed_latest": installed_latest, "checkout": self._checkout_info(),
                       "error": ""}
             if last_download:

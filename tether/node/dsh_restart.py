@@ -90,15 +90,14 @@ def _host_pid(path: Path) -> int | None:
     return pid
 
 
-def _find_host() -> psutil.Process | None:
-    for process in psutil.process_iter(["cmdline", "exe"]):
-        try:
-            cmdline = process.info.get("cmdline") or []
-        except (psutil.Error, OSError):
-            continue
-        if any(isinstance(arg, str) and "dsh-desktop-host" in arg for arg in cmdline):
-            return process
-    return None
+def _find_host(home: Path) -> psutil.Process | None:
+    from ..updates import _scan_dsh_host_pid
+
+    pid = _scan_dsh_host_pid(home)
+    try:
+        return psutil.Process(pid) if pid else None
+    except (psutil.Error, OSError):
+        return None
 
 
 def _root_of(process: psutil.Process) -> psutil.Process:
@@ -176,6 +175,9 @@ def restart(descriptor: Path, log: Path | None, *, delay: float = 1.5, wait: flo
     else:
         time.sleep(max(0.0, delay))
     before = _host_pid(descriptor)
+    if host_pid and before and before != host_pid:
+        _log(log, "DSH host changed while waiting; leaving the new host untouched")
+        return 0
     host = None
     if before is not None:
         try:
@@ -187,8 +189,8 @@ def restart(descriptor: Path, log: Path | None, *, delay: float = 1.5, wait: flo
             host = psutil.Process(host_pid)
         except (psutil.Error, OSError):
             host = None
-    if host is None:
-        host = _find_host()
+    if host is None and not host_pid:
+        host = _find_host(dsh_home or descriptor.parent.parent.parent)
     if host is None:
         _log(log, "no DSH host process found; leaving the plugin pending")
         return 1

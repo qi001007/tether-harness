@@ -772,7 +772,7 @@ class AgentsRuntime:
                     return 0
         return 0
 
-    def status(self) -> dict[str, Any]:
+    def status(self, *, connection_only: bool = False) -> dict[str, Any]:
         with self.lock:
             self._adopt()
             alive = self._is_running()
@@ -791,23 +791,26 @@ class AgentsRuntime:
                 self._clear_state()
             elif running:
                 self._ensure_wakeup_watcher()
-            try:
-                magpie_info = magpie_status()
-            except Exception:
-                magpie_info = None
-            try:
-                ext_overview = extensions_overview()
-            except Exception:
-                ext_overview = None
-            return {"engine": "agents", "available": bool(self._binary()) and bool(self._web_dir()),
-                    "installed": bool(self._binary()) and bool(self._web_dir()),
-                    "installing": getattr(self, "installing", False),
-                    "install_error": getattr(self, "install_error", ""),
-                    "running": running, "port": self.port if running else 0,
-                    "token": self.token if running else "",
-                    "url": "http://127.0.0.1:%d/" % self.port if running else "",
-                    **({"magpie": magpie_info} if magpie_info is not None else {}),
-                    **({"extensions_overview": ext_overview} if ext_overview is not None else {})}
+            installed = bool(self._binary()) and bool(self._web_dir())
+            result = {
+                "engine": "agents", "available": installed, "installed": installed,
+                "installing": getattr(self, "installing", False),
+                "install_error": getattr(self, "install_error", ""),
+                "running": running, "port": self.port if running else 0,
+                "token": self.token if running else "",
+                "url": "http://127.0.0.1:%d/" % self.port if running else "",
+            }
+        # Opening a workbench only needs a healthy route. Optional settings
+        # probes must not hold the runtime lock while a gateway times out.
+        if not connection_only:
+            for key, probe in (("magpie", magpie_status), ("extensions_overview", extensions_overview)):
+                try:
+                    value = probe()
+                except Exception:
+                    continue
+                if value is not None:
+                    result[key] = value
+        return result
 
     def _api_post(self, command: str, args: dict[str, Any], port: int, token: str,
                   timeout: float) -> Any:
@@ -1304,11 +1307,11 @@ class AgentsRuntime:
         return status, program, env
 
     def start(self, agent: str = "", *, _is_new_state: bool | None = None,
-              _install_completed: bool = False) -> dict[str, Any]:
+              _install_completed: bool = False, connection_only: bool = False) -> dict[str, Any]:
         with self.lock:
             self._adopt()
             if getattr(self, "installing", False) and not _install_completed:
-                return self.status()
+                return self.status(connection_only=connection_only)
             if self._is_running():
                 if not self._authenticated_ready(self.port, self.token):
                     if self._entry_port() == self.port:
@@ -1318,7 +1321,7 @@ class AgentsRuntime:
                 if agent:
                     self._seed_workspace(agent)
                 self._ensure_wakeup_watcher()
-                return self.status()
+                return self.status(connection_only=connection_only)
             is_new_state = (_is_new_state if _is_new_state is not None else
                             not self.data_dir.exists() or not any(self.data_dir.iterdir()))
             binary = self._binary()
@@ -1404,7 +1407,7 @@ class AgentsRuntime:
             self._ensure_wakeup_watcher()
             self._write_state()
             self._seed_workspace(agent or "codex")
-            status = self.status()
+            status = self.status(connection_only=connection_only)
         if home is not None:
             threading.Thread(target=self._ensure_deepseek_acp, args=(home,),
                              name="deepseek-acp-install", daemon=True).start()

@@ -796,6 +796,9 @@ async function createWindow() {
         show: false,
         webPreferences: {
           partition,
+          // This window only follows the gateway's HTTP redirect.
+          javascript: false,
+          images: false,
           nodeIntegration: false,
           contextIsolation: true,
           sandbox: true,

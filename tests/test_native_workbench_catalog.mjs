@@ -1054,6 +1054,8 @@ test('same-device Codeg checks a lost start response without sending another sta
   const failed = () => jsonResponse(502, { detail: { code: 'agents_runtime_error', error: 'original runtime failure' } })
 
   for (const [start, statusAfterStart, expectedError, expectedReads] of [
+    [() => jsonResponse(200, running), null, null, 1],
+    [() => jsonResponse(200, { ...running, device_id: 'other' }), running, null, 2],
     [timedOut, running, null, 2],
     [disconnected, running, null, 2],
     [timedOut, stopped, /original start timeout/, 2],
@@ -1094,6 +1096,9 @@ test('modern same-device Codeg opens through the node loopback URL without a mes
   const calls = []
   const workbench = workbenchWith(async (url, init) => {
     const path = new URL(url).pathname
+    if (path.endsWith('/agents_runtime_status')) {
+      assert.deepEqual(JSON.parse(init.body), { connection_only: true, loopback_only: true })
+    }
     calls.push({ path, method: init.method })
     if (path.endsWith('/service_catalog')) return jsonResponse(200, {
       protocol: 1, target_id: 'target-1', services: [{ id: 'codeg', state: 'ready' }]

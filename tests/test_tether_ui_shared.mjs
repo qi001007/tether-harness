@@ -394,6 +394,14 @@ test('local DSH update reloads the surface once and reports profiles that still 
   })
   assert.deepEqual(noHmrCalls, ['reload'])
   assert.equal(noHmr.status, 'manual_restart_required')
+  assert.deepEqual(await activateLocalDshUpdate({
+    requiresHostRestart: true,
+    reloadSurface: () => assert.fail('a surface hot reload cannot reload the Host UI')
+  }), { status: 'manual_restart_required' })
+  assert.deepEqual(await activateLocalDshUpdate({
+    reloadSurface: async () => ({ application: 'applied' }),
+    status: async () => ({ runtime_version: '0.2.12', current_version: '0.2.12', restart_required: true, requires_host_restart: true })
+  }), { status: 'manual_restart_required' })
 
   assert.deepEqual(await activateLocalDshUpdate({ reloadSurface: async () => ({ application: 'failed' }) }), { status: 'reload_failed' })
   for (const status of [{ ok: true }, { ok: true, runtime_version: '', current_version: '0.2.12' },

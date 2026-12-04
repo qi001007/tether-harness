@@ -152,7 +152,7 @@ export function createDshPluginHotReloadWatch({
     try {
       const reply = await rpc.call('/tether-updates', 'status', {})
       const value = reply && (reply.value || reply.result)
-      if (!value || value.ok === false || value.restart_required !== true) return
+      if (!value || value.ok === false || value.restart_required !== true || value.requires_host_restart === true) return
       const disk = value.disk_version
       const runtime = value.runtime_version
       if (typeof disk !== 'string' || typeof runtime !== 'string' || !disk || disk === runtime) return

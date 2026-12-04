@@ -1523,9 +1523,9 @@ def test_plugin_version_prefers_the_installed_profile_over_a_newer_source_checko
     assert checked["update_available"] is True
 
 
-@pytest.mark.parametrize("legacy_ui", [False, True])
+@pytest.mark.parametrize(("legacy_ui", "scheduled"), [(False, True), (True, True), (True, False)])
 def test_plugin_apply_reports_a_scheduled_dsh_restart(
-        artifact_server: ArtifactServer, tmp_path: Path, monkeypatch, legacy_ui: bool) -> None:
+        artifact_server: ArtifactServer, tmp_path: Path, monkeypatch, legacy_ui: bool, scheduled: bool) -> None:
     root = tmp_path / "app-root"
     seed_version(root)
     dsh_home = tmp_path / "dsh"
@@ -1550,7 +1550,7 @@ def test_plugin_apply_reports_a_scheduled_dsh_restart(
 
     def fake_restart(**kwargs):
         seen.update(kwargs)
-        return True
+        return scheduled
 
     monkeypatch.setattr(manager, "_spawn_dsh_restart", fake_restart)
     if legacy_ui:
@@ -1566,14 +1566,30 @@ def test_plugin_apply_reports_a_scheduled_dsh_restart(
 
     assert result["ok"] is True, result
     assert result["restart_required"] is True
-    assert result["restart_scheduled"] is True
+    assert result["restart_scheduled"] is scheduled
+    assert result.get("requires_host_restart", False) is legacy_ui
+    for state in (manager.state_dir, dsh_home / "storages" / "tether" / "updates"):
+        applied = json.loads((state / "applied-plugin.json").read_text(encoding="utf-8"))
+        assert applied.get("requires_host_restart", False) is legacy_ui
     if legacy_ui:
-        assert seen == {"delay": 1.5, "expect_plugin_version": ""}
+        assert seen == {"delay": 1.5, "expect_plugin_version": "", "host_pid": 424242}
+        assert manager.status()["requires_host_restart"] is True
         assert [p.name for p in scope.iterdir()] == ["other"]
         backup, = packages.parent.glob(".tether-previous-ui-*")
         assert {p.name for p in backup.iterdir()} == set(SHADOWED_HOST_UI_PACKAGES)
     else:
-        assert seen == {"delay": PLUGIN_HOT_RELOAD_GRACE, "expect_plugin_version": "0.2.1"}
+        assert seen == {"delay": PLUGIN_HOT_RELOAD_GRACE, "expect_plugin_version": "0.2.1", "host_pid": 424242}
+
+
+def test_dsh_host_still_needs_restart_after_manual_ui_quarantine(tmp_path):
+    manager = UpdateManager(tmp_path / "app", "plugin", dsh_home=tmp_path / "dsh",
+                            state_dir=tmp_path / "state", manifest_url="https://example.invalid/manifest.json")
+    manifest = manager.dsh_home / "profiles" / "desktop" / "node_modules" / "tether-dsh-native-ui" / "package.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("{}", encoding="utf-8")
+    previous = tmp_path / "previous.json"
+    previous.write_text(json.dumps({"dependencies": {"@deepseek-ai/dsh-client-ui-chat": "0.2.1-rc.2"}}))
+    assert manager._retire_pinned_dsh_ui([(manifest, previous)]) is True
 
 
 def test_plugin_apply_refuses_if_host_profile_changes_after_prepare(artifact_server: ArtifactServer, tmp_path: Path) -> None:
@@ -2190,6 +2206,37 @@ def test_plugin_status_keeps_restart_when_the_running_host_has_an_old_version(tm
     assert manager.status()["restart_required"] is True
 
 
+@pytest.mark.parametrize("previous_pid", [424242, None])
+def test_retired_dsh_ui_requires_a_new_host_even_after_plugin_hot_reload(tmp_path, monkeypatch, previous_pid):
+    manager, _ = _plugin_status_fixture(tmp_path, "0.2.1")
+    record = manager.state_dir / "applied-plugin.json"
+    applied = json.loads(record.read_text(encoding="utf-8"))
+    applied.update(requires_host_restart=True, dsh_profile="desktop", dsh_pid=previous_pid)
+    record.write_text(json.dumps(applied), encoding="utf-8")
+    original_alive = True
+    monkeypatch.setattr("tether.updates.psutil.pid_exists", lambda pid: original_alive and pid == previous_pid)
+    host = {"descriptor_pid": previous_pid or 424242, "plugin_version": "0.2.1", "profile": "desktop",
+            "started_at": applied["applied_at"] - 100, "updated_at": applied["applied_at"] + 5}
+    monkeypatch.setattr(manager, "_dsh_host_state", lambda: host)
+
+    status = manager.status()
+    assert status["restart_required"] is True
+    assert status["requires_host_restart"] is True
+    assert json.loads(record.read_text(encoding="utf-8"))["restart_required"] is True
+
+    host.update(descriptor_pid=424243, started_at=applied["applied_at"] + 200)
+    if previous_pid is not None:
+        assert manager.status()["restart_required"] is True
+    original_alive = False
+    host["profile"] = "web"
+    assert manager.status()["restart_required"] is True
+    host["profile"] = "desktop"
+    host["plugin_version"] = "0.2.0"
+    assert manager.status()["restart_required"] is True
+    host["plugin_version"] = "0.2.1"
+    assert manager.status()["restart_required"] is False
+
+
 def test_restart_cleared_when_dsh_was_closed_during_apply():
     applied = {"restart_required": True, "applied_at": 2_000_000}
     assert _restart_cleared(applied, 11, 2_000_100) is True
@@ -2213,7 +2260,7 @@ def test_plugin_apply_schedules_the_dsh_restart_helper():
     assert '"applied_at": int(time.time() * 1000)' in text
     helper = Path(__file__).resolve().parents[1] / "tether" / "node" / "dsh_restart.py"
     helper_text = helper.read_text(encoding="utf-8")
-    assert "dsh-desktop-host" in helper_text
+    assert "_scan_dsh_host_pid(home)" in helper_text
     assert 'exe.lower().endswith("deepseek harness.exe")' in helper_text
 
 

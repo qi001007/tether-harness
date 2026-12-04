@@ -502,7 +502,7 @@ class ServiceAccess:
         if runtime is None:
             return {"ready": False, "state": "missing", "reason": "codeg_missing"}
         try:
-            status = runtime.status()
+            status = runtime.status(connection_only=True)
             if not status.get("running"):
                 available = bool(runtime._binary())
                 return {"ready": False, "state": "stopped" if available else "missing",

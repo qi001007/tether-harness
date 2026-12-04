@@ -58,6 +58,30 @@ def test_agents_runtime_surface_keeps_remote_url_empty_but_exposes_local_loopbac
     assert "token" not in result
 
 
+def test_local_workbench_skips_optional_inventory_and_mesh_wait(env, monkeypatch) -> None:
+    svc = env["svc"]
+    runtime = svc.agents_runtime
+    runtime.port, runtime.token = 4200, "fixture"
+    monkeypatch.setattr(runtime, "_adopt", lambda: None)
+    monkeypatch.setattr(runtime, "_is_running", lambda: True)
+    monkeypatch.setattr(runtime, "_authenticated_ready", lambda *_: True)
+    monkeypatch.setattr(runtime, "_entry_port", lambda: runtime.port)
+    monkeypatch.setattr(runtime, "_ensure_wakeup_watcher", lambda: None)
+    probes = []
+    monkeypatch.setattr("tether.node.agents_runtime.magpie_status", lambda: probes.append("magpie"))
+    monkeypatch.setattr("tether.node.agents_runtime.extensions_overview", lambda: probes.append("extensions"))
+    svc.apps = type("Gateway", (), {"list": lambda *_: probes.append("mesh")})()
+    args = {"connection_only": True, "loopback_only": True}
+    result = svc._op_agents_runtime_status(args)
+    assert result["url"] == "" and result["loopback_url"].startswith("http://127.0.0.1:4200/")
+    assert not probes and "token" not in result
+    runtime.status()
+    assert probes == ["magpie", "extensions"]
+    svc.policy.update({"mode": "locked"})
+    locked = svc._op_agents_runtime_status(args)
+    assert locked["policy_blocked"] and not {"url", "loopback_url", "token"}.intersection(locked)
+
+
 def test_agents_runtime_surface_uses_gateway_route(env) -> None:
     svc: FsService = env["svc"]
     svc.agents_runtime.port = 4200
@@ -74,6 +98,15 @@ def test_agents_runtime_surface_uses_gateway_route(env) -> None:
     })
     assert result["url"].startswith("https://node.example/agents/token.html?token=")
     assert "token" not in result
+
+
+def test_codeg_does_not_poll_registration_without_a_mesh_address(env, monkeypatch) -> None:
+    svc = env["svc"]
+    svc.agents_runtime.port, svc.agents_runtime.token = 4200, "fixture"
+    svc.apps = type("Gateway", (), {"list": lambda *_: {"apps": [], "reason": "mesh_unavailable"}})()
+    monkeypatch.setattr("tether.node.fs_service.time.sleep", lambda _: pytest.fail("no address to publish"))
+    result = svc._agents_runtime_surface({"running": True})
+    assert result["url"] == "" and result["loopback_url"].startswith("http://127.0.0.1:4200/")
 
 
 def test_existing_dsh_workspace_is_writable_in_readonly(env) -> None:

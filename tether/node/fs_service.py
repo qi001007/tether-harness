@@ -1938,7 +1938,7 @@ class FsService:
                        phase="result", result="ok")
         return result
 
-    def _agents_runtime_surface(self, result: dict[str, Any]) -> dict[str, Any]:
+    def _agents_runtime_surface(self, result: dict[str, Any], *, loopback_only: bool = False) -> dict[str, Any]:
         if self.policy.data.get("mode") == "locked":
             return {**{key: value for key, value in result.items() if key not in {"token", "url", "loopback_url"}},
                     "policy_blocked": True}
@@ -1946,17 +1946,22 @@ class FsService:
             return result
         apps = getattr(self, "apps", None)
         base = ""
-        if apps is not None:
+        if apps is not None and not loopback_only:
             listing = None
-            for _ in range(6):
+            for attempt in range(6):
                 try:
                     listing = apps.list({})
                 except Exception:
                     listing = None
+                # Registration can lag behind a start, but a node with no mesh
+                # address cannot publish a route by retrying app registration.
+                if listing and listing.get("reason") == "mesh_unavailable":
+                    break
                 if listing and any(isinstance(item, dict) and item.get("name") == "Agents"
                                    for item in listing.get("apps") or []):
                     break
-                time.sleep(0.25)
+                if attempt < 5:
+                    time.sleep(0.25)
             for item in (listing or {}).get("apps") or []:
                 if isinstance(item, dict) and item.get("name") == "Agents":
                     base = str(item.get("url") or "").rstrip("/")
@@ -1971,8 +1976,9 @@ class FsService:
         result.pop("token", None)
         return result
 
-    def _op_agents_runtime_status(self, _args: dict[str, Any]) -> Any:
-        return self._agents_runtime_surface(self.agents_runtime.status())
+    def _op_agents_runtime_status(self, args: dict[str, Any]) -> Any:
+        result = self.agents_runtime.status(connection_only=args.get("connection_only") is True)
+        return self._agents_runtime_surface(result, loopback_only=args.get("loopback_only") is True)
 
     def _op_agents_terminal_preferences(self, _args: dict[str, Any]) -> Any:
         try:
@@ -1999,10 +2005,11 @@ class FsService:
 
     def _op_agents_runtime_start(self, args: dict[str, Any]) -> Any:
         try:
-            result = self.agents_runtime.start(str(args.get("agent") or ""))
+            result = self.agents_runtime.start(
+                str(args.get("agent") or ""), connection_only=args.get("connection_only") is True)
         except ValueError as exc:
             raise FsError(str(exc), "agents_runtime_error") from None
-        result = self._agents_runtime_surface(result)
+        result = self._agents_runtime_surface(result, loopback_only=args.get("loopback_only") is True)
         self.audit.add(op="agents_runtime_start", path=str(self.agents_runtime.workspace),
                        mode=self.policy.data.get("mode"),
                        phase="result", result="ok" if result.get("running") or result.get("installing") else "failed")

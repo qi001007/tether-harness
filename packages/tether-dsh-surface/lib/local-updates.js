@@ -282,7 +282,8 @@ export function createLocalPluginUpdateHandler({
           ...(current.source ? { source_version: current.source } : {}),
           ...(current.drift ? { version_drift: true } : {}),
           ...(reloadRequired ? { reload_required: true, restart_required: true } : {}),
-          ...(!reloadRequired && result.current_version ? { restart_required: result.current_version !== loadedVersion } : {})
+          ...(!reloadRequired && result.current_version && result.requires_host_restart !== true
+            ? { restart_required: result.current_version !== loadedVersion } : {})
         }
       }
     })().catch(() => ({ ok: true, value: { ok: false, component: 'plugin', error_code: 'invalid_updater_output', error: '本机插件更新器返回了无效结果。' } }))

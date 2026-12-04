@@ -42328,7 +42328,7 @@ function createDshPluginHotReloadWatch({
     try {
       const reply = await rpc.call('/tether-updates', 'status', {})
       const value = reply && (reply.value || reply.result)
-      if (!value || value.ok === false || value.restart_required !== true) return
+      if (!value || value.ok === false || value.restart_required !== true || value.requires_host_restart === true) return
       const disk = value.disk_version
       const runtime = value.runtime_version
       if (typeof disk !== 'string' || typeof runtime !== 'string' || !disk || disk === runtime) return
@@ -52289,8 +52289,8 @@ async function runUpdateSequence({ check, prepare, apply, isCurrent = () => true
   return isCurrent() ? { current: true, updated: true, result } : { cancelled: true }
 }
 
-async function activateLocalDshUpdate({ reloadSurface, status }) {
-  if (typeof reloadSurface !== 'function') return { status: 'manual_restart_required' }
+async function activateLocalDshUpdate({ reloadSurface, status, requiresHostRestart = false }) {
+  if (requiresHostRestart || typeof reloadSurface !== 'function') return { status: 'manual_restart_required' }
   const reloaded = await reloadSurface()
   if (!reloaded || !['applied', 'restart-required'].includes(reloaded.application)) return { status: 'reload_failed' }
   if (reloaded.application === 'restart-required') return { status: 'manual_restart_required' }
@@ -52339,7 +52339,8 @@ function containsOnlyPlugin(update) {
 }
 
 function localPluginNeedsRestart(info) {
-  return !!(info && info.runtime_version && info.current_version && info.runtime_version !== info.current_version)
+  return !!(info?.requires_host_restart && info.restart_required === true)
+    || !!(info && info.runtime_version && info.current_version && info.runtime_version !== info.current_version)
 }
 
 function localPluginVersionSeed(host) {
@@ -58239,12 +58240,13 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setUpdateRun(key, { state: job.status === 'done' ? 'done' : 'running', job })
       }
       const anyUpdateRunning = Object.values(updateRuns).some((run) => run && run.state === 'running')
-      const applyDshUpdate = async () => {
+      const applyDshUpdate = async (requiresHostRestart = false) => {
         if (!host || typeof host.localPluginUpdates !== 'function') return
         try {
           const result = await activateLocalDshUpdate({
             reloadSurface: typeof host.reloadLocalPluginSurface === 'function' ? () => host.reloadLocalPluginSurface() : undefined,
-            status: () => host.localPluginUpdates('status')
+            status: () => host.localPluginUpdates('status'),
+            requiresHostRestart: requiresHostRestart === true || infoFor('localPlugin').requires_host_restart === true
           })
           if (result.status === 'active') setNotice('插件更新已立即生效', 'success')
           else if (result.status === 'reload_failed') setNotice('DSH 插件未能在线重载，请手动重启 DeepSeek Harness。', 'warning')
@@ -58533,7 +58535,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 }
               } else if (component === 'localPlugin') {
                 if (result.restart_scheduled === true) setNotice('插件已安装，DSH 正在自动重启…', 'success')
-                else await applyDshUpdate()
+                else await applyDshUpdate(result.requires_host_restart)
               }
             } catch (error) {
               const reason = component === 'node' ? 'Node 更新失败' : component === 'app' ? 'APP 更新失败' : '插件更新失败'

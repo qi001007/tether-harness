@@ -3,6 +3,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tether.node import dsh_restart
@@ -72,6 +74,12 @@ def test_launch_uses_the_detected_dsh_home(monkeypatch):
     assert captured["env"]["DSH_HOME"] == str(Path("D:/DeepSeek Harness/.dsh"))
 
 
+def test_restart_does_not_stop_a_replacement_host(monkeypatch, tmp_path):
+    monkeypatch.setattr(dsh_restart, "_host_pid", lambda _: 123)
+    monkeypatch.setattr(dsh_restart, "_stop_tree", lambda _: pytest.fail("new host must not be stopped"))
+    assert dsh_restart.restart(tmp_path / "native-surface.json", None, delay=0, host_pid=99) == 0
+
+
 def test_restart_relaunches_when_the_first_attempt_never_publishes(monkeypatch, tmp_path):
     launches = []
     current = {"pid": None}
@@ -94,7 +102,7 @@ def test_restart_relaunches_when_the_first_attempt_never_publishes(monkeypatch, 
 
     monkeypatch.setattr(dsh_restart, "time", FakeTime())
     monkeypatch.setattr(dsh_restart, "_host_pid", lambda _path: current["pid"])
-    monkeypatch.setattr(dsh_restart, "_find_host", lambda: Host())
+    monkeypatch.setattr(dsh_restart, "_find_host", lambda _home: Host())
     monkeypatch.setattr(dsh_restart, "_root_of", lambda process: process)
     monkeypatch.setattr(dsh_restart, "_stop_tree", lambda _root: None)
 
@@ -119,7 +127,7 @@ def test_restart_refuses_a_process_that_is_not_the_dsh_desktop_app(monkeypatch, 
             return "C:/Windows/explorer.exe"
 
     monkeypatch.setattr(dsh_restart, "_host_pid", lambda _path: current["pid"])
-    monkeypatch.setattr(dsh_restart, "_find_host", lambda: Host())
+    monkeypatch.setattr(dsh_restart, "_find_host", lambda _home: Host())
     monkeypatch.setattr(dsh_restart, "_root_of", lambda process: process)
     monkeypatch.setattr(dsh_restart, "_stop_tree", lambda _root: launches.append("stopped"))
     monkeypatch.setattr(dsh_restart, "_launch", lambda exe, dsh_home=None: launches.append(exe))

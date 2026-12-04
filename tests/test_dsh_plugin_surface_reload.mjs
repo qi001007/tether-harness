@@ -69,6 +69,19 @@ test('hot reload watch ignores a surface that is already current', async () => {
   assert.equal(reloads, 0)
 })
 
+test('hot reload watch waits for a full Host restart when old UI was removed', async () => {
+  let reloads = 0
+  const stop = createDshPluginHotReloadWatch({
+    getRpc: () => ({ call: async () => ({ ok: true, value: {
+      ok: true, restart_required: true, requires_host_restart: true, disk_version: '0.2.91', runtime_version: '0.2.90'
+    } }) }),
+    reloadSurface: async () => { reloads += 1 }
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  stop()
+  assert.equal(reloads, 0)
+})
+
 test('hot reload watch survives a reload error and can be stopped', async () => {
   let attempts = 0
   const stop = createDshPluginHotReloadWatch({
