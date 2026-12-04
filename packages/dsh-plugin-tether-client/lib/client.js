@@ -61717,7 +61717,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           else if (edge.to === localId) connected.add(edge.from)
         }
         const scopedInfo = (target, component) => {
-          if (target === localId && component === 'app') return updateInfo.app || {}
+          if (target === localId && component === 'app' && localProduct === 'desktop') return updateInfo.app || {}
           if (target === localId && component === 'plugin' && localProduct === 'dsh') return updateInfo.localPlugin || {}
           const scoped = (updateInfo.devices || {})[target]
           return (scoped && scoped[component]) || {}
@@ -61726,7 +61726,9 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const makeRow = (item, local, product) => {
           const caps = (item && item.capabilities) || {}
           const hasApp = hasInstalledApp(caps)
-          const hasPlugin = localProduct === 'desktop' && !!caps.plugin_version && (!local || appLocalDevice === item.device_id)
+          const hasPlugin = !!caps.plugin_version && (local
+            ? localProduct === 'desktop' && appLocalDevice === item.device_id
+            : localProduct === 'desktop' || host.kind === 'web')
           // The local app uses its own updater. Only remote APP updates need the Node bridge.
           const appUpdateUnavailable = !local && caps.app_update_owner === 'electron_updater'
             && caps.app_update_bridge_available !== true
@@ -61806,7 +61808,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         return {
           local: localProduct && localTarget ? makeRow(localTarget, true, localProduct) : null,
           devices: devices
-            .filter((item) => item.device_id !== localId && connected.has(item.device_id))
+            .filter((item) => (host.kind === 'web' || item.device_id !== localId) && connected.has(item.device_id))
             .map((item) => makeRow(item, false, '')),
           refreshing: updateRefreshing,
           release: host.kind === 'app' ? settingsReleaseNotes(updateInfo?.app, clientBootstrap.release_meta, desktopAppVersion) : null,

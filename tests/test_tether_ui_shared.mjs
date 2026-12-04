@@ -927,6 +927,12 @@ test('permissions, settings and account share the activity bar footer', () => {
   assert.match(tetherGlyph, /strokeLinecap: 'round'/)
 })
 
+test('a first web login leaves the default server address unset until configured', async () => {
+  const { createWebHost } = await import('../packages/tether-ui/src/hosts/web.js')
+  assert.equal((await createWebHost().connectionInfo()).address, '')
+  assert.equal((await createWebHost().connectionInfo('https://hub.example')).address, 'https://hub.example')
+})
+
 test('settings exposes an edge-gated update section for local and remote devices', () => {
   assert.match(settingsPanel, /\{ id: 'update', label: '更新', render: \(\) => updateSection \}/)
   assert.match(settingsPanel, /const updateRow = \(row, index\) => \{/)

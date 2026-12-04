@@ -144,7 +144,7 @@ export function createWebHost({ apiBase = '' } = {}) {
       return hub ? { url: hub.url } : null
     },
     surfaceBase: (isLocal = false) => isLocal ? apiBase : (hubConfig()?.url || apiBase),
-    connectionInfo: async (activeBase) => ({ address: activeBase || hubConfig()?.url || apiBase || '未配置', status: 'unknown' }),
+    connectionInfo: async (activeBase) => ({ address: activeBase || hubConfig()?.url || apiBase || '', status: 'unknown' }),
     probeConnection: async (activeBase, token) => {
       const hub = hubConfig()
       const base = normalize(activeBase || (hub && hub.url))

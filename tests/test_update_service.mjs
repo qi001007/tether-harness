@@ -631,6 +631,14 @@ try {
       const deltaHeaderSize = Buffer.alloc(4)
       deltaHeaderSize.writeUInt32BE(deltaHeader.length)
       const patch = Buffer.concat([deltaHeaderSize, deltaHeader, deltaLiteral])
+      const isDelta = (name) => name.startsWith('adaptive-delta')
+      const afterStageWrite = (stage, size, callback) => {
+        const wait = () => {
+          if ((fs.statSync(stage, { throwIfNoEntry: false })?.size || 0) >= size) callback()
+          else setImmediate(wait)
+        }
+        setImmediate(wait)
+      }
       networkSession.setProxy = async ({ mode: next }) => {
         modes.push(next)
         if (next === 'direct') assert.equal(fs.existsSync(staged), false, 'the first attempt removed its partial file')
@@ -654,7 +662,7 @@ try {
         const [file] = target.provider.resolveFiles(target.info)
         targets.push(target)
         const helper = updater.downloadedUpdateHelper
-        if (scenario === 'adaptive-delta') {
+        if (isDelta(scenario)) {
           const cacheDir = helper.cacheDir
           helper.cacheDir = temp
           try {
@@ -695,19 +703,24 @@ try {
           response.headers = {}
           if (scenario.startsWith('adaptive-')) {
             const range = /^bytes=(\d+)-(\d+)$/.exec(options.headers?.Range || '')
+            const stage = isDelta(scenario) ? `${staged}.delta` : staged
             response.on('end', close)
             if (range) {
               const [, from, to] = range.map(Number)
               rangeRequests.push({ route, from, to })
               const probe = to < payload.length - 1
               if (!probe && route === 'direct' && scenario === 'adaptive-cancel') return token.cancel()
-              if (!probe && route === 'direct' && scenario === 'adaptive-recover') {
+              if (scenario === 'adaptive-no-range' || (!probe && route === 'direct' && scenario === 'adaptive-recover')) {
                 onResponse(response) // A server that ignores the resumed Range must never be appended.
                 return response.end()
               }
               response.statusCode = 206
               response.headers['content-range'] = `bytes ${from}-${to}/${payload.length}`
               onResponse(response)
+              if (route === 'direct' && scenario === 'adaptive-interrupted') {
+                response.write(payload.subarray(from, from + slowChunk))
+                return afterStageWrite(stage, from + slowChunk, () => response.destroy(new Error('net::ERR_CONNECTION_RESET')))
+              }
               if (probe) {
                 simulatedTime += scenario === 'adaptive-slower' ? 4500 : 375
                 if (scenario === 'adaptive-slower') {
@@ -717,18 +730,22 @@ try {
               const data = payload.subarray(from, to + 1)
               return response.end(!probe && scenario === 'adaptive-corrupt' ? Buffer.alloc(data.length, 3) : data)
             }
+            if (scenario === 'adaptive-no-range' && route === 'direct') {
+              onResponse(response)
+              return response.end(payload)
+            }
             assert.equal(route, 'system')
             onResponse(response)
             systemResponse = response
             response.write(payload.subarray(0, slowChunk))
-            const stage = scenario === 'adaptive-delta' ? `${staged}.delta` : staged
-            const advanceWhenWritten = () => {
-              if ((fs.statSync(stage, { throwIfNoEntry: false })?.size || 0) < slowChunk) return setImmediate(advanceWhenWritten)
+            afterStageWrite(stage, slowChunk, () => {
+              if (['adaptive-interrupted', 'adaptive-delta-interrupted', 'adaptive-no-range'].includes(scenario)) {
+                return response.destroy(new Error('net::ERR_CONNECTION_CLOSED'))
+              }
               simulatedTime += 8500
               if (scenario === 'adaptive-near-end') response.end(payload.subarray(slowChunk))
               else response.write(payload.subarray(slowChunk, 2 * slowChunk))
-            }
-            setImmediate(advanceWhenWritten)
+            })
             return
           }
           onResponse(response)
@@ -744,12 +761,12 @@ try {
       }
       const select = (name) => {
         scenario = name
-        payload = name === 'adaptive-delta' ? patch : name.startsWith('adaptive-')
+        payload = isDelta(name) ? patch : name.startsWith('adaptive-')
           ? Buffer.concat([Buffer.alloc(slowChunk, name.length), Buffer.alloc(6 * 1024 * 1024 - slowChunk, 77)])
           : Buffer.from(`installer ${name}`)
-        const installer = name === 'adaptive-delta' ? reconstructed : payload
+        const installer = isDelta(name) ? reconstructed : payload
         selected = { version: updateInfo.version, files: [{ url: asset, size: installer.length, sha512: hash(installer) }] }
-        if (name === 'adaptive-delta') {
+        if (isDelta(name)) {
           selected.tetherDelta = [{ fromVersion: '0.5.5', toVersion: updateInfo.version, sourceSize: deltaSource.length,
             sourceSha512: hash(deltaSource), size: patch.length, sha512: hash(patch), path: 'update-fixture.delta' }]
         }
@@ -871,6 +888,32 @@ try {
             await Promise.all([packagedService.check(), packagedService.prepare()])
             assert.equal(rangeRequests.length, probes)
             assert.deepEqual(readReceipt().attempts.map(({ network_mode }) => network_mode), ['system'])
+          }
+          for (const name of ['adaptive-interrupted', 'adaptive-delta-interrupted', 'adaptive-no-range']) {
+            if (isDelta(name) && process.arch !== 'x64') continue
+            rangeRequests.length = 0
+            simulatedTime = 0
+            select(name)
+            await Promise.all([packagedService.check(), packagedService.prepare()])
+            const expectedRanges = [{ route: 'direct', from: slowChunk, to: payload.length - 1 }]
+            const expectedAttempts = [['system', 'ERR_CONNECTION_CLOSED', undefined]]
+            if (name === 'adaptive-interrupted') {
+              expectedRanges.push({ route: 'system', from: 2 * slowChunk, to: payload.length - 1 })
+              expectedAttempts.push(['direct', 'ERR_CONNECTION_RESET', slowChunk], ['system', 'ok', 2 * slowChunk])
+            } else if (name === 'adaptive-no-range') {
+              expectedRanges.push({ route: 'system', from: slowChunk, to: payload.length - 1 })
+              expectedAttempts.push(['direct', 'update_invalid_range', slowChunk],
+                ['system', 'update_invalid_range', slowChunk], ['direct', 'ok', 0])
+            } else {
+              expectedAttempts.push(['direct', 'ok', slowChunk])
+            }
+            assert.deepEqual(rangeRequests, expectedRanges)
+            const receipt = readReceipt()
+            assert.deepEqual(receipt.attempts.map(({ network_mode, error_code, resumed_from_bytes }) =>
+              [network_mode, error_code, resumed_from_bytes]), expectedAttempts)
+            assert.equal(receipt.download_method, isDelta(name) ? 'delta' : 'full')
+            assert.equal(receipt.payload_bytes, payload.length)
+            assert.deepEqual(fs.readFileSync(updater.downloadedUpdateHelper.file), isDelta(name) ? reconstructed : payload)
           }
           for (const [name, code] of [['adaptive-cancel', 'update_cancelled'], ['adaptive-corrupt', 'ERR_CHECKSUM_MISMATCH']]) {
             simulatedTime = 0

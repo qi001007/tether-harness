@@ -259,15 +259,17 @@ async function downloadWindowsPayload(executor, url, destination, options, obser
   }
 }
 
-async function downloadWindowsOnFasterRoute(executor, directExecutor, url, destination, options, total, observe, switchAttempt) {
+async function downloadWindowsWithRouteFallback(executor, directExecutor, url, destination, options, total, observe, switchAttempt) {
   const { CancellationError } = require('builder-util-runtime')
   const switchRoute = new AbortController()
   const stopProbe = new AbortController()
   const slowError = Object.assign(new Error('A faster GitHub download route is available'), { code: 'update_download_slow' })
-  let sampleAt, sampleBytes, probe, bytes = 0
+  let sampleAt, sampleBytes, probe, failure, bytes = 0
+  let identityPayload = false
   const observePrimary = (received, identity) => {
     observe(received)
     bytes += received
+    identityPayload = identity
     if (probe || !identity || total - bytes < MIN_SWITCH_REMAINING_BYTES) return
     const now = performance.now()
     sampleAt ??= now
@@ -301,24 +303,42 @@ async function downloadWindowsOnFasterRoute(executor, directExecutor, url, desti
     await downloadWindowsPayload(executor, url, destination, options, observePrimary, { signal: switchRoute.signal })
     return destination
   } catch (error) {
-    if (error !== slowError) throw error
+    if (error !== slowError && (!identityPayload || !RETRYABLE_WINDOWS_TRANSPORT.has(windowsUpdateErrorCode(error)))) throw error
+    failure = error
   } finally {
     stopProbe.abort()
     await probe
   }
 
   if (options.cancellationToken.cancelled) throw new CancellationError()
-  const resume = async (route, mode, error) => {
-    const { size: start } = await fs.promises.stat(destination)
+  // The failed pipeline has closed its file before handing off. Its byte counter
+  // can be ahead of the writable stream, so resume from the actual file length.
+  const prefix = await fs.promises.stat(destination).then(({ size }) => size, (error) => {
+    if (error.code !== 'ENOENT') throw error
+    return 0
+  })
+  if (prefix === 0 || prefix >= total) throw failure
+
+  const rejectsRange = (code) => code === 'update_invalid_range' || code === 'http_416'
+  const resume = async (route, mode, start, error) => {
     switchAttempt(mode, start, error)
-    await downloadWindowsPayload(route, url, destination, options, observe, { range: { start, end: total - 1, total } })
+    await downloadWindowsPayload(await route, url, destination, options, observe, { range: { start, end: total - 1, total } })
   }
   try {
-    await resume(await directExecutor(), 'direct', slowError)
+    await resume(directExecutor(), 'direct', prefix, failure)
   } catch (error) {
     const code = windowsUpdateErrorCode(error)
-    if (options.cancellationToken.cancelled || (code !== 'update_invalid_range' && !RETRYABLE_WINDOWS_TRANSPORT.has(code))) throw error
-    await resume(executor, 'system', error)
+    if (options.cancellationToken.cancelled || (!rejectsRange(code) && !RETRYABLE_WINDOWS_TRANSPORT.has(code))) throw error
+    const { size } = await fs.promises.stat(destination)
+    if (size >= total) throw error
+    try {
+      await resume(executor, 'system', size, error)
+    } catch (fallbackError) {
+      if (options.cancellationToken.cancelled || !rejectsRange(windowsUpdateErrorCode(fallbackError))) throw fallbackError
+      // When the server won't serve the requested range, keep the full GET fallback.
+      switchAttempt('direct', 0, fallbackError)
+      return downloadWindowsPayload(await directExecutor(), url, destination, options, observe)
+    }
   }
 
   const expected = options.sha512
@@ -934,8 +954,8 @@ class UpdateService {
         try {
           if (!useDirect) {
             try {
-              if (mode === 'system' && validDeltaSize(total) && total >= MIN_SWITCH_REMAINING_BYTES) {
-                return await downloadWindowsOnFasterRoute(executor, directExecutor, url, destination, options, total, observe, switchAttempt)
+              if (mode === 'system' && validDeltaSize(total)) {
+                return await downloadWindowsWithRouteFallback(executor, directExecutor, url, destination, options, total, observe, switchAttempt)
               }
               return await transfer()
             } catch (error) {
