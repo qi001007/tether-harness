@@ -564,8 +564,10 @@ jobs:
           DRAFT_ID: ${{ steps.draft.outputs.id }}
         run: |
           python - <<'PY'
-          import os
+          import json, os
+          from pathlib import Path
           from scripts.release_pipeline import confirm_draft_target
+          manifest = json.loads(Path('release-assets/tether-update.json').read_bytes())
           confirm_draft_target(os.environ['GITHUB_REPOSITORY'], int(os.environ['DRAFT_ID']),
-                               os.environ['TAG'], os.environ['GITHUB_SHA'])
+                               os.environ['TAG'], os.environ['GITHUB_SHA'], notes=manifest['release_notes'])
           PY
