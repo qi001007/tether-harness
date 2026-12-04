@@ -28,12 +28,13 @@ test('a failed release lookup must not hide the version already running on the d
   assert.equal(failed.check_error, 'timeout')
 })
 
-test('one click checks the desktop target, then finishes downloads before the first install', () => {
-  assert.match(source, /const appSummary = product === 'desktop' \? infoFor\('app'\)[\s\S]*?const appQuarantinedHint = product === 'desktop' && updatePayloadQuarantined\('app', appSummary\)[\s\S]*?updateAction\('app', 'check', undefined, null\)[\s\S]*?const appQuarantined = product === 'desktop' && updatePayloadQuarantined\('app', appCheck\)[\s\S]*?const appAdoptsNode = !appQuarantined && windowsAppUpdateAdoptsNode\(host, localDevice\?\.platform, appCheck\)/)
+test('one click verifies the desktop target, then finishes downloads before the first install', () => {
+  assert.match(source, /const appSummary = product === 'desktop' \? infoFor\('app'\)[\s\S]*?localAppUpdateForInstall\(appSummary, \(\) => readLocalAppUpdate\('status'\),\s*\(\) => updateAction\('app', 'check', undefined, null\)\)[\s\S]*?const appQuarantined = product === 'desktop' && updatePayloadQuarantined\('app', appCheck\)[\s\S]*?const appAdoptsNode = !appQuarantined && windowsAppUpdateAdoptsNode\(host, localDevice\?\.platform, appCheck\)/)
   assert.match(source, /const updateNode = localDevice\?\.capabilities\?\.node_self_update_enabled !== false && !appAdoptsNode[\s\S]*?const plan = product === 'desktop'\s*\? \[\.\.\.\(updateNode \? \[\{ component: 'node', scope: nodeScope \}\] : \[\]\), \.\.\.\(appQuarantined \? \[\] : \[\{ component: 'app', scope: null \}\]\)\]\s*: \[\{ component: 'localPlugin', scope: null \}\]/,
     'installer-owned Nodes and qualified Windows targets skip the independent Node download')
   assert.match(source, /for \(const step of plan\) \{[\s\S]*?prepared\[step\.component\] = await prepareUpdateComponent\(step\.component, step\.scope,\s*step\.component === 'app' \? appCheck : undefined\)/)
-  assert.match(source, /appAdoptsNode && prepared\.app\?\.preparedId && prepared\.app\.expectedVersion !== appCheck\.latest_version/)
+  assert.match(source, /const appTargetChanged = \(appAdoptsNode \|\| stagedAppId\)\s*&& prepared\.app\?\.expectedVersion !== appCheck\.latest_version\s*const stagedAppChanged = stagedAppId && prepared\.app\?\.preparedId !== stagedAppId/)
+  assert.match(source, /if \(prepared\.app\?\.preparedId && \(appTargetChanged \|\| stagedAppChanged\)\)/)
   assert.match(source, /const order = product === 'desktop' \? \['node', 'app'\] : \['localPlugin'\]/)
   assert.match(source, /if \(!failure\) for \(const component of order\)/,
     'any failed prepare prevents applying the components that did prepare')
@@ -49,6 +50,45 @@ test('one click checks the desktop target, then finishes downloads before the fi
     'the deferred Node restart is confirmed after APP reconnects')
   assert.match(source, /else if \(prepared\.node && !prepared\.node\.rollbackAttempted\s*&& \(prepared\.node\.applied \|\| prepared\.node\.restartPending\)\) \{\s*const nodeReady = await watchNodeRestart\(nodeScope, entry\.authority, prepared\.node\.expectedVersion, prepared\.node\.preparedId\)/,
     'the product checks Node after APP reconnect only while its transaction remains pending')
+})
+
+test('local APP install uses live prepared status without checking the feed again', async () => {
+  const { localAppUpdateForInstall } = await import('../packages/tether-ui/src/app.js')
+  const preparedId = 'a'.repeat(32)
+  const current = {
+    ok: true, source: 'electron-updater', current_version: '1.0.1', latest_version: '1.0.2',
+    update_available: true, prepared: [{ prepared_id: preparedId }]
+  }
+  const failIfChecked = async () => assert.fail('a prepared install must not check the feed')
+  assert.deepEqual(await localAppUpdateForInstall(null, async () => current, failIfChecked),
+    { checked: current, preparedId })
+  assert.deepEqual(await localAppUpdateForInstall(null, async () => ({ ...current, latest_version: '0.5.14' }), failIfChecked),
+    { checked: { ...current, latest_version: '0.5.14' } })
+  assert.deepEqual(await localAppUpdateForInstall(null, async () => ({ ...current, rollout_paused: true }), failIfChecked),
+    { checked: { ...current, rollout_paused: true, update_available: false } })
+  const checked = { current_version: '1.0.1', latest_version: '1.0.3', update_available: true }
+  assert.deepEqual(await localAppUpdateForInstall({ ...current, latest_version: '1.0.3' }, async () => current,
+    async () => checked), { checked })
+  for (const status of [
+    { ...current, stale: true },
+    { ...current, from_cache: true },
+    { ...current, manifest_source: 'disk-cache' },
+    { ...current, latest_version: '1.0.1' },
+    { ...current, prepared: [{ prepared_id: preparedId, to_version: '1.0.3' }] },
+    { ...current, prepared: [{ prepared_id: 'incorrect' }] },
+    { ...current, prepared: [] }
+  ]) {
+    assert.deepEqual(await localAppUpdateForInstall(current, async () => status, async () => checked), { checked })
+  }
+  assert.deepEqual(await localAppUpdateForInstall(current, async () => { throw new Error('status timeout') },
+    async () => checked), { checked })
+})
+
+test('foreground APP install checks only through the local updater and refreshes its status on settlement', () => {
+  assert.match(source, /action === 'check' && component === 'app' && !scope\) \{[\s\S]*?retryTransientUpdate\(\(\) => readLocalAppUpdate\('check'\)\)/)
+  assert.match(source, /if \(action === 'prepare' && !\(component === 'app' && !scope && result\?\.source === 'electron-updater'\)\)/)
+  assert.match(source, /checkLocalApp \? automaticUpdateCheck\('app', null, force\) : loadUpdateInfo\('app', 'status', undefined, null\)/)
+  assert.match(source, /await refreshUpdateCenter\(true, product !== 'desktop'\)/)
 })
 
 test('desktop and web agree that an empty job response leaves an upgrade available', async () => {
@@ -418,7 +458,7 @@ test('a one-click run owns the card until the final refresh finishes', () => {
   assert.match(source, /const \[updateRuns, setUpdateRuns\] = React\.useState\(\{\}\)/)
   assert.match(source, /const runKey = 'device:' \+ item\.device_id/)
   assert.match(source, /setUpdateRun\(runKey, \{ state: 'running' \}\)/)
-  assert.match(source, /await refreshUpdateCenter\(true\)/)
+  assert.match(source, /await refreshUpdateCenter\(true, product !== 'desktop'\)/)
   assert.match(source, /state: 'done'/)
   assert.match(source, /updateCardStateForInfos\(/)
   assert.equal(/runtimeRestartRequired\s*\? btn\('立即生效'/.test(source), false,

@@ -19,9 +19,11 @@ import {
   DEFAULT_REMOTE_FLAGS,
   buildClientBootstrapPath,
   buildClientBootstrapUrl,
+  compareClientVersions,
   isUpdateActionHash,
   normalizeClientBootstrapPayload,
   noticeDismissKey,
+  parseClientVersion,
   resolveUpdateNotesModalState,
   settingsReleaseNotes,
   selectVisibleNotices,
@@ -505,6 +507,28 @@ export function updatePayloadQuarantined(component, info) {
   if (!allowed) return false
   const base = /^v?(\d+\.\d+\.\d+)/.exec(String(info.latest_version || ''))?.[1] || ''
   return !!base && allowed.includes(base)
+}
+
+export async function localAppUpdateForInstall(summary, readStatus, check) {
+  if (updatePayloadQuarantined('app', summary)) return { checked: summary }
+  const displayedTarget = summary?.source === 'electron-updater' && summary.update_available === true
+    && !isUpdateInfoStale(summary) ? summary.latest_version : ''
+  const status = await readStatus().catch(() => null)
+  if (status?.ok === true && status.source === 'electron-updater' && status.cancelled !== true
+      && !isUpdateInfoStale(status) && status.manifest_source !== 'disk-cache') {
+    if (updatePayloadQuarantined('app', status)) return { checked: status }
+    if (status.rollout_paused === true) return { checked: { ...status, update_available: false } }
+    if (status.update_available === true && (!displayedTarget || status.latest_version === displayedTarget)
+        && parseClientVersion(status.current_version)
+        && !status.restart_required && !updateInfoRunning(status)
+        && compareClientVersions(status.latest_version, status.current_version) > 0) {
+      const prepared = (Array.isArray(status.prepared) ? status.prepared : []).find((entry) =>
+        /^[a-f0-9]{32}$/.test(entry?.prepared_id || '')
+        && (!entry.to_version || entry.to_version === status.latest_version))
+      if (prepared) return { checked: status, preparedId: prepared.prepared_id }
+    }
+  }
+  return { checked: await check() }
 }
 
 export function beginDeviceUpdate(authority, deviceId) {
@@ -6336,18 +6360,21 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           (value) => setComponentUpdateInfo(component, mapValue(value), scope, action === 'status'),
           () => scopeIsCurrent(scope) && (action !== 'check' || updateCheckScopeIsCurrent(scope)) && isAuthorityCurrent()
         )
+      const readLocalAppUpdate = async (action) => {
+        if (host?.kind !== 'app' || !host.updates) return
+        const status = action === 'status'
+        const result = await withUpdateTimeout(status ? host.updates.status() : host.updates.check(),
+          status ? 6000 : localUpdateWaitMs('app'))
+        if (result?.ok === false) throw new Error(result.message || result.error || (status ? 'APP 更新状态读取失败' : 'APP 更新检查失败'))
+        return result
+      }
       const loadUpdateInfo = async (component, action, pinnedBase, fixedScope, fixedAuthorityGeneration) => {
         const scope = fixedScope === undefined ? updateScope(component) : fixedScope
         if (component === 'app' && !scope) {
           if (!host || host.kind !== 'app' || !host.updates) return
           const localAuthority = host
           return commitUpdateResponse(component, action, scope, localAuthority,
-            async () => {
-              const result = await withUpdateTimeout(action === 'status' ? host.updates.status() : host.updates.check(),
-                action === 'status' ? 6000 : localUpdateWaitMs(component))
-              if (result && result.ok === false) throw new Error(result.message || result.error || (action === 'status' ? 'APP 更新状态读取失败' : 'APP 更新检查失败'))
-              return result
-            }, action === 'status' ? updateInfoAfterStatus : undefined, () => host === localAuthority)
+            () => readLocalAppUpdate(action), action === 'status' ? updateInfoAfterStatus : undefined, () => host === localAuthority)
         }
         if (component === 'localPlugin') {
           if (!host || host.kind !== 'dsh' || !host.localPluginUpdates) throw new Error('当前宿主没有本机 DSH 插件更新通道。')
@@ -6450,7 +6477,15 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setComponentUpdateError(component, '', scope)
         try {
           let result
-          if (action === 'check') {
+          if (action === 'check' && component === 'app' && !scope) {
+            // Installation uses the updater's response even when a background refresh supersedes its UI request.
+            result = await retryTransientUpdate(() => readLocalAppUpdate('check'))
+            const metadata = updateInfoAfterCheck({}, { result })
+            if (!isUsableUpdateStatus(result) || metadata.stale || metadata.check_error) {
+              throw new Error(metadata.check_error || 'APP 更新检查失败')
+            }
+            setComponentUpdateInfo(component, { ...result, ...metadata })
+          } else if (action === 'check') {
             const checkResult = await automaticUpdateCheck(component, scope, true)
             if (checkResult.cancelled) return null
             if (checkResult.failed) throw new Error(updateErrorText(checkResult.error))
@@ -6477,7 +6512,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             }, scope)
           }
           if (result && result.ok === false) throw new Error(result.message || result.error || (action === 'check' ? '更新检查失败' : '更新操作失败'))
-          if (action === 'prepare') {
+          if (action === 'prepare' && !(component === 'app' && !scope && result?.source === 'electron-updater')) {
             const status = await loadUpdateInfo(component, 'status', pinnedBase, scope)
             if (!isUsableUpdateStatus(status)) throw new Error(status && (status.message || status.error) || '更新包状态读取失败')
             result = { ...(status || {}), ...(result || {}) }
@@ -6614,24 +6649,28 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setShowUpdate(true)
         refreshUpdateCenter()
       }
-      const refreshUpdateCenter = async (force = false) => {
+      const refreshUpdateCenter = async (force = false, checkLocalApp = true) => {
         if (updateRefreshRef.current) {
           if (!force) return updateRefreshRef.current
-          return updateRefreshRef.current.catch(() => {}).then(() => refreshUpdateCenter(true))
+          return updateRefreshRef.current.catch(() => {}).then(() => refreshUpdateCenter(true, checkLocalApp))
         }
         setUpdateRefreshing(true)
         const task = (async () => {
           try {
             const checks = []
             if (force) checks.push(loadState(true))
-            if (host && host.kind === 'app') checks.push(automaticUpdateCheck('app', null, force))
+            const ownApp = host?.kind === 'app'
+            const localId = appLocalDevice
+            if (ownApp) checks.push(checkLocalApp ? automaticUpdateCheck('app', null, force) : loadUpdateInfo('app', 'status', undefined, null))
             if (host && host.kind === 'dsh') checks.push(automaticUpdateCheck('localPlugin', null, force))
             ;((state && state.devices) || []).forEach((item) => {
               if (!item.online) return
               const scope = { deviceId: item.device_id, epoch: 0 }
               if (item.capabilities?.node_self_update_enabled !== false) checks.push(automaticUpdateCheck('node', scope, force))
               checks.push(automaticUpdateCheck('plugin', scope, force))
-              if (hasInstalledApp(item.capabilities || {})) checks.push(automaticUpdateCheck('app', scope, force))
+              if ((!ownApp || item.device_id !== localId) && hasInstalledApp(item.capabilities || {})) {
+                checks.push(automaticUpdateCheck('app', scope, force))
+              }
             })
             await Promise.allSettled(checks)
             setUpdateInfo((current) => normalizeUpdateLatest(current))
@@ -6831,11 +6870,10 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const nodeScope = localId ? { deviceId: localId, epoch: 0 } : null
           const localDevice = (stateRef.current?.devices || []).find((item) => item.device_id === localId)
           const appSummary = product === 'desktop' ? infoFor('app') : undefined
-          // Skip the withdrawn APP check entirely so its missing assets cannot fail the run.
-          const appQuarantinedHint = product === 'desktop' && updatePayloadQuarantined('app', appSummary)
-          const appCheck = product === 'desktop'
-            ? (appQuarantinedHint ? appSummary : await updateAction('app', 'check', undefined, null))
-            : undefined
+          const { checked: appCheck, preparedId: stagedAppId } = product === 'desktop'
+            ? await localAppUpdateForInstall(appSummary, () => readLocalAppUpdate('status'),
+              () => updateAction('app', 'check', undefined, null))
+            : {}
           if (product === 'desktop' && !appCheck) { failure = 'APP 更新检查失败'; return }
           const appQuarantined = product === 'desktop' && updatePayloadQuarantined('app', appCheck)
           const appAdoptsNode = !appQuarantined && windowsAppUpdateAdoptsNode(host, localDevice?.platform, appCheck)
@@ -6871,7 +6909,10 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
                 : step.component === 'node' ? 'Node 更新失败' : '插件更新失败'
             }
           }
-          if (appAdoptsNode && prepared.app?.preparedId && prepared.app.expectedVersion !== appCheck.latest_version) {
+          const appTargetChanged = (appAdoptsNode || stagedAppId)
+            && prepared.app?.expectedVersion !== appCheck.latest_version
+          const stagedAppChanged = stagedAppId && prepared.app?.preparedId !== stagedAppId
+          if (prepared.app?.preparedId && (appTargetChanged || stagedAppChanged)) {
             failure = 'APP 更新目标已变化，请重新检查'
           }
           if (!failure && Object.values(prepared).some((entry) => entry && entry.inProgress)) failure = '有组件正在更新，请完成后重试'
@@ -6966,7 +7007,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           failure = shortUpdateError(error)
           setComponentUpdateError(product === 'desktop' ? 'app' : 'localPlugin', failure, null)
         } finally {
-          try { await refreshUpdateCenter(true) }
+          try { await refreshUpdateCenter(true, product !== 'desktop') }
           finally {
             setUpdateRun(runKey, failure ? { state: 'error', message: failure } : { state: 'done' })
             setUpdateBusy((current) => current === runKey ? '' : current)

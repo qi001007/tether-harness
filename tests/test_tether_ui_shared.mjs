@@ -699,7 +699,7 @@ test('the shared factory accepts a DSH host and a Web host without DSH globals',
 test('refresh indicators have a sized rotation animation and track their request state', () => {
   assert.match(shared, /\.tether-spin > svg \{[^}]*animation: tether-refresh-rotate \.8s linear infinite[^}]*\}/)
   assert.match(shared, /@keyframes tether-refresh-rotate \{ from \{ transform: rotate\(0deg\); \} to \{ transform: rotate\(360deg\); \} \}/)
-  assert.match(shared, /const refreshUpdateCenter = async \(force = false\) => \{[\s\S]*await Promise\.allSettled\(checks\)[\s\S]*setTimeout\(\(\) => setUpdateRefreshing\(false\), 280\)/)
+  assert.match(shared, /const refreshUpdateCenter = async \(force = false, checkLocalApp = true\) => \{[\s\S]*await Promise\.allSettled\(checks\)[\s\S]*setTimeout\(\(\) => setUpdateRefreshing\(false\), 280\)/)
   assert.match(shared, /iconButton\('refresh', '刷新', refreshExplorer, !path, dirLoading \|\| previewBusy\)/)
   assert.match(shared, /onClick: refreshNetwork[\s\S]*networkRefreshing \? h\('span', \{ className: 'tether-spin'/)
   assert.match(shared, /disabled: updateRefreshing[\s\S]*updateRefreshing \? h\('span', \{ className: 'tether-spin'/)
