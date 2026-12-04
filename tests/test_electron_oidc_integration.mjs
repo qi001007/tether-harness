@@ -296,7 +296,12 @@ test('hidden DSH bootstrap destroys and clears its partition on unsafe landing o
 test('main owns the hidden bootstrap window with locked-down web preferences', () => {
   const bootstrapFactory = main.slice(main.indexOf('createBootstrapContents: (partition)'), main.indexOf('getLocalDeviceId:', main.indexOf('createBootstrapContents: (partition)')))
   assert.match(bootstrapFactory, /new BrowserWindow\(\{\s*show: false,/)
-  assert.match(bootstrapFactory, /webPreferences:\s*\{\s*partition,\s*nodeIntegration: false,\s*contextIsolation: true,\s*sandbox: true,\s*webSecurity: true/)
+  const preferences = bootstrapFactory.match(/webPreferences:\s*\{([^}]*)\}/)?.[1] || ''
+  assert.match(preferences, /^\s*partition,/m)
+  for (const key of ['javascript', 'images', 'nodeIntegration', 'contextIsolation', 'sandbox', 'webSecurity']) {
+    const enabled = ['contextIsolation', 'sandbox', 'webSecurity'].includes(key)
+    assert.match(preferences, new RegExp('^\\s*' + key + ': ' + enabled + ',?\\s*$', 'm'))
+  }
   assert.match(bootstrapFactory, /webContents\.setWindowOpenHandler\(\(\) => \(\{ action: 'deny' \}\)\)/)
 })
 

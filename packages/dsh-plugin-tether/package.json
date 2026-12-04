@@ -1,6 +1,6 @@
 {
   "name": "tether-dsh-plugin",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Tether bundle for DeepSeek Harness: installs the Tether client page",
   "type": "module",
   "main": "lib/index.js",

@@ -1,6 +1,6 @@
 {
   "name": "tether-dsh-native-ui",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Reproducible presentation bridge to the installed DSH UI components",
   "type": "module",
   "main": "lib/index.js",

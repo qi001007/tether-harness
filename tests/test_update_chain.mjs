@@ -198,7 +198,13 @@ test('remote update progress follows Hub acceptance after the component is insta
     '重启并验证 65%')
   assert.equal(deviceUpdateJobProgress({ status: 'waiting_reconnect', progress: { percent: 65 } }, installed).label,
     '等待回连验收 65%')
-  assert.equal(deviceUpdateJobProgress({ status: 'done', progress: { percent: 100 } }, installed).label, '更新完成')
+  assert.equal(deviceUpdateJobProgress({ status: 'done', progress: { percent: 100 } }, installed).label, '本次更新完成')
+  assert.equal(deviceUpdateJobProgress({ status: 'done', components: ['app'], progress: { step: '更新完成', percent: 100 } }, installed).label,
+    'APP 更新完成')
+  assert.equal(deviceUpdateJobProgress({ status: 'done', components: ['node', 'plugin'], progress: { percent: 100 } }, installed).label,
+    'Node、插件 更新完成')
+  assert.equal(deviceUpdateJobProgress({ status: 'done', components: ['app', 'node'], progress: { step: '已是最新' } }, installed).label,
+    '本次无需更新')
   assert.equal(deviceUpdateJobProgress({ status: 'error', progress: { percent: 65 } }, installed).label, '更新失败')
 })
 
@@ -214,12 +220,47 @@ test('desktop settings only offers an update for an installed remote plugin owne
   assert.equal(remotePluginUpdateAvailable(laptop, 'owner', { ...info, current_version: '1.0.2' }), false)
 })
 
+test('remote settings selects the next eligible component without rechecking a current APP to update Node', async () => {
+  const { settingsRemoteDeviceUpdate } = await import('../packages/tether-ui/src/app.js')
+  const capabilities = {
+    app_version: '1.0.3', app_update_owner: 'electron_updater', app_update_bridge_available: true,
+    node_version: '1.0.2', node_self_update_enabled: true, node_update_owner: 'node', plugin_version: '0.2.93'
+  }
+  const target = { owner_id: 'owner', online: true, capabilities }
+  const current = { current_version: '1.0.3', latest_version: '1.0.3', update_available: false }
+  const node = { ...current, current_version: '1.0.2', update_available: true }
+  const plugin = { ...current, current_version: '0.2.93', update_available: true }
+  assert.deepEqual(settingsRemoteDeviceUpdate(target, 'owner', { app: current, node, plugin }).pending, ['node', 'plugin'])
+  assert.equal(settingsRemoteDeviceUpdate(target, 'owner', { app: current, node, plugin }).origin, 'node')
+  assert.equal(settingsRemoteDeviceUpdate(target, 'owner', { app: current, node: current, plugin }).origin, 'plugin')
+  const fleetOnly = { ...node, device_latest_version: '1.0.2', device_update_available: false }
+  assert.deepEqual(settingsRemoteDeviceUpdate(target, 'owner', { app: fleetOnly, node: current, plugin }).pending, ['plugin'])
+  const nowCurrent = { ...current, device_latest_version: '1.0.3', device_update_available: true }
+  assert.deepEqual(settingsRemoteDeviceUpdate(target, 'owner', { app: current, node: nowCurrent, plugin }).pending, ['plugin'])
+  assert.equal(settingsRemoteDeviceUpdate(target, 'owner', { app: { ...node, stale: true }, node, plugin }).origin, 'node')
+  assert.equal(settingsRemoteDeviceUpdate(target, 'owner', { app: node, node, plugin }).origin, 'app')
+  const noBridge = { ...target, capabilities: { ...capabilities, app_update_bridge_available: false } }
+  assert.equal(settingsRemoteDeviceUpdate(noBridge, 'owner', { app: node, node, plugin }).origin, 'node')
+  const installerNode = { ...target, capabilities: { ...capabilities, node_update_owner: 'app_installer' } }
+  assert.deepEqual(settingsRemoteDeviceUpdate(installerNode, 'owner', { app: current, node, plugin }).pending, ['plugin'])
+  const legacy = { ...target, capabilities: { ...capabilities, node_self_update_enabled: undefined } }
+  assert.equal(settingsRemoteDeviceUpdate(legacy, 'owner', { app: current, node, plugin }).origin, 'app')
+  const legacyNoBridge = { ...target, capabilities: { ...legacy.capabilities, app_update_bridge_available: false } }
+  assert.deepEqual(settingsRemoteDeviceUpdate(legacyNoBridge, 'owner', { app: current, node, plugin }),
+    { origin: 'plugin', pending: ['node', 'plugin'] })
+  assert.deepEqual(settingsRemoteDeviceUpdate(legacyNoBridge, 'owner', { app: current, node, plugin: current }),
+    { origin: '', pending: [] })
+  assert.deepEqual(settingsRemoteDeviceUpdate(target, 'owner', { app: current, node: current, plugin: current }).pending, [])
+  assert.deepEqual(settingsRemoteDeviceUpdate(target, 'shared-user', { app: node, node, plugin }), { origin: '', pending: [] })
+  assert.deepEqual(settingsRemoteDeviceUpdate({ ...target, online: false }, 'owner', { app: node, node, plugin }), { origin: '', pending: [] })
+})
+
 test('desktop plugin update submits the Hub plugin origin only after checking that Node is excluded', async () => {
   const { MinimalUpdateButton, markUpdateJobStarted } = await import('../packages/tether-ui/src/app.js')
   const pluginSummary = { update_available: true, latest: { plugin: '1.0.2' }, components: ['plugin'] }
   const combinedSummary = { ...pluginSummary, components: ['node', 'plugin'] }
   const calls = []
-  const render = (summary, checked, job = null) => {
+  const render = (summary, checked, job = null, allowNodeWithPlugin = false) => {
     const states = [summary, job, '', false, false]
     let index = 0
     const React = {
@@ -232,7 +273,7 @@ test('desktop plugin update submits the Hub plugin origin only after checking th
       return options.method === 'GET' ? checked : { job_id: 'plugin-1', status: 'queued' }
     }
     return MinimalUpdateButton({ React, h, api, deviceId: 'LAPTOP-01', localDeviceId: 'DESKTOP-LOCAL', C: {},
-      host: { kind: 'app' }, originProduct: 'plugin', pluginOnly: true })?.children[0]
+      host: { kind: 'app' }, originProduct: 'plugin', pluginOnly: true, allowNodeWithPlugin })?.children[0]
   }
   assert.equal(render(combinedSummary, combinedSummary), undefined)
   await render(pluginSummary, combinedSummary).props.onClick()
@@ -245,12 +286,38 @@ test('desktop plugin update submits the Hub plugin origin only after checking th
     ['/api/devices/LAPTOP-01/update?origin_product=plugin', { method: 'GET' }],
     ['/api/devices/LAPTOP-01/update/apply', { method: 'POST', body: JSON.stringify({ origin_product: 'plugin' }) }]
   ])
+  calls.length = 0
+  const combined = render(combinedSummary, combinedSummary, null, true)
+  assert.equal(combined.props['aria-label'], '更新 Node 和 DSH 插件')
+  await combined.props.onClick()
+  assert.equal(calls[1][1].body, JSON.stringify({ origin_product: 'plugin' }))
+  assert.equal(render({ ...pluginSummary, components: ['node'] }, pluginSummary, null, true), undefined)
   const failedPlugin = {
     job_id: 'plugin-retry', status: 'error', origin_product: 'plugin', components: ['plugin'], target_version: '1.0.2'
   }
   markUpdateJobStarted('native-hub', 'LAPTOP-01', failedPlugin.job_id)
   const newerNode = { ...pluginSummary, target_version: '1.0.3', latest: { node: '1.0.3', plugin: '1.0.2' } }
   assert.equal(render(newerNode, newerNode, failedPlugin).props['aria-label'], '查看更新状态')
+})
+
+test('local desktop offers a plugin-only update after APP and running Node are current', async () => {
+  const { localDesktopPluginUpdateAvailable } = await import('../packages/tether-ui/src/app.js')
+  const caps = { node_version: '1.0.3', node_update_owner: 'node', plugin_version: '0.2.93' }
+  const device = { online: true, owner_id: 'owner', capabilities: caps }
+  const current = { current_version: '1.0.3', latest_version: '1.0.3', update_available: false }
+  const plugin = { ...current, current_version: '0.2.93', update_available: true }
+  const infos = { app: current, node: current, plugin }
+  assert.equal(localDesktopPluginUpdateAvailable(device, 'owner', infos), true)
+  assert.equal(localDesktopPluginUpdateAvailable(device, 'owner', { ...infos, app: { ...current, update_available: true } }), false)
+  assert.equal(localDesktopPluginUpdateAvailable(device, 'owner', { ...infos, node: { ...current, runtime_version: '1.0.2' } }), false)
+  assert.equal(localDesktopPluginUpdateAvailable(device, 'owner', { ...infos, node: { ...current, restart_required: true } }), false)
+  assert.equal(localDesktopPluginUpdateAvailable(device, 'owner', { ...infos, node: { ...current, stale: true } }), false)
+  assert.equal(localDesktopPluginUpdateAvailable(device, 'other', infos), false)
+  const managed = { ...device, capabilities: { ...caps, node_update_owner: 'app_installer' } }
+  assert.equal(localDesktopPluginUpdateAvailable(managed, 'owner', { ...infos, node: null }), true)
+  assert.equal(localDesktopPluginUpdateAvailable({ ...managed, capabilities: { ...managed.capabilities, node_version: '1.0.2' } },
+    'owner', { ...infos, node: null }), false)
+  assert.match(source, /if \(!pluginOnly && current\.localDeviceId && doneScope\.deviceId === current\.localDeviceId\)/)
 })
 
 test('external Node configuration skips spawn and exposes local API only after explicit validation', () => {

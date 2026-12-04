@@ -204688,17 +204688,24 @@ function deviceUpdateJobProgress(job, deviceProgress) {
     applying: "\u5B89\u88C5\u66F4\u65B0",
     restarting: "\u91CD\u542F\u5E76\u9A8C\u8BC1",
     waiting_reconnect: "\u7B49\u5F85\u56DE\u8FDE\u9A8C\u6536",
-    done: "\u66F4\u65B0\u5B8C\u6210",
     error: "\u66F4\u65B0\u5931\u8D25"
   };
   const liveDownload = job.status === "downloading" && deviceProgress?.phase === "downloading";
   const progress2 = liveDownload ? deviceProgress : job.progress;
   const percent2 = Math.max(0, Math.min(100, Math.round(Number(progress2?.percent) || 0)));
   const text2 = job.status === "restarting" ? labels.restarting : job.progress?.step || labels[job.status] || "\u66F4\u65B0\u4E2D";
-  if (job.status === "done") return { text: text2, percent: percent2, label: text2 };
+  if (job.status === "done") {
+    const products = deviceUpdateProductLabels(job.components);
+    const label2 = job.progress?.step === "\u5DF2\u662F\u6700\u65B0" ? "\u672C\u6B21\u65E0\u9700\u66F4\u65B0" : products ? products + " \u66F4\u65B0\u5B8C\u6210" : "\u672C\u6B21\u66F4\u65B0\u5B8C\u6210";
+    return { text: label2, percent: percent2, label: label2 };
+  }
   if (["error", "failed", "cancelled"].includes(job.status)) return { text: text2, percent: percent2, label: labels.error };
   const label = liveDownload ? updateProgressText(progress2) : text2 + " " + percent2 + "%";
   return { text: text2, percent: percent2, label };
+}
+function deviceUpdateProductLabels(components) {
+  const labels = { app: "APP", node: "Node", plugin: "\u63D2\u4EF6" };
+  return ["app", "node", "plugin"].filter((name) => Array.isArray(components) && components.includes(name)).map((name) => labels[name]).join("\u3001");
 }
 function updateCardStateForInfos(infos, options = {}) {
   const list2 = (infos || []).filter(Boolean);
@@ -205015,12 +205022,45 @@ function deviceUpdateOriginFor(updateInfo, deviceId, capabilities = {}) {
   const installerOwnedNode = ["app_installer", "bundle_installer"].includes(capabilities.node_update_owner);
   return capabilities.node_self_update_enabled === true && !installerOwnedNode ? "node" : "";
 }
+function freshDeviceUpdateAvailable(info) {
+  const available = info?.device_update_available ?? info?.update_available;
+  return available === true && !isUpdateInfoStale(info) && (info.restart_required === true || !info.current_version || !info.device_latest_version || compareClientVersions(info.device_latest_version, info.current_version) > 0);
+}
 function remotePluginUpdateAvailable(device, owner, info) {
   const installed = device?.capabilities?.plugin_version;
-  return !!(owner && owner === device?.owner_id && device.online && installed && info?.update_available === true && !isUpdateInfoStale(info) && isVersionNewer(info.latest_version, displayedUpdateVersion(info, installed)));
+  return !!(owner && owner === device?.owner_id && device.online && installed && freshDeviceUpdateAvailable(info) && compareClientVersions(info.device_latest_version ?? info.latest_version, displayedUpdateVersion(info, installed)) > 0);
 }
-function containsOnlyPlugin(update) {
-  return Array.isArray(update?.components) && update.components.length === 1 && update.components[0] === "plugin";
+function settingsRemoteDeviceUpdate(device, owner, infos, appCheckFailed = false) {
+  if (!owner || device?.owner_id !== owner || !device.online) return { origin: "", pending: [] };
+  const caps = device.capabilities || {};
+  const app = hasInstalledApp(caps) && !!caps.app_version && !appCheckFailed && !updatePayloadQuarantined("app", { ...infos.app, latest_version: infos.app?.device_latest_version ?? infos.app?.latest_version }) && (caps.app_update_owner !== "electron_updater" || caps.app_update_bridge_available === true);
+  const node = !!caps.node_version && !["app_installer", "bundle_installer"].includes(caps.node_update_owner);
+  const nodeDirect = node && caps.node_self_update_enabled === true;
+  const plugin = remotePluginUpdateAvailable(device, owner, infos.plugin);
+  const legacyNode = node && caps.node_self_update_enabled === void 0 && (app || plugin);
+  const pending2 = [];
+  if (app && freshDeviceUpdateAvailable(infos.app)) pending2.push("app");
+  if ((nodeDirect || legacyNode) && freshDeviceUpdateAvailable(infos.node)) pending2.push("node");
+  if (plugin) pending2.push("plugin");
+  const origin = pending2[0] === "node" && !nodeDirect ? app ? "app" : "plugin" : pending2[0] || (app ? "app" : nodeDirect ? "node" : "");
+  return { origin, pending: pending2 };
+}
+function localDesktopPluginUpdateAvailable(device, owner, { app, node, plugin }) {
+  if (!remotePluginUpdateAvailable(device, owner, plugin)) return false;
+  const current2 = (info, version) => {
+    const latest = info?.device_latest_version ?? info?.latest_version;
+    return !!(version && latest && (info.device_update_available ?? info.update_available) === false && !isUpdateInfoStale(info) && !updateInfoRunning(info) && !info.restart_required && compareClientVersions(version, latest) >= 0);
+  };
+  if (!current2(app, app?.current_version)) return false;
+  const caps = device.capabilities;
+  if (caps.node_update_owner === "app_installer") {
+    return caps.node_version === app.current_version && !updateInfoRunning(node) && !node?.restart_required;
+  }
+  return current2(node, node?.runtime_version || caps.node_version);
+}
+function pluginUpdatePlanAllowed(update, allowNode) {
+  const components = update?.components;
+  return Array.isArray(components) && components.includes("plugin") && (components.length === 1 || allowNode && components.length === 2 && components.includes("node"));
 }
 function localPluginNeedsRestart(info) {
   return !!(info?.requires_host_restart && info.restart_required === true) || !!(info && info.runtime_version && info.current_version && info.runtime_version !== info.current_version);
@@ -205295,7 +205335,8 @@ function MinimalUpdateButton({
   onJobChange,
   refreshKey,
   deviceProgress,
-  pluginOnly = false
+  pluginOnly = false,
+  allowNodeWithPlugin = false
 }) {
   const apiRef = React6.useRef(api2);
   apiRef.current = api2;
@@ -205303,9 +205344,11 @@ function MinimalUpdateButton({
   const doneJobRef = React6.useRef("");
   const [summary, setSummary] = React6.useState(null);
   const [storedJob, setJob] = React6.useState(null);
+  const originProduct = requestedOriginProduct || (host && host.kind === "dsh" ? "plugin" : "app");
   const matchingJob = (data, candidate) => {
+    if (refreshKey !== void 0 && candidate?.origin_product && candidate.origin_product !== originProduct && ["error", "failed", "cancelled"].includes(candidate.status)) return null;
     if (!pluginOnly) return currentDeviceUpdateJob(data, candidate);
-    if (["error", "failed", "cancelled"].includes(candidate?.status) && (candidate.origin_product !== "plugin" || !containsOnlyPlugin(candidate))) return null;
+    if (["error", "failed", "cancelled"].includes(candidate?.status) && (candidate.origin_product !== "plugin" || !pluginUpdatePlanAllowed(candidate, allowNodeWithPlugin))) return null;
     return currentDeviceUpdateJob(data && { ...data, target_version: data.latest?.plugin }, candidate);
   };
   const observedJob = matchingJob(summary, storedJob);
@@ -205313,14 +205356,13 @@ function MinimalUpdateButton({
   const [detailsOpen, setDetailsOpen] = React6.useState(false);
   const [submitting, setSubmitting] = React6.useState(false);
   const hubUrl = (host && typeof host.hubConfig === "function" ? (host.hubConfig() || {}).url : "") || (host && host.kind === "app" ? "native-hub" : "") || (host && typeof host.apiBase === "function" ? host.apiBase() : "");
-  const originProduct = requestedOriginProduct || (host && host.kind === "dsh" ? "plugin" : "app");
   const job = observedJob && ["done", "error", "failed", "cancelled"].includes(observedJob.status) && !updateJobStartedHere(hubUrl, deviceId, observedJob.job_id) ? null : observedJob;
   const jobChangeRef = React6.useRef(onJobChange);
   jobChangeRef.current = onJobChange;
   const notifyJobChange = (next2) => {
     if (typeof jobChangeRef.current === "function") jobChangeRef.current(next2);
   };
-  const showsJob = (next2) => next2 && (updateJobStartedHere(hubUrl, deviceId, next2.job_id) || refreshKey !== void 0 && deviceId !== localDeviceId && !["done", "error", "failed", "cancelled"].includes(next2.status));
+  const showsJob = (next2) => next2 && (updateJobStartedHere(hubUrl, deviceId, next2.job_id) || refreshKey !== void 0 && (deviceId !== localDeviceId || pluginOnly && next2.origin_product === "plugin") && !["done", "error", "failed", "cancelled"].includes(next2.status));
   const notifyObservedJob = (next2) => {
     notifyJobChange(showsJob(next2) ? next2 : null);
   };
@@ -205378,7 +205420,7 @@ function MinimalUpdateButton({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [hubUrl, devicePath, originProduct, refreshKey, pluginOnly]);
+  }, [hubUrl, devicePath, originProduct, refreshKey, pluginOnly, allowNodeWithPlugin]);
   React6.useEffect(() => {
     if (!hubUrl || !devicePath || !job || ["done", "error", "failed", "cancelled"].includes(job.status)) return void 0;
     let cancelled = false;
@@ -205392,12 +205434,20 @@ function MinimalUpdateButton({
         const doneKey = devicePath + ":" + String(next2 && next2.job_id || job && job.job_id || "");
         if (next2 && next2.status === "done" && doneJobRef.current !== doneKey) {
           doneJobRef.current = doneKey;
+          if (pluginOnly && localDeviceId && deviceId === localDeviceId) {
+            setError("");
+            setJob(null);
+            const callback = scopeRef.current.onRemoteDone;
+            if (typeof callback === "function") void Promise.resolve().then(callback).catch(() => {
+            });
+            return;
+          }
           const doneScope = { deviceId, hubUrl, originProduct };
           const isCurrentScope = () => mountedRef.current && scopeRef.current.deviceId === doneScope.deviceId && scopeRef.current.hubUrl === doneScope.hubUrl && scopeRef.current.originProduct === doneScope.originProduct;
           setTimeout(() => {
             if (!isCurrentScope()) return;
             const current2 = scopeRef.current;
-            if (current2.localDeviceId && doneScope.deviceId === current2.localDeviceId) {
+            if (!pluginOnly && current2.localDeviceId && doneScope.deviceId === current2.localDeviceId) {
               try {
                 window.location.reload();
               } catch (_2) {
@@ -205437,7 +205487,17 @@ function MinimalUpdateButton({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [hubUrl, devicePath, job && job.job_id, job && job.status, summary?.target_version, summary?.latest?.plugin, summary?.update_available, pluginOnly]);
+  }, [
+    hubUrl,
+    devicePath,
+    job && job.job_id,
+    job && job.status,
+    summary?.target_version,
+    summary?.latest?.plugin,
+    summary?.update_available,
+    pluginOnly,
+    allowNodeWithPlugin
+  ]);
   const start2 = async () => {
     if (disabled || busy || !available || job && job.status !== "done") return;
     const release = beginDeviceUpdate(hubUrl, deviceId);
@@ -205452,7 +205512,7 @@ function MinimalUpdateButton({
         const checked = await apiRef.current(devicePath + "/update?origin_product=" + originProduct, { method: "GET" }, hubUrl);
         if (!isCurrentScope()) return;
         setSummary(checked);
-        if (checked?.update_available !== true || !containsOnlyPlugin(checked)) return;
+        if (checked?.update_available !== true || !pluginUpdatePlanAllowed(checked, allowNodeWithPlugin)) return;
       }
       const created = await apiRef.current(devicePath + "/update/apply", {
         method: "POST",
@@ -205506,7 +205566,8 @@ function MinimalUpdateButton({
     }
   };
   if (!hubUrl || !devicePath) return null;
-  const available = summary?.update_available === true && job?.status !== "done" && (!pluginOnly || containsOnlyPlugin(summary));
+  const available = summary?.update_available === true && job?.status !== "done" && (!pluginOnly || pluginUpdatePlanAllowed(summary, allowNodeWithPlugin));
+  const updatesNodeWithPlugin = pluginOnly && available && summary.components.includes("node");
   if (job && !showsJob(job)) return null;
   if (!available && !job && !(alwaysVisible && !summary)) return null;
   const jobFailed = !!(job && ["error", "failed", "cancelled"].includes(job.status));
@@ -205608,8 +205669,8 @@ function MinimalUpdateButton({
     hasOpenJob || available || alwaysVisible && !summary ? h3("button", {
       type: "button",
       disabled: submitting || !hasOpenJob && (disabled || busy || !available),
-      title: hasOpenJob ? statusLabel : available ? (pluginOnly ? "\u66F4\u65B0\u63D2\u4EF6\u5230 " : "\u66F4\u65B0\u5230 ") + ((pluginOnly ? summary.latest?.plugin : summary.target_version) || "\u6700\u65B0\u7248\u672C") : "\u68C0\u67E5\u66F4\u65B0\u4E2D",
-      "aria-label": hasOpenJob ? "\u67E5\u770B\u66F4\u65B0\u72B6\u6001" : available ? pluginOnly ? "\u66F4\u65B0 DSH \u63D2\u4EF6" : "\u66F4\u65B0\u5230\u6700\u65B0\u7248\u672C" : "\u68C0\u67E5\u66F4\u65B0\u4E2D",
+      title: hasOpenJob ? statusLabel : updatesNodeWithPlugin ? "\u66F4\u65B0 Node \u548C DSH \u63D2\u4EF6" : available ? (pluginOnly ? "\u66F4\u65B0\u63D2\u4EF6\u5230 " : "\u66F4\u65B0\u5230 ") + ((pluginOnly ? summary.latest?.plugin : summary.target_version) || "\u6700\u65B0\u7248\u672C") : "\u68C0\u67E5\u66F4\u65B0\u4E2D",
+      "aria-label": hasOpenJob ? "\u67E5\u770B\u66F4\u65B0\u72B6\u6001" : updatesNodeWithPlugin ? "\u66F4\u65B0 Node \u548C DSH \u63D2\u4EF6" : available ? pluginOnly ? "\u66F4\u65B0 DSH \u63D2\u4EF6" : "\u66F4\u65B0\u5230\u6700\u65B0\u7248\u672C" : "\u68C0\u67E5\u66F4\u65B0\u4E2D",
       onClick: hasOpenJob ? () => setDetailsOpen(true) : start2,
       className: "tether-hover",
       style: { width: 28, height: 28, display: "grid", placeItems: "center", border: 0, borderRadius: 6, background: "transparent", color: jobFailed ? C2.red : C2.sub, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1, flex: "0 0 auto" }
@@ -211614,7 +211675,10 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           const wait = statusAction ? 6500 : localUpdateWaitMs(component);
           const result = await withUpdateTimeout(api2(requestPath, { signal: AbortSignal.timeout(wait - 500) }, requestBase), wait);
           if (result && result.ok === false) throw new Error(result.message || result.error || (statusAction ? "\u76EE\u6807\u8BBE\u5907\u66F4\u65B0\u72B6\u6001\u8BFB\u53D6\u5931\u8D25" : "\u76EE\u6807\u8BBE\u5907\u66F4\u65B0\u68C0\u67E5\u5931\u8D25"));
-          return { ...result, authorityBase: requestBase };
+          return { ...result, authorityBase: requestBase, ...!statusAction ? {
+            device_update_available: result?.update_available,
+            device_latest_version: result?.latest_version
+          } : {} };
         },
         action === "status" ? updateInfoAfterStatus : void 0,
         () => requestBase === ACTIVE_BASE && requestBaseGeneration === ACTIVE_BASE_GENERATION
@@ -216097,7 +216161,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       }
       const scopedInfo = (target, component) => {
         if (target === localId && component === "app") return updateInfo.app || {};
-        if (target === localId && component === "plugin") return updateInfo.localPlugin || {};
+        if (target === localId && component === "plugin" && localProduct === "dsh") return updateInfo.localPlugin || {};
         const scoped = (updateInfo.devices || {})[target];
         return scoped && scoped[component] || {};
       };
@@ -216105,30 +216169,46 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       const makeRow = (item, local, product2) => {
         const caps = item && item.capabilities || {};
         const hasApp = hasInstalledApp(caps);
-        const hasPlugin = !local && localProduct === "desktop" && !!caps.plugin_version;
+        const hasPlugin = localProduct === "desktop" && !!caps.plugin_version && (!local || appLocalDevice === item.device_id);
         const appUpdateUnavailable = !local && caps.app_update_owner === "electron_updater" && caps.app_update_bridge_available !== true;
         const components = local ? product2 === "desktop" ? ["app", "node"] : ["plugin"] : [...hasApp ? ["app"] : [], ...caps.node_version ? ["node"] : [], ...hasPlugin ? ["plugin"] : []];
+        if (local && hasPlugin) components.push("plugin");
         const updateOrigin = local ? "" : deviceUpdateOrigin(caps);
         const infos = components.map((component) => scopedInfo(item.device_id, component));
         const products = components.map((component, index) => ({
           label: component === "app" ? "APP" : component === "plugin" ? "\u63D2\u4EF6" : "Node",
           current: displayedUpdateVersion(infos[index], fallbackVersion(caps, component)),
-          latest: infos[index].latest_version || ""
+          latest: (local ? infos[index].latest_version : infos[index].device_latest_version ?? infos[index].latest_version) || ""
         }));
         const key = local ? "product:" + product2 : "device:" + item.device_id;
-        const run = updateRuns[key];
+        const owner = deviceSnapshot?.user?.user_id;
         const appInfo = scopedInfo(item.device_id, "app");
         const nodeInfo = scopedInfo(item.device_id, "node");
         const pluginInfo = scopedInfo(item.device_id, "plugin");
+        const localPluginKey = "device:" + item.device_id;
+        const localPluginRun = local && owner && item.owner_id === owner ? updateRuns[localPluginKey] : null;
+        const localPluginAction = local && hasPlugin && updateRuns[key]?.state !== "running" && (localPluginRun?.state === "running" && localPluginRun.job?.origin_product === "plugin" || !deviceUpdateRunning(item.device_id) && localDesktopPluginUpdateAvailable(
+          item,
+          owner,
+          { app: appInfo, node: nodeInfo, plugin: pluginInfo }
+        ));
+        const run = localPluginAction ? localPluginRun : local || owner && item.owner_id === owner ? updateRuns[key] : null;
         const appQuarantined = updatePayloadQuarantined("app", appInfo);
-        const nodeOrigin = caps.node_self_update_enabled !== false && caps.node_version && !["app_installer", "bundle_installer"].includes(caps.node_update_owner) ? "node" : "";
         const appCheckFailed = !!(appInfo.check_error || updateErrors.devices[item.device_id]?.app);
-        const regularOrigin = !local ? hasApp && !appQuarantined && !appUpdateUnavailable && !appCheckFailed ? "app" : nodeOrigin : "";
-        const regularUpdateAvailable = regularOrigin === "app" && appInfo.update_available === true && !isUpdateInfoStale(appInfo) || nodeOrigin && nodeInfo.update_available === true && !isUpdateInfoStale(nodeInfo);
-        const pluginOnly = hasPlugin && (run?.state === "running" ? run.job?.origin_product === "plugin" : !regularUpdateAvailable && remotePluginUpdateAvailable(item, deviceSnapshot?.user?.user_id, pluginInfo));
-        const remoteOrigin = pluginOnly ? "plugin" : regularOrigin;
+        const { origin, pending: pending2 } = local ? { origin: "", pending: [] } : settingsRemoteDeviceUpdate(
+          item,
+          owner,
+          { app: appInfo, node: nodeInfo, plugin: hasPlugin ? pluginInfo : void 0 },
+          appCheckFailed
+        );
+        const runningOrigin = !local && run?.state === "running" && ["app", "node", "plugin"].includes(run.job?.origin_product) ? run.job.origin_product : "";
+        const remoteOrigin = localPluginAction ? "plugin" : runningOrigin || origin;
+        const pluginOnly = remoteOrigin === "plugin";
         const deviceProgress = updateProgressFor(pluginOnly ? [pluginInfo] : infos);
-        const updateAction2 = !local && remoteOrigin ? h3(MinimalUpdateButton, {
+        const jobProgress = deviceUpdateJobProgress(run?.job, deviceProgress).label;
+        const completed = run?.state === "done" && run.job?.progress?.step !== "\u5DF2\u662F\u6700\u65B0" ? run.job?.components : [];
+        const pendingProducts = run?.state === "running" ? "" : deviceUpdateProductLabels(pending2.filter((component) => !completed?.includes(component)));
+        const updateAction2 = remoteOrigin ? h3(MinimalUpdateButton, {
           key: remoteOrigin,
           React: React6,
           h: h3,
@@ -216138,7 +216218,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           localDeviceId: localId,
           onRemoteDone: async () => {
             await loadState(true);
-            await refreshUpdateCenter(true);
+            await refreshUpdateCenter(true, !local);
           },
           host,
           C: C2,
@@ -216147,9 +216227,10 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           refreshKey: updateRefreshing,
           deviceProgress,
           pluginOnly,
+          allowNodeWithPlugin: pluginOnly && pending2.includes("node"),
           disabled: !item.online,
           busy: run?.state === "running",
-          onJobChange: (job) => trackDeviceUpdateJob(key, job)
+          onJobChange: (job) => trackDeviceUpdateJob(localPluginAction ? localPluginKey : key, job)
         }) : null;
         return {
           key,
@@ -216160,11 +216241,11 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           online: !!item.online,
           products,
           updateAction: updateAction2,
-          updateReason: local && !item.online ? "\u672C\u673A Node \u79BB\u7EBF\uFF0C\u4ECD\u53EF\u66F4\u65B0\u684C\u9762 APP" : pluginOnly ? "" : appUpdateUnavailable ? "\u8BF7\u5148\u542F\u52A8\u76EE\u6807\u684C\u9762 APP \u540E\u518D\u66F4\u65B0" : !local && hasApp && appCheckFailed ? nodeOrigin ? "\u672A\u80FD\u68C0\u67E5 APP \u65B0\u7248\u672C\uFF0C\u4ECD\u53EF\u68C0\u67E5 Node" : "\u672A\u80FD\u68C0\u67E5 APP \u65B0\u7248\u672C\uFF0C\u8BF7\u5237\u65B0\u91CD\u8BD5" : appQuarantined ? "APP 0.5.14 \u5DF2\u6682\u505C\u5206\u53D1\uFF0C\u7B49 0.5.15 \u4FEE\u590D\uFF1BNode \u53EF\u5355\u72EC\u66F4\u65B0" : !local && !hasApp && !updateOrigin ? "\u6B64\u8BBE\u5907\u5C1A\u672A\u62A5\u544A\u53EF\u7528\u7684 Node \u81EA\u66F4\u65B0\u80FD\u529B" : "",
-          available: (local || !!updateOrigin) && infos.some((info) => info && info.update_available === true && !isUpdateInfoStale(info)),
+          updateReason: local && !item.online ? "\u672C\u673A Node \u79BB\u7EBF\uFF0C\u4ECD\u53EF\u66F4\u65B0\u684C\u9762 APP" : pending2.length ? "" : appUpdateUnavailable ? "\u8BF7\u5148\u542F\u52A8\u76EE\u6807\u684C\u9762 APP \u540E\u518D\u66F4\u65B0" : !local && hasApp && appCheckFailed ? "\u672A\u80FD\u68C0\u67E5 APP \u65B0\u7248\u672C\uFF0C\u8BF7\u5237\u65B0\u91CD\u8BD5" : appQuarantined ? "APP 0.5.14 \u5DF2\u6682\u505C\u5206\u53D1\uFF0C\u7B49 0.5.15 \u4FEE\u590D\uFF1BNode \u53EF\u5355\u72EC\u66F4\u65B0" : !local && !hasApp && !updateOrigin ? "\u6B64\u8BBE\u5907\u5C1A\u672A\u62A5\u544A\u53EF\u7528\u7684 Node \u81EA\u66F4\u65B0\u80FD\u529B" : "",
+          available: local && (product2 === "desktop" ? [appInfo, nodeInfo] : infos).some((info) => info && info.update_available === true && !isUpdateInfoStale(info)),
           running: run?.state === "running",
-          progressText: local ? run?.state === "running" ? updateProgressLabel(infos, "\u6B63\u5728\u66F4\u65B0\u2026") : "" : deviceUpdateJobProgress(run?.job, deviceProgress).label,
-          error: run && run.state === "error" ? run.message || "\u66F4\u65B0\u5931\u8D25" : ""
+          progressText: local ? localPluginAction ? jobProgress : run?.state === "running" ? updateProgressLabel(infos, "\u6B63\u5728\u66F4\u65B0\u2026") : deviceUpdateJobProgress(localPluginRun?.job).label : [jobProgress, pendingProducts && pendingProducts + " \u5F85\u66F4\u65B0"].filter(Boolean).join(" \xB7 "),
+          error: local && run?.state === "error" ? run.message || "\u66F4\u65B0\u5931\u8D25" : ""
         };
       };
       return {
