@@ -93,6 +93,25 @@ def test_rebuild_retargets_only_the_uploaded_draft_and_checks_the_result(monkeyp
     assert requests == [("GET", path)]
 
 
+def test_rebuild_syncs_stale_draft_body_even_when_target_is_correct(monkeypatch):
+    draft = dict(RELEASE, body="old")
+    writes = []
+
+    def request(method, url, body=None):
+        if "/git/ref/tags/" in url:
+            return 404, {}
+        if method == "PATCH":
+            writes.append(body)
+            draft.update(body)
+            draft["body"] = body["body"].replace("\n", "\r\n")
+        return 200, draft
+
+    monkeypatch.setattr(pipeline, "_github", request)
+    for _ in range(2):
+        pipeline.confirm_draft_target("o/r", 7, TAG, COMMIT, notes="new\nnotes")
+    assert writes == [{"draft": True, "tag_name": TAG, "target_commitish": COMMIT, "body": "new\nnotes"}]
+
+
 @pytest.mark.parametrize("override", [{"draft": False}, {"tag_name": "v2.0.0"}, {}])
 def test_rebuild_refuses_public_release_wrong_draft_or_existing_tag(monkeypatch, override) -> None:
     def request(method, url, body=None):

@@ -248,24 +248,34 @@ def _github(method: str, path: str, body: dict | None = None) -> tuple[int, obje
         return exc.code, str(exc.read()[:400], "utf-8", "replace")
 
 
-def confirm_draft_target(repo: str, release_id: int, tag: str, commit: str) -> None:
-    """An existing draft can retain its first target after an asset replacement."""
+def confirm_draft_target(repo: str, release_id: int, tag: str, commit: str, *, notes: str | None = None) -> None:
+    """Rebuilt drafts can retain their previous commit or release notes."""
     if not re.fullmatch(r"[a-f0-9]{40}", commit) or release_id <= 0:
         raise RuntimeError("Invalid draft target")
     path = f"/repos/{repo}/releases/{release_id}"
     status, release = _github("GET", path)
     if status != 200 or release.get("draft") is not True or release.get("tag_name") != tag:
         raise RuntimeError("Expected the uploaded draft for this tag")
-    if release.get("target_commitish") != commit:
+    expected = {"tag_name": tag, "draft": True, "target_commitish": commit}
+    if notes is not None:
+        if not notes.strip():
+            raise RuntimeError("Missing signed release notes")
+        expected["body"] = notes.strip()
+
+    def matches(row):
+        return (row.get("target_commitish") == commit and
+                (notes is None or (row.get("body") or "").replace("\r\n", "\n").strip() == expected["body"]))
+
+    if not matches(release):
         if _github("GET", f"/repos/{repo}/git/ref/tags/{tag}")[0] != 404:
             raise RuntimeError("Cannot retarget an existing or unverified Git tag")
         # GitHub can replace the tag name with an untagged-* placeholder when omitted.
-        status, _ = _github("PATCH", path, {"tag_name": tag, "draft": True, "target_commitish": commit})
+        status, _ = _github("PATCH", path, expected)
         if status != 200:
             raise RuntimeError("Could not correct draft target")
         status, release = _github("GET", path)
         if (status != 200 or release.get("draft") is not True or release.get("tag_name") != tag
-                or release.get("target_commitish") != commit):
+                or not matches(release)):
             raise RuntimeError("GitHub did not confirm the corrected draft target")
 
 
