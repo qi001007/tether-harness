@@ -1303,6 +1303,16 @@ async function validateControllerSession(fetcher) {
 async function refreshWorkbenchAuthStatus() {
   return startupAuth || readWorkbenchAuthStatus()
 }
+async function ensureStandaloneUpgradeActor() {
+  if (controllerAuthMode && workbenchActorId) return
+  // The initial check may have settled with a temporary failure. Retry the saved session
+  // inside the migration's existing bounded preflight instead of waiting for the renderer.
+  const auth = await refreshWorkbenchAuthStatus()
+  if (auth?.authenticated === true && controllerAuthMode && workbenchActorId
+      && auth.user?.user_id === workbenchActorId) return
+  if (auth?.retryable) throw Object.assign(new Error('Controller login is temporarily unavailable'), { code: 'OIDC_REFRESH_UNAVAILABLE' })
+  throw Object.assign(new Error('Controller login required for Node adoption'), { status: 401 })
+}
 async function readWorkbenchAuthStatus() {
   const oidcStatus = await oidcAuth.ensureSession()
   if (oidcStatus && oidcStatus.state === 'retryable') {
@@ -2166,6 +2176,7 @@ if (!locked) {
         canSwitch: () => !isQuitting && !usedAppSinceUpdate && process.uptime() < 60,
         restoreLoginStart: () => setAutoStartAtLogin(true),
         read: async (route, body) => {
+          if (updated && supervisor.nodeMode === 'external') await ensureStandaloneUpgradeActor()
           // The Hub can wait 20 seconds for a Node RPC, plus network time in either direction.
           const options = { cache: 'no-store', signal: AbortSignal.timeout(route.startsWith('/api/devices/') ? 25000 : 15000) }
           if (body) Object.assign(options, { method: 'POST', headers: { 'content-type': 'application/json' },

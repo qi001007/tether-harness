@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import vm from 'node:vm'
 import antigravityBrowserAuth from '../apps/tether-app/antigravity-browser-auth.js'
 import dshWebNavigation from '../apps/tether-app/dsh-web-navigation.js'
+import { finishStandaloneUpgrade } from '../apps/tether-app/standalone-node-migration.js'
 
 // Snippet boundaries must match both Windows checkouts and LF source trees.
 const main = fs.readFileSync(new URL('../apps/tether-app/main.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
@@ -193,6 +195,69 @@ test('controller state probe waits for the desktop login and uses its authentica
   context.controllerAuthMode = ''
   await probe('https://controller.example/api/state', {})
   assert.deepEqual(called, ['authenticated', 'network'])
+})
+
+test('startup Node adoption retries a temporarily unavailable saved login and stops when signed out', async () => {
+  const authStart = main.indexOf('function trustedControllerOrigin()')
+  const authEnd = main.indexOf('async function setWorkbenchActor(', authStart)
+  const readStart = main.indexOf('read: async (route, body) => {', main.indexOf('void finishStandaloneUpgrade('))
+  const readEnd = main.indexOf('} }).catch(', readStart)
+  const code = main.slice(authStart, authEnd) + '\n(' + main.slice(readStart + 'read: '.length, readEnd + 1) + ')'
+
+  for (const signedIn of [true, false]) {
+    const requests = []
+    const waits = []
+    const logs = []
+    const scope = { URL, Headers, AbortSignal, controller: 'https://controller.test', controllerAuthMode: '',
+      startupAuth: null, workbenchActorId: '', updated: true, supervisor: { nodeMode: 'external' },
+      setWorkbenchActor: (actor) => { scope.workbenchActorId = actor }, setDesktopAuthMode() {},
+      canEnrollLocalDevice: () => false, readHubConfig: () => ({ desktopAuthMode: 'oidc' }),
+      isTransportError: (error) => error.message === 'fetch failed' }
+    let identityReads = 0
+    scope.oidcAuth = {
+      ensureSession: async () => ({ state: signedIn ? 'authenticated' : 'unauthenticated' }),
+      authorizationHeader: () => 'Bearer fixture',
+      fetch: async (url, options) => {
+        const route = new URL(url).pathname
+        requests.push(route)
+        if (route === '/api/auth/me' && ++identityReads <= 2) throw new Error('fetch failed')
+        const results = {
+          '/api/auth/me': { user_id: 'fixture-owner' },
+          '/api/state': { user: { user_id: 'fixture-owner' }, runs: [],
+            devices: [{ device_id: 'target-a', owner_id: 'fixture-owner', online: true }] },
+          '/api/devices/target-a/dsh/sessions': { sessions: [] },
+          '/api/devices/target-a/fs/transfer_job_list': { jobs: [] },
+          '/api/devices/target-a/fs/transfer_status': { state: 'idle' }
+        }
+        assert.ok(route in results)
+        if (route !== '/api/auth/me') assert.equal(options.redirect, 'error')
+        return { ok: true, json: async () => results[route] }
+      }
+    }
+    const context = vm.createContext(scope)
+    const read = vm.runInContext(code, context)
+    scope.startupAuth = vm.runInContext('readWorkbenchAuthStatus()', context).finally(() => { scope.startupAuth = null })
+    assert.equal((await scope.startupAuth).authenticated, false)
+
+    let switched = false
+    const helper = Object.assign(new EventEmitter(), { stdout: new PassThrough() })
+    await finishStandaloneUpgrade({
+      systemRoot: process.cwd(), dataDir: path.resolve('startup-auth-adoption-fixture'), resources: process.cwd(),
+      nodeMode: 'external', updated: true, device: 'target-a', canSwitch: () => true,
+      app: { getPath: () => 'Tether.exe' }, read, log: (message) => logs.push(message),
+      wait: async (ms) => { waits.push(ms) },
+      execImpl: async () => ({ stdout: Buffer.from(JSON.stringify({ status: 'plan', device: 'target-a', switch_ready: true })) }),
+      spawnImpl: () => { switched = true; return helper }
+    })
+    helper.stdout.end()
+    if (switched) helper.emit('exit', 0)
+    assert.equal(switched, signedIn)
+    assert.deepEqual(waits, signedIn ? [2000] : [])
+    assert.match(logs[0], signedIn ? /login refresh unavailable/ : /HTTP 401/)
+    assert.deepEqual(requests, signedIn ? ['/api/auth/me', '/api/auth/me', '/api/auth/me', '/api/state',
+      '/api/devices/target-a/dsh/sessions', '/api/devices/target-a/fs/transfer_job_list',
+      '/api/devices/target-a/fs/transfer_status', '/api/state'] : [])
+  }
 })
 
 test('renderer hub requests reserve native account challenges for the main process', async () => {
