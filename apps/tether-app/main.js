@@ -972,6 +972,15 @@ async function createWindow() {
       contents.on('will-redirect', guard)
       return
     }
+    if (workbenchPolicy.managed && ['dsh', 'dsh-native'].includes(workbenchPolicy.serviceId)) {
+      // A webview has its own console. Only the matching live guest may retry.
+      contents.on('console-message', (_event, level, message) => {
+        if (level < 3 || !isSurfaceBootFailure(message) || !mainWindow || mainWindow.isDestroyed()) return
+        let source
+        try { source = new URL(contents.getURL()).origin } catch (_) { return }
+        mainWindow.webContents.send('tether:surface-boot-failed', { source, guestId: contents.id })
+      })
+    }
     if (workbenchPolicy.managed && workbenchPolicy.serviceId === 'codeg') {
       contents.on('did-navigate-in-page', (_event, target, isMainFrame) => {
         void nativeWorkbench.recoverGuestAuth(contents, target, isMainFrame)

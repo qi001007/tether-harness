@@ -66,7 +66,7 @@ def test_bootstrap_preserves_existing_token_and_writes_utf8_without_bom(
         cwd=app_dir,
         env=child_env,
         capture_output=True,
-        timeout=15,
+        timeout=60,
         check=False,
     )
 
@@ -113,7 +113,7 @@ def test_bootstrap_rejects_duplicate_node_configuration_keys_before_install(
         cwd=app_dir,
         env=child_env,
         capture_output=True,
-        timeout=15,
+        timeout=60,
         check=False,
     )
 

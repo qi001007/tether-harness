@@ -421,6 +421,7 @@ test('NativeSurface cancels obsolete device requests, pauses hidden polling, and
   let calls = 0
   let firstSignal
   let pollSignal
+  let releasePoll
   let holdNextFetch = false
   let surfaceBase = 'https://controller.example'
   const statusProbes = []
@@ -442,7 +443,7 @@ test('NativeSurface cancels obsolete device requests, pauses hidden polling, and
     if (holdNextFetch) {
       holdNextFetch = false
       pollSignal = options.signal
-      return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))
+      return new Promise((resolve) => { releasePoll = resolve })
     }
     return { ok: true, status: 200, json: async () => ({ available: true, url: 'https://g46285.example.test/tether-connect?ticket=fresh', pid: 7 }) }
   }
@@ -472,9 +473,18 @@ test('NativeSurface cancels obsolete device requests, pauses hidden polling, and
     assert.ok(timers.size < beforeLoad, 'document load clears its watchdog')
 
     const loadedUrl = iframe.props.src
+    const pendingPoll = [...timers.entries()].find(([, timer]) => timer.delay === 8000)
+    holdNextFetch = true
+    timers.delete(pendingPoll[0])
+    pendingPoll[1].callback()
+    await tick()
     const loadedCalls = calls
     const loadedProbes = statusProbes.length
     renderer.update({ deviceId: 'device-b', online: true, visible: false, localDeviceId: '' })
+    assert.ok(pollSignal.aborted)
+    releasePoll({ ok: false, status: 409, json: async () => ({ detail: { code: 'host_unreachable' } }) })
+    await tick()
+    renderer.render()
     assert.equal(walk(renderer.output(), (node) => node.type === 'iframe').props.src, loadedUrl, 'hiding for another panel retains the loaded document')
     renderer.update({ deviceId: 'device-b', online: true, visible: true, localDeviceId: '' })
     assert.equal(walk(renderer.output(), (node) => node.type === 'iframe').props.src, loadedUrl, 'returning to the workspace keeps the same iframe URL')
@@ -527,6 +537,7 @@ test('NativeSurface cancels obsolete device requests, pauses hidden polling, and
     globalThis.document.visibilityState = 'hidden'
     for (const listener of listeners) listener()
     assert.equal(pollSignal.aborted, true, 'hiding the view aborts an in-flight poll')
+    releasePoll({ ok: false, status: 409, json: async () => ({ detail: { code: 'host_unreachable' } }) })
     await tick()
     assert.equal([...timers.values()].some((value) => value.delay === 8000), false, 'hidden surfaces do not keep polling')
     renderer.dispose()
@@ -1008,7 +1019,8 @@ function createMeshSurfaceFixture(options) {
   globalThis.setTimeout = (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id }
   globalThis.clearTimeout = (id) => timers.delete(id)
   globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
-  globalThis.window = { location: { origin: 'file://', protocol: 'file:' } , localStorage: { getItem: () => null, setItem() {} } }
+  globalThis.window = { location: { origin: 'file://', protocol: 'file:' } , localStorage: { getItem: () => null, setItem() {} },
+    tetherApp: options.bridge }
   globalThis.fetch = async (url) => { throw new Error('mesh path must not use renderer fetch: ' + String(url)) }
   const host = {
     kind: 'app',
@@ -1030,14 +1042,16 @@ function createMeshSurfaceFixture(options) {
       },
       openDshSurface: async () => {
         calls.hubSurface += 1
-        return { targetId: 'target-a', serviceId: 'dsh-native', grantId: 'cd'.repeat(20),
+        const grantId = options.hubGrant?.(calls.hubSurface) || 'cd'.repeat(20)
+        await options.beforeHubSurface?.()
+        return { targetId: 'target-a', serviceId: 'dsh-native', grantId,
           endpoint: 'https://g46285.controller.example/?tether_native=1', partition: DSH_MESH_PARTITION }
       },
-      close: async (_targetId, _serviceId, grantId) => { calls.close.push(grantId) },
+      close: async (_targetId, _serviceId, grantId) => { calls.close.push(grantId); await options.beforeClose?.() },
       view: async () => { calls.view += 1 }
     }
   }
-  const renderer = createHookRenderer({ deviceId: 'target-a', online: true, visible: true, localDeviceId: 'local-a' })
+  const renderer = createHookRenderer({ deviceId: 'target-a', online: true, visible: true, localDeviceId: 'local-a', ...options.props })
   const surface = createTetherPanel({ React: renderer.React, Native: createWebNative(renderer.React), host }).NativeSurface
   renderer.setComponent(surface)
   return {
@@ -1105,6 +1119,122 @@ test('NativeSurface skips the mesh attempt when the service catalog is not ready
     const degraded = fixture.logs.find((entry) => String(entry[0]).includes('降级'))
     assert.equal(degraded[1].reason, 'catalog_not_ready')
   } finally { fixture.dispose() }
+})
+
+test('preloaded DSH reuses its open on selection and only recovers faults from its own guest', async () => {
+  const style = new Set()
+  const boot = new Set()
+  const listen = (listeners) => (callback) => { listeners.add(callback); return () => listeners.delete(callback) }
+  const props = { deviceId: 'target-a', online: true, visible: false, localDeviceId: 'local-a', preload: true }
+  let releaseOpen
+  const pendingOpen = new Promise((resolve) => { releaseOpen = resolve })
+  const fixture = createMeshSurfaceFixture({ catalogState: 'missing', props, beforeHubSurface: () => pendingOpen,
+    bridge: { onSurfaceStyleBroken: listen(style), onSurfaceBootFailed: listen(boot) } })
+  const goodSource = 'https://g46285.controller.example/assets/bootstrap.js'
+  const otherSource = 'https://g46286.controller.example/assets/bootstrap.js'
+  const fire = (listeners, source) => { for (const listener of listeners) listener({ source }) }
+  const repairs = () => fixture.calls.hubRequests.filter(({ path }) => path.endsWith('/dsh_install_plugin'))
+  try {
+    const { renderer } = fixture
+    renderer.render()
+    await tick()
+    assert.equal(fixture.calls.hubSurface, 1)
+    renderer.update({ ...props, visible: true })
+    await tick()
+    assert.equal(fixture.calls.hubSurface, 1, 'selecting a preloaded device reuses the pending open')
+    const poll = [...fixture.timers.entries()].find(([, timer]) => timer.delay === 8000)
+    assert.ok(poll)
+    fixture.timers.delete(poll[0])
+    poll[1].callback()
+    await tick()
+    assert.equal(fixture.calls.hubSurface, 1, 'polling also waits for the pending open')
+    releaseOpen()
+    await tick()
+    renderer.render()
+    assert.ok(walk(renderer.output(), (node) => node.type === 'webview'))
+
+    const queuedStyle = [...style][0]
+    renderer.update(props)
+    queuedStyle({ source: goodSource })
+    fire(style, goodSource)
+    renderer.update({ ...props, visible: true })
+    fire(style)
+    fire(style, otherSource)
+    await tick()
+    assert.equal(repairs().length, 0, 'hidden and unrelated guests never repair a plugin')
+
+    fire(boot, otherSource)
+    assert.ok(![...fixture.timers.values()].some((timer) => timer.delay === 1000))
+    fire(boot, goodSource)
+    const recovery = [...fixture.timers.entries()].find(([, timer]) => timer.delay === 1000)
+    assert.ok(recovery, 'a matching boot failure recovers the native webview')
+    fixture.timers.delete(recovery[0])
+    recovery[1].callback()
+    renderer.render()
+    await tick()
+    renderer.render()
+    assert.equal(fixture.calls.hubSurface, 2)
+    assert.ok(walk(renderer.output(), (node) => node.type === 'webview'))
+
+    fire(style, goodSource)
+    await tick()
+    assert.equal(repairs().length, 1)
+  } finally {
+    releaseOpen()
+    fixture.dispose()
+  }
+})
+
+test('DSH waits for the old grant to close and ignores its late guest probe after reopening', async () => {
+  let releaseClose, releaseOldProbe
+  const pendingClose = new Promise((resolve) => { releaseClose = resolve })
+  const pendingOldProbe = new Promise((resolve) => { releaseOldProbe = resolve })
+  const fixture = createMeshSurfaceFixture({ catalogState: 'missing', hubGrant: (count) => 'grant-' + count,
+    beforeClose: () => pendingClose })
+  const { renderer } = fixture
+  const webview = () => walk(renderer.output(), (node) => node.type === 'webview')
+  const hasAlert = () => !!walk(renderer.output(), (node) => node.props.role === 'alert')
+  const attachGuest = (probe) => {
+    const view = webview()
+    const listeners = new Map()
+    view.props.ref({ getURL: () => view.props.src, executeJavaScript: probe,
+      addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener() {} })
+    return listeners
+  }
+  try {
+    renderer.render()
+    await tick()
+    renderer.render()
+    const oldGuest = attachGuest(() => pendingOldProbe)
+    const lateFinish = oldGuest.get('did-finish-load')()
+    oldGuest.get('did-fail-load')({ isMainFrame: true, errorCode: -2 })
+    renderer.render()
+    const retry = walk(renderer.output(), (node) => node.type === 'button' && node.children.includes('重试'))
+    retry.props.onClick()
+    renderer.render()
+    await tick()
+    assert.equal(fixture.calls.hubSurface, 1, 'new bootstrap must wait until the old grant finishes closing')
+    assert.deepEqual(fixture.calls.close, ['grant-1'])
+
+    releaseClose()
+    await tick()
+    renderer.render()
+    await tick()
+    renderer.render()
+    assert.equal(fixture.calls.hubSurface, 2)
+    const currentGuest = attachGuest(async () => true)
+    await currentGuest.get('did-finish-load')()
+    renderer.render()
+    assert.equal(hasAlert(), false)
+    releaseOldProbe(false)
+    await lateFinish
+    renderer.render()
+    assert.equal(hasAlert(), false, 'a stale probe for the same endpoint cannot fail the replacement guest')
+  } finally {
+    releaseClose()
+    releaseOldProbe(false)
+    fixture.dispose()
+  }
 })
 
 test('local Electron NativeSurface uses the main-process local DSH bootstrap', async () => {

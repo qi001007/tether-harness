@@ -13,7 +13,7 @@ function response(status, body) {
 }
 
 function fixture({ serviceId = 'dsh', dialError = new Error('connect ECONNREFUSED 10.224.0.2:52000'),
-  openStatus = 200, badCa = false } = {}) {
+  openStatus = 200, badCa = false, beforeBootstrap = async () => {} } = {}) {
   const requests = []
   const sessions = []
   const ca = 'test CA'
@@ -57,6 +57,7 @@ function fixture({ serviceId = 'dsh', dialError = new Error('connect ECONNREFUSE
     createBootstrapContents: () => {
       let url = ''
       return { contents: { session: sessions.at(-1), loadURL: async () => {
+        await beforeBootstrap()
         url = 'https://g24001.controller.test/?tether_native=1'
       }, getURL: () => url, on: () => {}, stop: () => {} }, destroy: () => {} }
     },
@@ -81,10 +82,33 @@ test('DSH uses a new authorized Surface session only after an unreachable privat
     const guest = { session: state.sessions[1], getURL: () => opened.endpoint }
     assert.equal(state.workbench.guestPolicy(guest).serviceId, 'dsh-native')
     assert.equal(state.workbench.allowGuest(opened.partition, opened.endpoint), true)
+    const normal = await state.workbench.openDshSurface('target-1')
+    assert.notEqual(normal.partition, opened.partition, 'the explicit gateway and the mesh fallback alias own separate sessions')
     await state.workbench.close('target-1', 'dsh', opened.grantId)
+    assert.equal(state.workbench.allowGuest(normal.partition, normal.endpoint), true)
+    await state.workbench.close('target-1', 'dsh-native', normal.grantId)
   } finally {
     SocksClient.createConnection = original
   }
+})
+
+test('overlapping native DSH opens share one gateway request and one bootstrap result', async () => {
+  let started
+  const didStart = new Promise((resolve) => { started = resolve })
+  let finish
+  const mayFinish = new Promise((resolve) => { finish = resolve })
+  const state = fixture({ beforeBootstrap: () => { started(); return mayFinish } })
+  const first = state.workbench.openDshSurface('target-1')
+  await didStart
+  const second = state.workbench.openDshSurface('target-1')
+  await new Promise(setImmediate)
+  assert.equal(state.requests.filter((item) => item.path.endsWith('/dsh/surface')).length, 1)
+  assert.equal(state.sessions.length, 1)
+  finish()
+  const [opened, coalesced] = await Promise.all([first, second])
+  assert.equal(opened, coalesced)
+  assert.equal(state.workbench.allowGuest(opened.partition, opened.endpoint), true)
+  await state.workbench.close('target-1', 'dsh-native', opened.grantId)
 })
 
 test('DSH authorization and certificate metadata failures do not request Surface', async () => {
@@ -133,13 +157,15 @@ test('a SOCKS5 unreachable response is an eligible private dial failure', async 
   }
 })
 
-function modernFixture() {
+function modernFixture({ beforeGateway = async () => {} } = {}) {
   const requests = []
+  const sessions = new Map()
+  let meshFilter
   const session = {
     setProxy: async () => {}, closeAllConnections: async () => {},
     clearStorageData: async () => {}, clearCache: async () => {},
     setCertificateVerifyProc: () => {},
-    webRequest: { onBeforeRequest: () => {} },
+    webRequest: { onBeforeRequest: (_filter, listener) => { meshFilter = listener } },
     cookies: { get: async () => [] },
     fetch: async (url) => {
       const path = new URL(url).pathname
@@ -168,12 +194,30 @@ function modernFixture() {
       grant_id: 'grant-1', state: 'ready', lease_expires_at: Date.now() / 1000 + 3600
     })
     if (path.endsWith('/fs/service_revoke') || path.endsWith('/fs/service_close')) return response(204, null)
+    if (path.endsWith('/dsh/surface')) return response(200, {
+      available: true, url: 'https://g24001.controller.test/tether-connect?ticket=fixture'
+    })
     throw new Error('unexpected request: ' + path)
   }
+  const gatewaySession = { setProxy: async () => {}, closeAllConnections: async () => {}, cookies: {
+    get: async () => [{ name: '__Host-tether_fixture', httpOnly: true, secure: true, path: '/', domain: 'g24001.controller.test' }]
+  } }
   const workbench = createNativeWorkbench({
     controllerUrl: 'https://controller.test', loginSession: { fetch: fetcher },
-    getServiceSession: () => session,
-    createBootstrapContents: () => { throw new Error('unexpected DSH bootstrap') },
+    getServiceSession: (partition) => {
+      if (!sessions.has(partition)) sessions.set(partition, sessions.size === 0 ? session : gatewaySession)
+      return sessions.get(partition)
+    },
+    createBootstrapContents: (partition) => {
+      let url = ''
+      return { contents: { session: sessions.get(partition), getURL: () => url, on() {}, stop() {}, loadURL: async (ticket) => {
+        await beforeGateway()
+        if (sessions.get(partition) === session) meshFilter?.({ url: ticket }, ({ cancel }) => {
+          if (cancel) throw new Error('mesh filter blocked the gateway')
+        })
+        url = 'https://g24001.controller.test/?tether_native=1'
+      } }, destroy() {} }
+    },
     getActorId: async () => 'owner-1', getLocalDeviceId: async () => 'local-1',
     getSourceRoute: async () => ({ protocol: 1, state: 'ready', device_id: 'local-1',
       network_id: 'network-1', socks_proxy: { host: '127.0.0.1', port: 41000 } })
@@ -218,6 +262,25 @@ test('a freshly attached webview on about:blank stays bound to its native mesh g
     const foreign = { session: state.session, getURL: () => 'https://evil.example/' }
     assert.throws(() => state.workbench.guestPolicy(foreign), /guest 与活动授权不匹配/)
     await state.workbench.close('target-1', 'dsh', opened.grantId)
+  })
+})
+
+test('a mesh origin filter does not block a gateway on the same device', async () => {
+  await withFakePrivateTls(async () => {
+    let attempts = 0
+    const state = modernFixture({ beforeGateway: async () => {
+      if (++attempts === 1) throw new Error('temporary gateway failure')
+    } })
+    const mesh = await state.workbench.open('target-1', 'dsh')
+    await assert.rejects(state.workbench.openDshSurface('target-1'), /票据兑换失败/)
+    assert.equal(state.workbench.guestPolicy({ session: state.session, getURL: () => mesh.endpoint }).serviceId, 'dsh')
+    const gateway = await state.workbench.openDshSurface('target-1')
+    assert.notEqual(gateway.partition, mesh.partition)
+    assert.equal(state.workbench.guestPolicy({ session: state.session, getURL: () => mesh.endpoint }).serviceId, 'dsh')
+    assert.equal(state.workbench.allowGuest(gateway.partition, mesh.endpoint), false)
+    await state.workbench.close('target-1', 'dsh', mesh.grantId)
+    assert.equal(state.workbench.allowGuest(gateway.partition, gateway.endpoint), true)
+    await state.workbench.close('target-1', 'dsh-native', gateway.grantId)
   })
 })
 

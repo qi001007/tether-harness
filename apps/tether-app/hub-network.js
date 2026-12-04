@@ -80,7 +80,7 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     return proxyUrl
   }
 
-  async function proxyFetch(input, init, deviceRequest) {
+  async function proxyFetch(input, init, deviceRequest, headerTimeout) {
     proxySession ??= Promise.resolve().then(async () => {
       const sess = getSession('tether-hub-net')
       await sess.setProxy({ proxyRules: proxyUrl, proxyBypassRules: '<local>' })
@@ -94,7 +94,7 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     // Device work includes the Hub-to-node round trip and possibly a cold service start.
     // The caller (or the Hub RPC) owns that deadline, not the proxy health check.
     if (deviceRequest) return sess.fetch(input, init)
-    return fetchWithHeaderTimeout(sess.fetch.bind(sess), input, init, mode === 'proxy' ? 12_000 : 2000)
+    return fetchWithHeaderTimeout(sess.fetch.bind(sess), input, init, mode === 'proxy' ? 12_000 : headerTimeout)
   }
 
   async function fetchHub(input, init = {}) {
@@ -110,7 +110,10 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     const body = options.body ?? input?.body
     const replayable = !body?.getReader && !body?.pipe && !body?.[Symbol.asyncIterator]
     const deviceRequest = url.pathname.startsWith('/api/devices/')
-    if (mode === 'proxy') return proxyFetch(input, options, deviceRequest)
+    // A fleet snapshot includes sessions and runs. Slow snapshots must not
+    // move every device to another route as if the proxy had gone down.
+    const headerTimeout = url.pathname === '/api/state' ? 8000 : 2000
+    if (mode === 'proxy') return proxyFetch(input, options, deviceRequest, headerTimeout)
     let route = routes.get(url.origin)
     if (!route) routes.set(url.origin, route = { directUntil: 0, probing: false })
     const cooldown = route.directUntil !== 0
@@ -121,17 +124,17 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     if (cooldown && !probe) {
       try {
         if (deviceRequest) return await fetchImpl(input, options)
-        return await fetchWithHeaderTimeout(fetchImpl, input, options, 2000)
+        return await fetchWithHeaderTimeout(fetchImpl, input, options, headerTimeout)
       } catch (error) {
         if (signal?.aborted || !isTransportError(error) || !replayable || probing || route.probing) throw error
-        const response = await proxyFetch(input, options, deviceRequest)
+        const response = await proxyFetch(input, options, deviceRequest, headerTimeout)
         route.directUntil = 0
         return response
       }
     }
     if (probe) route.probing = true
     try {
-      const response = await proxyFetch(input, options, deviceRequest)
+      const response = await proxyFetch(input, options, deviceRequest, headerTimeout)
       if (probe) route.directUntil = 0
       return response
     } catch (error) {

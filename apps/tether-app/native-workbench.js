@@ -424,8 +424,8 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
   const RENEW_WINDOW_MS = 20 * 60 * 1000
   const UI_ACTIVE_WINDOW_MS = 30 * 60 * 1000
   const tupleKey = (actorId, targetId, serviceId) => [actorId, targetId, serviceId].join('\u0000')
-  const stableDshPartition = (actorId, targetId, generation) =>
-    'persist:tether-wb-' + sha256(tupleKey(actorId, targetId, 'dsh') + '\u0000' + generation).slice(0, 40)
+  const stableDshPartition = (actorId, targetId, generation, route = 'dsh') =>
+    'persist:tether-wb-' + sha256(tupleKey(actorId, targetId, route) + '\u0000' + generation).slice(0, 40)
 
   async function nodeApiEndpoint(targetId, operation) {
     const localDeviceId = await getLocalDeviceId()
@@ -481,6 +481,8 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     if (!serviceSession || !serviceSession.cookies || typeof serviceSession.cookies.get !== 'function') {
       throw new Error('Electron 服务隔离会话不可用。')
     }
+    const closing = active.get(key)?.closing || active.get(siblingKey)?.closing
+    if (closing) await closing
     if ((actorGenerations.get(actorId) || 0) !== generation) throw new Error('工作台账号已切换，请重新打开服务。')
     managedSessions.add(serviceSession)
     if (active.has(siblingKey)) {
@@ -592,16 +594,35 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     if (serviceId !== 'dsh-native' && serviceId !== 'dsh') throw new TypeError('invalid DSH surface service')
     const actorId = await getActorId(targetId)
     if (typeof actorId !== 'string' || !actorId) throw new Error('Controller 登录身份尚未就绪。')
+    return openDshSurfaceForActor(targetId, serviceId, actorId, actorGenerations.get(actorId) || 0)
+  }
+
+  async function openDshSurfaceForActor(targetId, serviceId, actorId, generation) {
+    if (clearingActors.has(actorId) || (actorGenerations.get(actorId) || 0) !== generation) {
+      throw new Error('工作台账号已切换，请重新打开服务。')
+    }
+    // This is a distinct opening intent from the outer mesh open('dsh').
+    const pendingKey = tupleKey(actorId, targetId, 'surface:' + serviceId)
+    const existing = pending.get(pendingKey)
+    if (existing) return existing
+    const controller = new AbortController()
+    const opening = openDshSurfaceOnce(targetId, serviceId, actorId, generation, controller.signal)
+    opening.cancel = () => controller.abort()
+    pending.set(pendingKey, opening)
+    try { return await opening } finally { if (pending.get(pendingKey) === opening) pending.delete(pendingKey) }
+  }
+
+  async function openDshSurfaceOnce(targetId, serviceId, actorId, generation, signal) {
     const key = tupleKey(actorId, targetId, serviceId)
-    const generation = actorGenerations.get(actorId) || 0
     const activeRecord = active.get(key)
-    if (activeRecord) await close(targetId, serviceId, activeRecord.grantId)
+    if (activeRecord) await closeRecord(key, activeRecord)
+    signal.throwIfAborted()
     const localDeviceId = await getLocalDeviceId()
     if (localDeviceId && targetId === localDeviceId && hasLocalNodeApi()) {
       return openLocalDshSurface(targetId, serviceId, actorId, generation)
     }
     const response = await loginSession.fetch(new URL('/api/devices/' + encodeURIComponent(targetId) + '/dsh/surface', base).toString(), {
-      method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error'
+      method: 'GET', headers: { 'Cache-Control': 'no-store' }, redirect: 'error', signal
     })
     if (!response.ok) throw Object.assign(new Error('DSH surface 不可用。'), { response })
     const descriptor = await response.json()
@@ -614,7 +635,9 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         || ticketUrl.hash || ticketUrl.port || !gatewayMatch || Number(gatewayMatch[1]) > 65535
         || ticketUrl.pathname !== '/tether-connect' || ticketEntries.length !== 1 || ticketEntries[0][0] !== 'ticket'
         || !ticketEntries[0][1]) throw new Error('Hub 返回了无效的 DSH gateway。')
-    const partition = stableDshPartition(actorId, targetId, generation)
+    // The mesh route installs an origin-only network filter and certificate pin.
+    // The renderer may close the legacy fallback alias while opening the normal gateway.
+    const partition = stableDshPartition(actorId, targetId, generation, serviceId === 'dsh' ? 'dsh-gateway-alias' : 'dsh')
     const serviceSession = getServiceSession(partition)
     if (!serviceSession || !serviceSession.cookies || typeof serviceSession.cookies.get !== 'function') {
       throw new Error('Electron 服务隔离会话不可用。')
@@ -628,7 +651,9 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       bootstrap = null
       try { current.destroy() } catch (_) { /* hidden bootstrap may already be gone */ }
     }
+    signal.addEventListener('abort', destroyBootstrap, { once: true })
     try {
+      signal.throwIfAborted()
       bootstrap = createBootstrapContents(partition)
       const contents = bootstrap && bootstrap.contents
       if (!contents || contents.session !== serviceSession || typeof contents.loadURL !== 'function'
@@ -675,6 +700,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         throw new Error('missing bootstrap cookie')
       }
       bootstrapStage = 'finalize-record'
+      signal.throwIfAborted()
       if ((actorGenerations.get(actorId) || 0) !== generation) throw new Error('工作台账号已切换，请重新打开服务。')
       const grantId = crypto.randomBytes(20).toString('hex')
       const record = { actorId, targetId, serviceId, dshSurface: true, generation, grantId, endpoint,
@@ -692,6 +718,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       await Promise.allSettled([clearGatewayCookiesOnly(serviceSession)])
       throw new Error('DSH gateway 票据兑换失败。')
     } finally {
+      signal.removeEventListener('abort', destroyBootstrap)
       destroyBootstrap()
     }
   }
@@ -764,6 +791,10 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     const key = tupleKey(actorId, targetId, serviceId)
     const cached = active.get(key)
     const generation = actorGenerations.get(actorId) || 0
+    if (cached?.closing) {
+      await cached.closing
+      return open(targetId, serviceId, prefetchedCatalog)
+    }
     if (cached && !(serviceId === 'codeg' && cached.legacy === true)) return cached.public
     if (cached && cached.legacy === true && cached.generation === generation) {
       const refreshed = await openLegacyCodeg(targetId, { ...cached.refreshOptions,
@@ -807,7 +838,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       const signal = openingController.signal
       if (hasLocalNodeApi()) return await openLocalDsh(targetId, actorId, generation, signal)
       const desktop = await nodeCall(targetId, 'dsh_status', {}, { signal })
-      if (desktop.running) return await openDshSurface(targetId, 'dsh')
+      if (desktop.running) return await openDshSurfaceForActor(targetId, 'dsh', actorId, generation)
       if (desktop.installed) {
         const started = await nodeCall(targetId, 'dsh_start', {}, { signal })
         if (started.error) throw new Error('DSH 启动失败。')
@@ -907,7 +938,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     if (!isCurrent() || openingController.signal.aborted) throw new Error('工作台账号已切换，请重新打开服务。')
     const verified = verifyEndpoint(descriptor, targetId, serviceId)
     const partition = serviceId === 'dsh'
-      ? stableDshPartition(actorId, targetId, generation)
+      ? stableDshPartition(actorId, targetId, generation, 'dsh-mesh')
       : 'persist:tether-wb-' + sha256(key + '\u0000' + generation).slice(0, 40)
     const serviceSession = getServiceSession(partition)
     openedSession = serviceSession
@@ -957,7 +988,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         }
         if (serviceId === 'dsh' && error.code === 'mesh_dial_unreachable'
             && isCurrent() && !openingController.signal.aborted) {
-          return openDshSurface(targetId, 'dsh')
+          return openDshSurfaceForActor(targetId, 'dsh', actorId, generation)
         }
         throw error
       }
@@ -1401,33 +1432,49 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
 
   async function close(targetId, serviceId, grantId) {
     const actorId = await getActorId(targetId)
-    const record = active.get(tupleKey(actorId, targetId, serviceId))
+    const key = tupleKey(actorId, targetId, serviceId)
+    const record = active.get(key)
     const recordGrantId = record && record.legacy === true ? record.grantId : record && record.descriptor && record.descriptor.grant_id
     if (!record || !grantId || recordGrantId !== grantId) throw new Error('找不到本次工作台授权视图。')
+    return closeRecord(key, record)
+  }
+
+  function closeRecord(key, record) {
+    if (record.closing) return record.closing
+    const closing = Promise.resolve().then(() => releaseRecord(key, record))
+    record.closing = closing
+    return closing
+  }
+
+  async function releaseRecord(key, record) {
+    const { actorId, targetId, serviceId } = record
+    const grantId = record.legacy === true ? record.grantId : record.descriptor.grant_id
     cancelDshAccountLogin(grantId)
     if (record.viewTimer) { clearInterval(record.viewTimer); record.viewTimer = null }
     if (record.legacy === true) {
-      active.delete(tupleKey(actorId, targetId, serviceId))
       incompatibleCatalogs.delete(tupleKey(actorId, targetId, 'catalog'))
       recentCatalogs.delete(tupleKey(actorId, targetId, 'catalog'))
-      await resetServiceSession(record.serviceSession)
-      // Preserve DSH login state and HTTP cache across panel close; only remove
-      // gateway bootstrap cookies. Explicit logout (clearActor) wipes full storage.
-      await clearGatewayCookiesOnly(record.serviceSession)
+      try {
+        await resetServiceSession(record.serviceSession)
+        // Keep DSH login cookies and the cache. Explicit logout wipes full storage.
+        await clearGatewayCookiesOnly(record.serviceSession)
+      } finally { if (active.get(key) === record) active.delete(key) }
       logSafe('native-workbench-close-legacy', { targetId, serviceId })
       return { targetId, serviceId, state: 'closed' }
     }
     try {
       await postJson(loginSession.fetch.bind(loginSession), apiUrl(base, targetId, 'service_close'), { grant_id: grantId })
     } catch (error) {
+      record.closing = null
       try { await view(targetId, serviceId, true) } catch (_) { /* retain the original close error */ }
       throw error
     }
-    active.delete(tupleKey(actorId, targetId, serviceId))
-    incompatibleCatalogs.delete(tupleKey(actorId, targetId, 'catalog'))
-    recentCatalogs.delete(tupleKey(actorId, targetId, 'catalog'))
-    await resetServiceSession(record.serviceSession)
-    await clearGatewayCookiesOnly(record.serviceSession)
+    try {
+      incompatibleCatalogs.delete(tupleKey(actorId, targetId, 'catalog'))
+      recentCatalogs.delete(tupleKey(actorId, targetId, 'catalog'))
+      await resetServiceSession(record.serviceSession)
+      await clearGatewayCookiesOnly(record.serviceSession)
+    } finally { if (active.get(key) === record) active.delete(key) }
     logSafe('native-workbench-close', { targetId, serviceId })
     return { targetId, serviceId, state: 'closed' }
   }
@@ -1653,7 +1700,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
       parsed = new URL(url)
     } catch (_) { return false }
     for (const record of active.values()) {
-      if (record.partition !== partition || record.endpoint.origin !== parsed.origin) continue
+      if (record.closing || record.partition !== partition || record.endpoint.origin !== parsed.origin) continue
       if (record.dshSurface === true) {
         if (parsed.pathname === '/tether-connect') return false
         if (record.localSurface === true) {
@@ -2137,6 +2184,7 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
     try {
       const record = await resolveDshAccountRecord(actorId, targetId, grantId, instance)
       const bound = record && await dshAccountInstance(record).catch(() => null)
+      if (record && !bound) return { ok: true, state: 'unknown', reason: 'account_status_unavailable' }
       if (!bound || (instance && ['profile', 'pid', 'port', 'pid_started_at'].some((key) =>
         instance[key] && bound[key] && instance[key] !== bound[key]))) {
         return { ok: true, state: 'unknown', reason: 'host_changed' }
@@ -2149,6 +2197,10 @@ function createNativeWorkbench({ controllerUrl, loginSession, getServiceSession,
         return { ok: true, state: 'unknown', reason: 'identity_changed' }
       }
       const stillTracked = record.ephemeralLocal === true || record === findDshAccountRecord(actorId, targetId, grantId)
+      if (stillTracked && !result?.instance && (!result?.device_id || result.device_id === targetId)) {
+        const reason = result?.reason === 'account_rpc_unavailable' ? result.reason : 'account_status_unavailable'
+        return { ok: true, state: 'unknown', reason }
+      }
       if (!stillTracked || result?.device_id !== targetId
           || !matchesDshAccountInstance(instance, result.instance)) {
         return { ok: true, state: 'unknown', reason: result?.reason === 'account_rpc_unavailable' ? result.reason : 'host_changed' }

@@ -3708,7 +3708,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
 
     function nativeSurfaceFailureMatches(currentUrl, sourceUrl) {
       if (!currentUrl || !sourceUrl) return false
-      try { return new URL(currentUrl).host === new URL(sourceUrl).host } catch (_) { return false }
+      try { return new URL(currentUrl).origin === new URL(sourceUrl).origin } catch (_) { return false }
     }
 
     function nativeSurfaceTransientError(error, localApp) {
@@ -3758,6 +3758,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const lastOnlineRef = React.useRef(0)
       const [, setOfflineTick] = React.useState(0)
       const isLocalAppHost = !!(host && host.kind === 'app' && localDeviceId && deviceId === localDeviceId)
+      const canLoadSurface = visible || preload
       if (online) lastOnlineRef.current = Date.now()
       // The controller presence channel can blip for a few seconds (the node
       // reconnects on its own). Do not tear a loaded DSH document down for a
@@ -3780,6 +3781,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const documentRetryCountRef = React.useRef(0)
       const retryTimerRef = React.useRef(null)
       const documentTimerRef = React.useRef(null)
+      const closingSurfaceRef = React.useRef(null)
       const documentStartedAtRef = React.useRef(0)
       const nativeGuestRef = React.useRef(null)
       const readyGuestRef = React.useRef(null)
@@ -3986,6 +3988,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const pollFlightRef = React.useRef(null)
       const surfaceStateRef = React.useRef(currentState)
       surfaceStateRef.current = currentState
+      const surfaceVisibleRef = React.useRef(visible)
+      surfaceVisibleRef.current = visible
       // 本机直连失败后，本次设备挂载内不再重试直连，交回主进程 Hub 票据路径。
       // mesh 探测失败后记下时间：8s 描述符轮询不再每次都重付一次 5s dial 成本。
       const meshProbeRef = React.useRef({ deviceId: '', failedAt: 0, reason: '' })
@@ -4256,11 +4260,13 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         retryCountRef.current = 0
         descriptorRetryCountRef.current = 0
         documentRetryCountRef.current = 0
+        closingSurfaceRef.current = null
         if (retryTimerRef.current) { clearTimeout(retryTimerRef.current); retryTimerRef.current = null }
         if (documentTimerRef.current) { clearTimeout(documentTimerRef.current); documentTimerRef.current = null }
       }, [deviceId])
 
       React.useEffect(() => () => {
+        closingSurfaceRef.current = null
         if (retryTimerRef.current) { clearTimeout(retryTimerRef.current); retryTimerRef.current = null }
         if (documentTimerRef.current) { clearTimeout(documentTimerRef.current); documentTimerRef.current = null }
       }, [])
@@ -4288,23 +4294,29 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         if (!deviceId || !online || !bridge || typeof bridge.onSurfaceBootFailed !== 'function') return undefined
         return bridge.onSurfaceBootFailed((detail) => {
           const current = surfaceStateRef.current
-          if (!current || current.deviceId !== deviceId || !['document-loading', 'document-loaded'].includes(current.status) || !current.url) return
-          if (detail && detail.source) {
-            if (!nativeSurfaceFailureMatches(current.url, detail.source)) return
-          } else if (!visible) return
+          if (!current || current.deviceId !== deviceId || !nativeSurfaceFailureMatches(current.url, detail?.source)) return
+          if (detail.guestId != null) {
+            try { if (nativeGuestRef.current?.getWebContentsId() !== detail.guestId) return }
+            catch (_) { return }
+          }
+          if (!['document-loading', 'document-loaded', 'native-document-loading', 'native-document-loaded',
+            'native-document-error'].includes(current.status)) return
           if (retryTimerRef.current) return
           if (retryCountRef.current >= NATIVE_SURFACE_RETRIES) {
-            if (visible) setState({ deviceId, status: 'error', url: '', message: 'DSH 工作区启动失败：目标设备连接中断。请重试。' })
+            setState({ deviceId, status: 'error', url: '', message: 'DSH 工作区启动失败：目标设备连接中断。请重试。' })
             return
           }
           retryCountRef.current += 1
           retryTimerRef.current = setTimeout(() => {
             retryTimerRef.current = null
+            const active = surfaceStateRef.current
+            if (active?.deviceId !== deviceId || active.url !== current.url || active.grantId !== current.grantId
+                || active.sourceKey !== current.sourceKey) return
             setState({ deviceId, status: 'loading', url: '', message: 'DSH 工作区连接中断，正在自动重连…' })
             setAttempt((value) => value + 1)
           }, nativeSurfaceRetryDelay(retryCountRef.current))
         })
-      }, [deviceId, online, visible])
+      }, [deviceId, online])
 
       React.useEffect(() => {
         let current = true
@@ -4324,7 +4336,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           setState({ deviceId, status: 'offline', url: '' })
           return () => { current = false }
         }
-        if (!visible && !preload) return () => { current = false; controller.abort() }
+        if (!canLoadSurface || closingSurfaceRef.current) return () => { current = false; controller.abort() }
         if (localDirectActive) {
           return () => { current = false; controller.abort() }
         }
@@ -4440,25 +4452,29 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             setState({ deviceId, status: 'error', url: '', message: error.message, code: error.surfaceCode || '' })
           })
         return () => { current = false; controller.abort() }
-      }, [deviceId, online, visible, preload, attempt, localDeviceId, surfaceSourceKey, authReady, localOnly])
+      }, [deviceId, online, canLoadSurface, attempt, localDeviceId, surfaceSourceKey, authReady, localOnly])
       React.useEffect(() => {
         if (!authReady || !deviceId || !online || !visible || typeof document === 'undefined') return undefined
         let alive = true
         let timer = null
         const poll = async () => {
-          const status = surfaceStateRef.current?.status
-          if (localApp || ['native-document-loading', 'native-document-loaded'].includes(status)) return schedule()
-          if (!alive || document.visibilityState === 'hidden' || pollFlightRef.current) return schedule()
+          const initial = surfaceStateRef.current
+          if (localApp || !['document-loading', 'document-loaded', 'error'].includes(initial?.status)) return schedule()
+          if (!alive || document.visibilityState === 'hidden' || pollFlightRef.current || retryTimerRef.current
+              || closingSurfaceRef.current) return schedule()
           const controller = new AbortController()
           pollFlightRef.current = controller
+          const sameSurface = (state) => alive && !controller.signal.aborted && state.deviceId === deviceId
+            && state.url === initial.url && state.sourceKey === initial.sourceKey
           try {
             const { response, data } = await fetchSurfaceDescriptor(deviceId, controller.signal)
+            if (!sameSurface(surfaceStateRef.current)) return
             if (!response.ok) {
               const detail = data && data.detail ? data.detail : {}
               const code = detail.code
               if (['descriptor_invalid', 'host_unreachable'].includes(code)) {
                 setState((prev) => {
-                  if (prev.deviceId !== deviceId) return prev
+                  if (!sameSurface(prev)) return prev
                   if (!['document-loading', 'document-loaded', 'error'].includes(prev.status)) return prev
                   if (prev.status === 'error' && prev.code === code) return prev
                   return { deviceId, status: 'error', url: '', code,
@@ -4467,14 +4483,14 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               }
               return
             }
-            if (!alive || !data.available || !isSafeNativeSurfaceUrl(data.url)) return
+            if (!data.available || !isSafeNativeSurfaceUrl(data.url)) return
             const nextPid = Number(data.pid) || 0
             const previous = surfaceStateRef.current
             if (nextPid && previous && (previous.pid || 0) !== nextPid) {
               try { await resetSurfaceAuth(new URL(data.url)) } catch (_) { /* best effort */ }
             }
             setState((prev) => {
-              if (!['document-loading', 'document-loaded'].includes(prev.status) || !prev.url) return prev
+              if (!sameSurface(prev) || !['document-loading', 'document-loaded'].includes(prev.status) || !prev.url) return prev
               try {
                 const fresh = new URL(data.url)
                 const current = new URL(prev.url)
@@ -4513,7 +4529,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           if (pollFlightRef.current) pollFlightRef.current.abort()
           pollFlightRef.current = null
         }
-      }, [deviceId, online, visible, localDeviceId, surfaceSourceKey, authReady, localOnly])
+      }, [deviceId, online, visible, localDeviceId, surfaceSourceKey, authReady, localOnly, attempt])
 
       React.useEffect(() => {
         if (documentTimerRef.current) { clearTimeout(documentTimerRef.current); documentTimerRef.current = null }
@@ -4561,11 +4577,9 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       }, [deviceId, currentState.status, currentState.url])
 
       const retryDocument = () => {
+        if (closingSurfaceRef.current) return
         const oldState = surfaceStateRef.current
         const oldGrant = oldState && oldState.grantId
-        if (oldGrant && !(oldState && oldState.localDirect) && host.workbench && host.workbench.close) {
-          void host.workbench.close(deviceId, oldState.serviceId || 'dsh-native', oldGrant).catch(() => {})
-        }
         // 手动重连重新给 mesh 一次机会（清掉 5 分钟降级窗口）。
         meshProbeRef.current = { deviceId: '', failedAt: 0, reason: '' }
         documentRetryCountRef.current = 0
@@ -4581,7 +4595,19 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         setDesktopUpgrade((prev) => prev && prev.device_id === deviceId && (prev.stage === 'repair_required' || prev.error)
           ? { ...prev, stage: '', error: '' } : prev)
         setState({ deviceId, status: 'loading', url: '' })
-        setAttempt((value) => value + 1)
+        const reopen = () => setAttempt((value) => value + 1)
+        if (!oldGrant || oldState.localDirect || !host.workbench?.close) {
+          reopen()
+          return
+        }
+        // Closing the previous grant also clears its partition's gateway cookies.
+        const closing = host.workbench.close(deviceId, oldState.serviceId || 'dsh-native', oldGrant)
+        closingSurfaceRef.current = closing
+        void closing.catch(() => {}).then(() => {
+          if (closingSurfaceRef.current !== closing) return
+          closingSurfaceRef.current = null
+          reopen()
+        })
       }
       const handleDocumentFailure = () => {
         if (documentRetryCountRef.current < NATIVE_SURFACE_DOCUMENT_RETRIES) {
@@ -4851,11 +4877,12 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       }
       React.useEffect(() => {
         const bridge = typeof window !== 'undefined' ? window.tetherApp : undefined
-        if (!deviceId || !bridge || typeof bridge.onSurfaceStyleBroken !== 'function') return undefined
-        return bridge.onSurfaceStyleBroken((detail) => {
+        if (!deviceId || !visible || !bridge || typeof bridge.onSurfaceStyleBroken !== 'function') return undefined
+        let watching = true
+        const unsubscribe = bridge.onSurfaceStyleBroken((detail) => {
           const current = surfaceStateRef.current
-          if (!current || current.deviceId !== deviceId || !current.url) return
-          if (detail && detail.source && !nativeSurfaceFailureMatches(current.url, detail.source)) return
+          if (!watching || !surfaceVisibleRef.current || !current || current.deviceId !== deviceId
+              || !nativeSurfaceFailureMatches(current.url, detail?.source)) return
           if (!styleRepairRef.current) {
             styleRepairRef.current = true
             setStyleBroken(false)
@@ -4864,7 +4891,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
             setStyleBroken(true)
           }
         })
-      }, [deviceId])
+        return () => { watching = false; unsubscribe?.() }
+      }, [deviceId, visible, dsh?.pid])
 
       const dshSurfaceMissing = !!dshRelevant && !!dsh && dsh.running === true
         && currentState.code === 'descriptor_missing'
@@ -4940,15 +4968,16 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
               ? safeLocalDshNativeUrl(guestUrl, state.url)
               : (dshWebGuestSameOrigin(state.url, guestUrl) ? approvedEndpoint : '')
             if (!approvedEndpoint || !guestEndpoint || (!state.localDirect && guestEndpoint !== approvedEndpoint)) return
-            try {
-              const hasContent = await guest.executeJavaScript('document.body && (document.body.children.length > 0 || document.body.innerText.trim().length > 0)')
-              if (!hasContent) throw new Error('empty')
-              clearNativeGuestTimer()
-              setState((prev) => prev.deviceId === deviceId && prev.url === state.url ? { ...prev, status: 'native-document-loaded', message: '' } : prev)
-            } catch (_) {
-              setState((prev) => prev.deviceId === deviceId && prev.url === state.url
-                ? { ...prev, status: 'native-document-error', message: 'DSH 页面为空或未能挂载，请重新连接。' } : prev)
-            }
+            let hasContent = false
+            try { hasContent = await guest.executeJavaScript('document.body && (document.body.children.length > 0 || document.body.innerText.trim().length > 0)') }
+            catch (_) { /* the guest may have detached during the probe */ }
+            const active = surfaceStateRef.current
+            if (guest !== nativeGuestRef.current || boundAttempt !== nativeGuestAttemptRef.current
+                || active.grantId !== state.grantId || active.url !== state.url) return
+            if (hasContent) clearNativeGuestTimer()
+            setState((prev) => prev.deviceId === deviceId && prev.grantId === state.grantId && prev.url === state.url
+              ? { ...prev, status: hasContent ? 'native-document-loaded' : 'native-document-error',
+                message: hasContent ? '' : 'DSH 页面为空或未能挂载，请重新连接。' } : prev)
           })
           guest.addEventListener('did-navigate', (event) => {
             if (!event || event.isMainFrame === false || typeof event.url !== 'string') return
