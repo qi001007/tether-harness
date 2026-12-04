@@ -285,7 +285,10 @@ const oidcAuth = createOidcAuth({
   storageFile: path.join(dataDir, 'oidc-session.json'),
   safeStorage,
   fetchImpl: hubNetwork.fetch,
-  log: (event) => log('authentication event=' + event),
+  log: (event, detail) => {
+    const action = event === 'oidc-refresh-failed' ? (detail?.retry_in_ms ? ' retry' : ' reauthenticate') : ''
+    log('authentication event=' + event + action)
+  },
   openExternal: candidateMode && String(env.TETHER_OIDC_BOOTSTRAP_CREDENTIALS_FILE || '').trim()
     ? createCandidateOidcOpenExternal({
       issuer: env.TETHER_OIDC_ISSUER || DEFAULT_OIDC_ISSUER,

@@ -8,6 +8,7 @@ const path = require('node:path')
 const CALLBACK_HOST = '127.0.0.1'
 const CALLBACK_PORT = 18893
 const CALLBACK_PATH = '/oauth/callback'
+const TOKEN_EXCHANGE_TIMEOUT_MS = 12_000
 
 function createPkcePair() {
   const verifier = crypto.randomBytes(32).toString('base64url')
@@ -147,8 +148,9 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
     const response = await fetchImpl(metadata.token_endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ ...form, client_id: clientId }).toString()
-    })
+      body: new URLSearchParams({ ...form, client_id: clientId }).toString(),
+      signal: AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)
+    }, { allowReplay: false })
     const body = await response.json().catch(() => null)
     if (!response.ok || !body || typeof body.id_token !== 'string' || !body.id_token ||
       typeof body.access_token !== 'string' || !body.access_token ||

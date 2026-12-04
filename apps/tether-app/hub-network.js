@@ -80,7 +80,7 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     return proxyUrl
   }
 
-  async function proxyFetch(input, init, deviceRequest, headerTimeout) {
+  async function proxyFetch(input, init, headerTimeout) {
     proxySession ??= Promise.resolve().then(async () => {
       const sess = getSession('tether-hub-net')
       await sess.setProxy({ proxyRules: proxyUrl, proxyBypassRules: '<local>' })
@@ -91,13 +91,11 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     })
     const sess = await proxySession
     init.signal?.throwIfAborted()
-    // Device work includes the Hub-to-node round trip and possibly a cold service start.
-    // The caller (or the Hub RPC) owns that deadline, not the proxy health check.
-    if (deviceRequest) return sess.fetch(input, init)
+    if (!headerTimeout) return sess.fetch(input, init)
     return fetchWithHeaderTimeout(sess.fetch.bind(sess), input, init, mode === 'proxy' ? 12_000 : headerTimeout)
   }
 
-  async function fetchHub(input, init = {}) {
+  async function fetchHub(input, init = {}, { allowReplay = true } = {}) {
     const url = new URL(input?.url ?? input)
     const currentProxy = refreshProxy()
     if (url.protocol !== 'https:' || ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
@@ -110,40 +108,46 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     const body = options.body ?? input?.body
     const replayable = !body?.getReader && !body?.pipe && !body?.[Symbol.asyncIterator]
     const deviceRequest = url.pathname.startsWith('/api/devices/')
-    // A fleet snapshot includes sessions and runs. Slow snapshots must not
-    // move every device to another route as if the proxy had gone down.
-    const headerTimeout = url.pathname === '/api/state' ? 8000 : 2000
-    if (mode === 'proxy') return proxyFetch(input, options, deviceRequest, headerTimeout)
+    // Device work and single-use exchanges have their own deadlines.
+    // Give fleet snapshots more time to assemble sessions and runs.
+    const headerTimeout = deviceRequest || !allowReplay ? 0 : (url.pathname === '/api/state' ? 8000 : 2000)
+    if (mode === 'proxy') return proxyFetch(input, options, headerTimeout)
     let route = routes.get(url.origin)
     if (!route) routes.set(url.origin, route = { directUntil: 0, probing: false })
     const cooldown = route.directUntil !== 0
     const method = String(options.method ?? input?.method ?? 'GET').toUpperCase()
     const probing = route.probing
     // One normal read probes recovery while the rest of the polling burst stays direct.
-    const probe = cooldown && !deviceRequest && route.directUntil <= Date.now() && !probing && method === 'GET' && replayable
+    const probe = cooldown && headerTimeout && route.directUntil <= Date.now() && !probing && method === 'GET' && replayable
     if (cooldown && !probe) {
       try {
-        if (deviceRequest) return await fetchImpl(input, options)
+        if (!headerTimeout) return await fetchImpl(input, options)
         return await fetchWithHeaderTimeout(fetchImpl, input, options, headerTimeout)
       } catch (error) {
-        if (signal?.aborted || !isTransportError(error) || !replayable || probing || route.probing) throw error
-        const response = await proxyFetch(input, options, deviceRequest, headerTimeout)
+        if (!isTransportError(error) || !replayable || probing || route.probing) throw error
+        if (!allowReplay) {
+          if (!signal?.aborted || signal.reason?.name === 'TimeoutError') route.directUntil = 0
+          throw error
+        }
+        if (signal?.aborted) throw error
+        const response = await proxyFetch(input, options, headerTimeout)
         route.directUntil = 0
         return response
       }
     }
     if (probe) route.probing = true
     try {
-      const response = await proxyFetch(input, options, deviceRequest, headerTimeout)
+      const response = await proxyFetch(input, options, headerTimeout)
       if (probe) route.directUntil = 0
       return response
     } catch (error) {
-      if (signal?.aborted || !isTransportError(error) || !replayable) throw error
+      if ((signal?.aborted && (allowReplay || signal.reason?.name !== 'TimeoutError')) || !isTransportError(error) || !replayable) throw error
       const now = Date.now()
       if (route.directUntil <= now) {
         route.directUntil = now + 60_000
-        log('Hub network proxy failed; falling back to direct')
+        log(allowReplay ? 'Hub network proxy failed; falling back to direct' : 'Hub network proxy failed; using direct for later requests')
       }
+      if (!allowReplay) throw error
       return fetchImpl(input, options)
     } finally {
       if (probe) route.probing = false

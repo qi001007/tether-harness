@@ -7,9 +7,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const require = createRequire(import.meta.url)
 const { createOidcAuth, createPkcePair, createCandidateOidcOpenExternal } = require('../apps/tether-app/oidc-auth.js')
+const { createHubNetwork } = require('../apps/tether-app/hub-network.js')
 const redirectUri = 'http://127.0.0.1:18893/oauth/callback'
 
 async function listen(server, port = 0, host = '127.0.0.1') {
@@ -246,7 +248,7 @@ function tokenFetch(handler) {
       const base = url.origin
       return { ok: true, status: 200, json: async () => ({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token` }) }
     }
-    if (url.pathname === '/token') return handler(new URLSearchParams(init.body || ''))
+    if (url.pathname === '/token') return handler(new URLSearchParams(init.body || ''), init)
     if (url.pathname === '/api') return handler.api ? handler.api(init) : { ok: false, status: 401, json: async () => ({}) }
     throw new Error('Unexpected OIDC test URL')
   }
@@ -279,7 +281,14 @@ test('loopback callback uses the exact path/state and exchanges a code without c
   t.after(() => rmSync(storageDir, { recursive: true, force: true }))
   const storageFile = join(storageDir, 'session.bin')
   let authorizationUrl
-  const auth = makeAuth(fixture.issuer, storageFile, { openExternal: async (url) => { authorizationUrl = url } })
+  let exchangePolicy
+  const auth = makeAuth(fixture.issuer, storageFile, {
+    openExternal: async (url) => { authorizationUrl = url },
+    fetchImpl: (input, init, policy) => {
+      if (init?.method === 'POST') exchangePolicy = policy
+      return fetch(input, init)
+    }
+  })
   t.after(() => auth.close())
 
   const login = await auth.beginLogin()
@@ -304,6 +313,7 @@ test('loopback callback uses the exact path/state and exchanges a code without c
   const tokenCalls = fixture.calls.filter((call) => call.url === '/token')
   assert.equal(tokenCalls.length, 1)
   assert.equal(tokenResponseCount, 1)
+  assert.equal(exchangePolicy?.allowReplay, false)
 })
 
 test('loopback callback rejects an incorrect state without exchanging the code', async (t) => {
@@ -514,6 +524,46 @@ test('expired session refresh rotates credentials and survives a new auth instan
   assert.equal(reopened.authorizationHeader(), 'Bearer rotated-id')
   assert.equal(refreshCalls, 1)
 })
+
+for (const scenario of ['slow response', 'lost response']) {
+  test(`refresh uses a single route with a ${scenario}`, async (t) => {
+    const storageDir = mkdtempSync(join(tmpdir(), 'tether-oidc-'))
+    t.after(() => rmSync(storageDir, { recursive: true, force: true }))
+    const storageFile = join(storageDir, 'session.bin')
+    const lostResponse = scenario === 'lost response'
+    const safeStorage = encryptedStorage()
+    storeSession(storageFile, safeStorage, { expires_at: Date.now() - 1 })
+    const original = readFileSync(storageFile)
+    const calls = []
+    const proxyFetch = tokenFetch(async (form, { signal }) => {
+      assert.equal(form.get('grant_type'), 'refresh_token')
+      calls.push('proxy')
+      if (lostResponse) throw new DOMException('Response lost', 'TimeoutError')
+      await delay(2100, undefined, { signal })
+      return tokenResponse(200, { id_token: 'rotated-id', access_token: 'rotated-access', expires_in: 3600 })
+    })
+    const network = createHubNetwork({
+      rawEnv: { HTTPS_PROXY: 'http://127.0.0.1:7890' }, platform: 'linux',
+      fetchImpl: tokenFetch(() => {
+        calls.push('direct')
+        return tokenResponse(400, { error: 'invalid_grant' })
+      }),
+      getSession: () => ({ setProxy: async () => {}, fetch: proxyFetch })
+    })
+    const auth = makeAuth('https://issuer.invalid', storageFile, { safeStorage, fetchImpl: network.fetch })
+    t.after(() => auth.close())
+    await auth.initialize()
+    const result = await auth.ensureSession()
+    assert.deepEqual(calls, ['proxy'])
+    if (lostResponse) {
+      assert.equal(result.state, 'retryable')
+      assert.deepEqual(readFileSync(storageFile), original)
+    } else {
+      assert.equal(result.state, 'authenticated')
+      assert.equal(auth.authorizationHeader(), 'Bearer rotated-id')
+    }
+  })
+}
 
 test('business fetch refreshes an expired session before sending its request', async (t) => {
   const storageDir = mkdtempSync(join(tmpdir(), 'tether-oidc-'))

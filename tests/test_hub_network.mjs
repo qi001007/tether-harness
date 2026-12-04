@@ -131,6 +131,14 @@ test('slow device work keeps the caller deadline on both routes and never probes
   assert.deepEqual(calls, ['proxy', 'proxy', 'direct', 'direct', 'direct'])
 })
 
+test('a single-use exchange only changes routes for a later attempt', async () => {
+  const down = () => { throw new Error('net::ERR_CONNECTION_RESET') }
+  const { network, calls } = fixture({ direct: down, proxied: down })
+  const exchange = () => network.fetch(hub, { method: 'POST', body: 'once' }, { allowReplay: false })
+  for (let attempt = 0; attempt < 3; attempt++) await assert.rejects(exchange(), /ERR_CONNECTION_RESET/)
+  assert.deepEqual(calls, ['proxy', 'direct', 'proxy'])
+})
+
 test('auto with no detected proxy goes directly to fetch', async () => {
   const { network, calls } = fixture({ proxy: '' })
   await network.fetch(hub)
