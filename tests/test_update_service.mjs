@@ -751,6 +751,10 @@ try {
               rangeRequests.push({ route, from, to })
               const probe = to < payload.length - 1
               if (!probe && route === 'direct' && scenario === 'adaptive-cancel') return token.cancel()
+              if (scenario === 'adaptive-parallel-fallback' && route === 'system' && !probe) {
+                onResponse(response)
+                return response.end()
+              }
               if (scenario === 'adaptive-no-range' || (!probe && route === 'direct' && scenario === 'adaptive-recover')) {
                 onResponse(response) // A server that ignores the resumed Range must never be appended.
                 return response.end()
@@ -763,7 +767,7 @@ try {
                 return afterStageWrite(stage, from + slowChunk, () => response.destroy(new Error('net::ERR_CONNECTION_RESET')))
               }
               if (probe) {
-                simulatedTime += scenario === 'adaptive-slower' ? 4500 : 375
+                simulatedTime += scenario === 'adaptive-slower' || scenario.startsWith('adaptive-parallel') ? 4500 : 375
                 if (scenario === 'adaptive-slower') {
                   response.on('end', () => setImmediate(() => systemResponse.end(payload.subarray(2 * slowChunk))))
                 }
@@ -785,7 +789,7 @@ try {
               }
               simulatedTime += 8500
               if (scenario === 'adaptive-near-end') response.end(payload.subarray(slowChunk))
-              else response.write(payload.subarray(slowChunk, 2 * slowChunk))
+              else response.write(payload.subarray(slowChunk, scenario === 'adaptive-parallel' ? 3 * 1024 * 1024 : 2 * slowChunk))
             })
             return
           }
@@ -802,7 +806,9 @@ try {
       }
       const select = (name) => {
         scenario = name
-        payload = isDelta(name) ? patch : name.startsWith('adaptive-')
+        payload = name.startsWith('adaptive-parallel')
+          ? Buffer.concat(Array.from({ length: 22 }, (_, i) => Buffer.alloc(1024 * 1024, name.length + i)))
+          : isDelta(name) ? patch : name.startsWith('adaptive-')
           ? Buffer.concat([Buffer.alloc(slowChunk, name.length), Buffer.alloc(6 * 1024 * 1024 - slowChunk, 77)])
           : Buffer.from(`installer ${name}`)
         const installer = isDelta(name) ? reconstructed : payload
@@ -905,7 +911,7 @@ try {
         const originalNow = Object.getOwnPropertyDescriptor(performance, 'now')
         Object.defineProperty(performance, 'now', { configurable: true, value: () => simulatedTime })
         fs.writeFileSync(path.join(temp, 'delta-source.exe'), deltaSource)
-        freeBytes = reserveBytes + 32n * 1024n * 1024n
+        freeBytes = reserveBytes + 64n * 1024n * 1024n
         try {
           for (const [name, fallback] of [['adaptive-faster', false], ['adaptive-recover', true], ['adaptive-delta', false]]) {
             if (name === 'adaptive-delta' && process.arch !== 'x64') continue
@@ -928,6 +934,19 @@ try {
             assert.equal(attempts.at(-1).payload_bytes + attempts.at(-1).resumed_from_bytes, payload.length)
             assert.equal(receipt.payload_bytes, payload.length)
             if (fallback) assert.deepEqual(rangeRequests[2], { ...rangeRequests[1], route: 'system' })
+          }
+          for (const name of ['adaptive-parallel', 'adaptive-parallel-fallback']) {
+            rangeRequests.length = 0
+            simulatedTime = 0
+            select(name)
+            await Promise.all([packagedService.check(), packagedService.prepare()])
+            const ranges = rangeRequests.filter(item => item.route === 'system').sort((a, b) => a.from - b.from)
+            assert.equal(ranges.length, 4)
+            assert.ok(ranges[0].from >= slowChunk)
+            for (let i = 1; i < ranges.length; i++) assert.equal(ranges[i].from, ranges[i - 1].to + 1)
+            assert.equal(ranges.at(-1).to, payload.length - 1)
+            assert.deepEqual(fs.readFileSync(updater.downloadedUpdateHelper.file), payload)
+            assert.equal(readReceipt().payload_bytes, payload.length)
           }
           for (const [name, probes] of [['adaptive-slower', 1], ['adaptive-near-end', 0]]) {
             rangeRequests.length = 0

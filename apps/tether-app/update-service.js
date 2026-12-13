@@ -209,7 +209,7 @@ async function downloadWindowsPayload(executor, url, destination, options, obser
               next(Object.assign(new Error('Update range response was incomplete'), { code: 'update_invalid_range' }))
             } else next()
           } })
-          const sink = destination ? fs.createWriteStream(destination, { flags: range ? 'a' : 'w' })
+          const sink = destination ? fs.createWriteStream(destination, range ? { flags: 'r+', start: range.start } : { flags: 'w' })
             : new Writable({ write(_chunk, _encoding, next) { next() } })
           const streams = [response, meter]
           if (!range) streams.push(sha512 != null
@@ -260,11 +260,30 @@ async function downloadWindowsPayload(executor, url, destination, options, obser
   }
 }
 
+async function downloadRemainingRanges(executor, url, destination, options, total, prefix, observe) {
+  const group = new AbortController()
+  const boundary = i => prefix + Math.floor((total - prefix) * i / 4)
+  const parts = Array.from({ length: 4 }, (_, i) => downloadWindowsPayload(
+    executor, url, destination, options, observe, {
+      range: { start: boundary(i), end: boundary(i + 1) - 1, total }, signal: group.signal
+    }))
+  try {
+    await Promise.all(parts)
+  } catch (error) {
+    group.abort(error)
+    await Promise.allSettled(parts)
+    // An out-of-order write can leave a hole. Only the original prefix is resumable.
+    await fs.promises.truncate(destination, prefix)
+    throw error
+  }
+}
+
 async function downloadWindowsWithRouteFallback(executor, directExecutor, url, destination, options, total, observe, switchAttempt) {
   const { CancellationError } = require('builder-util-runtime')
   const switchRoute = new AbortController()
   const stopProbe = new AbortController()
   const slowError = Object.assign(new Error('A faster GitHub download route is available'), { code: 'update_download_slow' })
+  const splitError = Object.assign(new Error('Slow GitHub stream'), { code: 'update_download_slow' })
   let sampleAt, sampleBytes, probe, failure, bytes = 0
   let identityPayload = false
   const observePrimary = (received, identity) => {
@@ -280,7 +299,10 @@ async function downloadWindowsWithRouteFallback(executor, directExecutor, url, d
     const primaryRate = (bytes - sampleBytes) * 1000 / elapsed
     sampleAt = now
     sampleBytes = bytes
-    if (primaryRate >= SLOW_DOWNLOAD_BYTES_PER_SECOND) return
+    const split = () => {
+      if (total - bytes >= 16 * 1024 * 1024 && primaryRate < 1024 * 1024) switchRoute.abort(splitError)
+    }
+    if (primaryRate >= SLOW_DOWNLOAD_BYTES_PER_SECOND) return split()
     probe = (async () => {
       const start = bytes
       const timer = setTimeout(() => stopProbe.abort(new Error('GitHub route probe timed out')), DIRECT_PROBE_TIMEOUT_MS)
@@ -298,13 +320,13 @@ async function downloadWindowsWithRouteFallback(executor, directExecutor, url, d
           switchRoute.abort(slowError)
         }
       } finally { clearTimeout(timer) }
-    })().catch(() => {}) // A failed trial leaves the current download running.
+    })().catch(() => {}).finally(split)
   }
   try {
     await downloadWindowsPayload(executor, url, destination, options, observePrimary, { signal: switchRoute.signal })
     return destination
   } catch (error) {
-    if (error !== slowError && (!identityPayload || !RETRYABLE_WINDOWS_TRANSPORT.has(windowsUpdateErrorCode(error)))) throw error
+    if (error !== slowError && error !== splitError && (!identityPayload || !RETRYABLE_WINDOWS_TRANSPORT.has(windowsUpdateErrorCode(error)))) throw error
     failure = error
   } finally {
     stopProbe.abort()
@@ -321,6 +343,17 @@ async function downloadWindowsWithRouteFallback(executor, directExecutor, url, d
   if (prefix === 0 || prefix >= total) throw failure
 
   const rejectsRange = (code) => code === 'update_invalid_range' || code === 'http_416'
+  if (failure === splitError) {
+    switchAttempt('system', prefix, failure)
+    try {
+      await downloadRemainingRanges(executor, url, destination, options, total, prefix, observe)
+      return verifyResumedDownload(destination, options)
+    } catch (error) {
+      const code = windowsUpdateErrorCode(error)
+      if (options.cancellationToken.cancelled || (!rejectsRange(code) && !RETRYABLE_WINDOWS_TRANSPORT.has(code))) throw error
+      failure = error
+    }
+  }
   const resume = async (route, mode, start, error) => {
     switchAttempt(mode, start, error)
     await downloadWindowsPayload(await route, url, destination, options, observe, { range: { start, end: total - 1, total } })
@@ -342,6 +375,10 @@ async function downloadWindowsWithRouteFallback(executor, directExecutor, url, d
     }
   }
 
+  return verifyResumedDownload(destination, options)
+}
+
+async function verifyResumedDownload(destination, options) {
   const expected = options.sha512
   const digest = crypto.createHash('sha512')
   for await (const chunk of fs.createReadStream(destination)) {
