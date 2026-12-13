@@ -6,11 +6,13 @@
 
 汇总中断或缩减平台范围时，可以用 run --reuse-run-id 指定已失败或已取消的同分支、同版本、同渠道任务。所选平台及公共界面必须已通过测试和上传，且产品源码、版本和发布说明不能变化。仅复用合格的制品，重新生成签名清单和草稿。
 
-批准 pin 后，已缓存的版本直接切换。Hub 尚未识别版本时先刷新索引，缺制品时调用 prepare，成功后重试 pin。保留五项本地发布检查。
+用 `python scripts/release_pipeline.py plan --version <版本>` 查看实际文件名。自动流程在构建后、复用同名草稿和公开之前核对 GitHub 上所选平台的必要文件，缺件、空文件或上传未结束均停止。只有明确指定合格的 `--reuse-run-id` 才会重新汇总不完整的草稿。已公开版本不能覆盖。
 
-## 本地发布检查（2026-11-27）
+批准 pin 后，已缓存的版本直接切换。Hub 尚未识别版本时先刷新索引，缺制品时调用 prepare，成功后重试 pin。切换后再次核对公开清单的签名、版本和客户端收到的更新说明。普通公告另行核对。最后从正式版设置页点目标设备更新，核对安装版本、自动重启、登录和回连。
 
-运行 `python scripts/release_gate.py run` 检查 pnpm 打包依赖、桌面入口唯一性、版本源一致性、Node 更新事务回滚，以及清单装配与发布编排冒烟。要核验已组装的 pnpm 入口和启动器，可加 `--runtime <装配目录>`。日志和判定保存在 `.scratch/release-gate/<版本>/`。
+## 本地发布检查
+
+运行 `python scripts/release_gate.py run` 检查 pnpm 打包依赖、冻结运行时资源与工作流、桌面入口唯一性、版本源一致性、Node 更新事务回滚，以及清单装配与发布编排冒烟。要核验已组装的 pnpm 入口和启动器，可加 `--runtime <装配目录>`。日志和判定保存在 `.scratch/release-gate/<版本>/`。
 
 `python scripts/release_pipeline.py run --version <当前版本> --until gate` 会预演版本同步并执行本地检查。省略 `--approve build` 时，构建阶段记为 refused，检查通过后返回 2。构建、公开发布、切换 Hub pin 分别使用 build、publish、pin 批准项。阶段结果保存在 `.scratch/release-run/<版本>/state.json`。
 

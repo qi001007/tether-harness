@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 API = "https://api.github.com"
 STAGES = ("bump", "build", "test", "gate", "publish", "pin")
-CONCLUSION_OK = ("success", "skipped")
+NORMAL_STATUS = ("planned", "dry-run", "running", "existing", "success", "PUBLISH-OK", "already-public")
 PLUGIN_PACKAGES = (
     "dsh-plugin-tether",
     "dsh-plugin-tether-client",
@@ -136,6 +136,30 @@ def package_matrix(include_macos: bool = False) -> list[dict[str, str]]:
     ]
 
 
+def required_assets(version: str, channel: str, include_macos: bool = False) -> set[str]:
+    feed = "latest" if channel == "stable" else channel
+    installer = f"Tether-{version}-win-x64.exe"
+    names = {
+        "tether-update.json", f"{feed}.yml", f"{feed}-linux.yml", installer, installer + ".blockmap",
+        f"Tether-{version}-linux-x86_64.AppImage", f"Tether-{version}-linux-amd64.deb",
+        *(f"tether-{component}-{version}.zip" for component in ("app", "node", "plugin")),
+        *(f"Tether-node-runtime-{version}-linux-{arch}.{ext}"
+          for arch in ("x64", "arm64") for ext in ("tar.gz", "deb")),
+    }
+    if include_macos:
+        names.add(f"{feed}-mac.yml")
+        names.update(f"Tether-{version}-mac-{arch}.{ext}" for arch in ("x64", "arm64") for ext in ("dmg", "zip"))
+    return names
+
+
+def missing_assets(release: dict, version: str, channel: str, include_macos: bool) -> list[str]:
+    # GitHub can leave a partial draft if a workflow stops during upload.
+    uploaded = {item["name"] for item in release.get("assets", [])
+                if item.get("state") == "uploaded" and item.get("size", 0) > 0}
+    has_mac = any("-mac-" in name or name.endswith("-mac.yml") for name in uploaded)
+    return sorted(required_assets(version, channel, include_macos or has_mac) - uploaded)
+
+
 def plan(version: str, channel: str, include_macos: bool = False) -> int:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         print(f"invalid version: {version}", file=sys.stderr)
@@ -150,17 +174,8 @@ def plan(version: str, channel: str, include_macos: bool = False) -> int:
         kinds = "/".join(kind for kind, enabled in (("app", electron), ("node", node_only)) if enabled) or "-"
         print(f"  {target:14} {runner:16} {kinds:9} {note}")
     print("\nartifacts")
-    print(f"  Tether-{version}-win-x64.exe")
-    if include_macos:
-        for arch in ("x64", "arm64"):
-            print(f"  Tether-{version}-mac-{arch}.dmg|.zip")
-    print(f"  Tether-{version}-linux-x64.AppImage|.deb")
-    feed = "latest" if channel == "stable" else "preview"
-    print(f"  {feed}.yml | {feed}-linux.yml" + (f" | {feed}-mac.yml" if include_macos else ""))
-    print(f"  tether-node-{version}.zip (legacy universal x64)")
-    print(f"  tether-plugin-{version}.zip")
-    print(f"  tether-node-{version}-linux-arm64.tar.gz|.deb (Node-only, P1)")
-    print(f"  tether-update.json (Ed25519 signature)")
+    for name in sorted(required_assets(version, channel, include_macos)):
+        print(f"  {name}")
     print("\nrequired secrets: TETHER_RELEASE_PRIVATE_KEY")
     print("optional: Windows Authenticode cert" + (", Apple Developer ID + notary credentials" if include_macos else ""))
     return 0
@@ -359,7 +374,7 @@ def _record(version: str, stage: str, status: str, **extra) -> None:
             pass
     state.setdefault("stages", {})[stage] = {"status": status, "at": int(time.time()), **extra}
     state["current"] = stage
-    state["anomaly"] = status not in CONCLUSION_OK + ("planned", "dry-run")
+    state["anomaly"] = status not in NORMAL_STATUS
     path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     print(f"[{stage}] {status} " + " ".join(f"{key}={value}" for key, value in extra.items()))
 
@@ -380,8 +395,14 @@ def stage_build(version: str, channel: str, ref: str, sign: bool, poll: float, t
         _record(version, "build", "failed", http=status, tag=tag, detail=str(release)[:200])
         return 1
     if release is not None:
-        _record(version, "build", "existing", tag=tag, url=release.get("html_url", ""))
-        return 0
+        missing = missing_assets(release, version, channel, include_macos)
+        if not missing:
+            _record(version, "build", "existing", tag=tag, url=release.get("html_url", ""))
+            return 0
+        if release.get("draft") is not True or not reuse_run_id:
+            _record(version, "build", "failed", tag=tag, missing=missing)
+            print("发布文件不完整，无法复用：" + ", ".join(missing), file=sys.stderr)
+            return 1
     _record(version, "build", "running", workflow="release-matrix.yml", tag=tag)
     status, payload = _github("POST", f"/repos/{repo}/actions/workflows/release-matrix.yml/dispatches",
                               {"ref": ref, "return_run_details": True,
@@ -412,8 +433,16 @@ def stage_build(version: str, channel: str, ref: str, sign: bool, poll: float, t
               f"https://github.com/{repo}/actions/runs/{run['id']}")
         if run.get("status") == "completed":
             conclusion = str(run.get("conclusion"))
+            if conclusion == "success":
+                status, release = _find_release_by_tag(repo, tag)
+                if status != 200 or not release or release.get("draft") is not True:
+                    _record(version, "build", "unverified", run_id=run_id, tag=tag, http=status)
+                    return 1
+                if missing := missing_assets(release, version, channel, include_macos):
+                    _record(version, "build", "failed", run_id=run_id, tag=tag, missing=missing)
+                    return 1
             _record(version, "build", conclusion, run_id=run["id"], url=run.get("html_url"))
-            return 0 if conclusion in CONCLUSION_OK else 1
+            return 0 if conclusion == "success" else 1
     _record(version, "build", "timeout", run_id=run_id)
     return 1
 
@@ -440,7 +469,8 @@ def stage_gate(version: str, commit: str) -> int:
     return 0 if result.returncode == 0 else 1
 
 
-def stage_publish(version: str, channel: str, approve: bool, *, commit: str = "") -> int:
+def stage_publish(version: str, channel: str, approve: bool, *, commit: str = "",
+                  include_macos: bool = False) -> int:
     tag = _tag(version, channel)
     # Refuse before the first request: an unapproved run must not even look at
     # GitHub, and a missing tag must not be reported as a failed publish.
@@ -471,6 +501,10 @@ def stage_publish(version: str, channel: str, approve: bool, *, commit: str = ""
         _record(version, "publish", "failed", tag=tag, release_id=release_id,
                 reason="draft target_commitish does not match the gated commit",
                 target_commitish=target, expected_commit=commit)
+        return 1
+    if missing := missing_assets(release, version, channel, include_macos):
+        _record(version, "publish", "failed", tag=tag, missing=missing)
+        print("发布文件不完整，保留草稿：" + ", ".join(missing), file=sys.stderr)
         return 1
     publication = {"draft": False, "tag_name": tag, "target_commitish": commit,
                    "make_latest": "true" if channel == "stable" else "false"}
@@ -596,7 +630,8 @@ def run_chain(version: str, channel: str, until: str, approve: set[str], ref: st
             if code != 0:
                 print("\nPUBLISH-BLOCKED：查看上方失败项和对应日志。")
         elif stage == "publish":
-            code = stage_publish(version, channel, "publish" in approve, commit=commit)
+            code = stage_publish(version, channel, "publish" in approve, commit=commit,
+                                 include_macos=include_macos)
         elif stage == "pin":
             code = stage_pin(version, channel, "pin" in approve, commit=commit)
             if code == 0 and "publish" in refused:

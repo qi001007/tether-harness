@@ -24,7 +24,9 @@ STAGE_BUILD = pipeline.stage_build
 COMMIT = "a" * 40
 TAG = "v0.5.16-preview.1"
 RELEASE = {"id": 7, "tag_name": TAG, "draft": True, "target_commitish": COMMIT,
-           "html_url": f"https://github.com/o/r/releases/tag/{TAG}"}
+           "html_url": f"https://github.com/o/r/releases/tag/{TAG}",
+           "assets": [{"name": name, "state": "uploaded", "size": 10}
+                      for name in pipeline.required_assets("0.5.16", "preview")]}
 
 
 @pytest.fixture
@@ -216,6 +218,23 @@ def test_publish_rejects_unverified_draft(calls, monkeypatch, override) -> None:
     assert pipeline.stage_publish("0.5.16", "preview", True, commit=COMMIT) == 1
 
 
+@pytest.mark.parametrize("name", ["preview.yml", "Tether-0.5.16-win-x64.exe",
+                                  "Tether-node-runtime-0.5.16-linux-arm64.deb",
+                                  "Tether-0.5.16-linux-x86_64.AppImage", "tether-update.json"])
+def test_partial_upload_cannot_be_reused_or_published(calls, monkeypatch, name) -> None:
+    asset = next(a for a in RELEASE["assets"] if a["name"] == name)
+    monkeypatch.setitem(asset, "state", "starter")
+    assert STAGE_BUILD("0.5.16", "preview", "main", False, 0, 0) == 1
+    assert pipeline.stage_publish("0.5.16", "preview", True, commit=COMMIT) == 1
+    assert all(action[1] == "GET" for action in calls)
+
+
+def test_windows_linux_draft_cannot_be_reused_as_full_matrix(calls) -> None:
+    assert STAGE_BUILD("0.5.16", "preview", "main", False, 0, 0, include_macos=True) == 1
+    assert pipeline.stage_publish("0.5.16", "preview", True, commit=COMMIT, include_macos=True) == 1
+    assert all(action[1] == "GET" for action in calls)
+
+
 def test_build_reuses_existing_draft(calls, monkeypatch) -> None:
     monkeypatch.setattr(pipeline, "stage_build", STAGE_BUILD)
     assert pipeline.stage_build("0.5.16", "preview", "main", False, 0, 0) == 0
@@ -245,8 +264,23 @@ def test_build_polls_only_its_own_dispatch(calls, monkeypatch, run_id) -> None:
     assert len(observed) == (3 if run_id else 0)
 
 
-def test_state_file_flags_anomalies_only(calls) -> None:
-    pipeline._record("0.5.17", "build", "success", run_id=1)
+@pytest.mark.parametrize("result,assets,expected", [("success", True, 0), ("success", False, 1), ("skipped", True, 1)])
+def test_dispatch_requires_complete_upload(calls, monkeypatch, result, assets, expected):
+    listings = iter([[], [RELEASE if assets else dict(RELEASE, assets=[])]])
+    def request(method, path, body=None):
+        if method == "POST":
+            return 200, {"workflow_run_id": 17}
+        if path.endswith("/releases?per_page=100"):
+            return 200, next(listings)
+        return 200, {"id": 17, "status": "completed", "conclusion": result}
+
+    monkeypatch.setattr(pipeline, "_github", request)
+    assert STAGE_BUILD("0.5.16", "preview", "main", False, 0, 2) == expected
+
+
+@pytest.mark.parametrize("status", ["running", "existing", "success", "PUBLISH-OK", "already-public"])
+def test_state_file_flags_anomalies_only(calls, status) -> None:
+    pipeline._record("0.5.17", "build", status, run_id=1)
     path = Path(pipeline.ROOT) / ".scratch/release-run/0.5.17/state.json"
     assert json.loads(path.read_text(encoding="utf-8"))["anomaly"] is False
 
