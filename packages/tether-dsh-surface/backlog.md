@@ -1,4 +1,5 @@
 # tether-dsh-surface 变更记录
+- 2026-12-14 与 APP、节点及 DSH 插件同步至 1.0.5 候选版。
 - 2026-11-03：vendored `updater/tether/updates.py` 与主源码同步：`checkout_state()` 的 git 探针在 Windows 使用 `CREATE_NO_WINDOW`，禁止再出现黑色控制台闪窗。
 - 2026-10-30：0.2.27 热修版本元数据；本地 updater 继续携带 `dsh_restart.py`。
 - 2026-10-30：同步 `0.2.26` 候选；本地 updater 增加 `dsh_restart.py`。
