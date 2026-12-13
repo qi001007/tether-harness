@@ -1345,7 +1345,9 @@ def test_plugin_maps_zip_sources_to_existing_profile_packages(artifact_server: A
     result = manager.apply(prepared["prepared_id"])
 
     assert result["ok"] is True
-    assert result["restart_required"] is True
+    assert result["restart_required"] is False
+    assert result["restart_scheduled"] is False
+    assert manager.status()["restart_required"] is False
     assert json.loads((packages / "tether-dsh-plugin" / "package.json").read_text(encoding="utf-8"))["version"] == "0.2.1"
     assert "0.2.1" in (packages / "tether-dsh-client" / "lib" / "client.js").read_text(encoding="utf-8")
     assert json.loads((root / "version.json").read_text(encoding="utf-8"))["components"]["plugin"] == "0.2.0"
@@ -1353,7 +1355,7 @@ def test_plugin_maps_zip_sources_to_existing_profile_packages(artifact_server: A
     mirrored = json.loads((dsh_home / "storages" / "tether" / "updates" / "applied-plugin.json")
                           .read_text(encoding="utf-8"))
     assert mirrored["version"] == "0.2.1"
-    assert mirrored["restart_required"] is True
+    assert mirrored["restart_required"] is False
 
 
 @pytest.mark.parametrize("fail_source_write", [False, True])
@@ -1454,7 +1456,7 @@ def test_plugin_file_dependencies_update_source_and_profile_transactionally(
         return
 
     assert result["ok"] is True, result
-    assert result["restart_required"] is True
+    assert result["restart_required"] is False
     assert "0.2.10" in (source_packages / "dsh-plugin-tether-client" / "lib" / "client.js").read_text(encoding="utf-8")
     assert "0.2.10" in (packages / "tether-dsh-client" / "lib" / "client.js").read_text(encoding="utf-8")
     for source_name, package_name in package_names.items():

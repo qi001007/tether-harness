@@ -1115,7 +1115,8 @@ def test_remote_plugin_apply_refuses_when_no_profile_has_the_plugin(tmp_path, mo
 def test_remote_plugin_apply_uses_live_host_profile(tmp_path, monkeypatch):
     node = _node(tmp_path, monkeypatch)
     manager = FakeUpdateManager()
-    manager.apply = lambda _prepared_id: {"ok": True, "component": "plugin", "version": "0.2.2"}
+    manager.apply = lambda _prepared_id: {"ok": True, "component": "plugin", "version": "0.2.2",
+                                          "restart_required": False}
     node.update_managers["plugin"] = manager
     node.native_surface.active_profile = lambda: "work"
     node.dsh_sessions.list = lambda: []
@@ -1132,6 +1133,7 @@ def test_remote_plugin_apply_uses_live_host_profile(tmp_path, monkeypatch):
 
     assert manager.profile == "work"
     assert sent[0]["ok"] is True
+    assert sent[0]["restart_required"] is False
     node.store.db.close()
 
 

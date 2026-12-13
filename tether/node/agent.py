@@ -1246,7 +1246,7 @@ class Node:
                            and result.get("in_progress") is not True)
                 node_deferred = False
                 if applied and component == "plugin" and action == "apply":
-                    result["restart_required"] = True
+                    result.setdefault("restart_required", True)
                 rollback_node = action == "rollback" and component == "node" and applied
                 if rollback_node:
                     result["restart_required"] = True

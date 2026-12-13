@@ -3191,6 +3191,10 @@ class UpdateManager:
                 applied_record["download"] = record["download"]
             if dsh_pid:
                 applied_record["dsh_pid"] = dsh_pid
+            elif self.component == "plugin" and not retired_ui:
+                # A closed DSH has no old bundle in memory. Do not launch a
+                # desktop just to acknowledge files it will load on first use.
+                applied_record["restart_required"] = False
             if retired_ui:
                 applied_record.update(requires_host_restart=True, dsh_profile=self.profile)
             for path, content in (
@@ -3310,7 +3314,7 @@ class UpdateManager:
                     delay=delay, expect_plugin_version="" if retired_ui else expected_version, host_pid=dsh_pid)
             self._write_progress("installed", 100, expected_version)
             return {"ok": True, "component": self.component, "version": expected_version,
-                    "backup_dir": str(backup_dir), "restart_required": True,
+                    "backup_dir": str(backup_dir), "restart_required": applied_record["restart_required"],
                     "restart_scheduled": restart_scheduled,
                     **({"requires_host_restart": True} if retired_ui else {}),
                     **({"status": "awaiting_acceptance", "prepared_id": prepared_id,
