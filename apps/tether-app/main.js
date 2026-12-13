@@ -878,7 +878,8 @@ async function createWindow() {
     hub: !!supervisor.remoteUrl,
     connectionInfo: () => {
       const state = supervisor.snapshot()
-      return { serverUrl: state.remoteUrl || state.endpoints.api, lastProbe: state.lastProbe }
+      return { serverUrl: state.remoteUrl || state.endpoints.api, lastProbe: state.lastProbe,
+        localRequiresHub: !!supervisor.remoteUrl && supervisor.nodeMode === 'external' && !supervisor.hasLocalNodeApi() }
     },
     probeConnection: async () => {
       const state = await supervisor.probe()
@@ -1538,7 +1539,7 @@ async function openWorkbenchDeviceLogin({ writeResultToStdout = false, parent } 
       try {
         popup = await openAgentAuthorization({ BrowserWindow, session, dialog, shell, parent,
           dark: nativeTheme.shouldUseDarkColors, hubIssuer: env.TETHER_OIDC_ISSUER || DEFAULT_OIDC_ISSUER,
-          proxySettings: hubNetwork.windowProxySettings() }, login.verificationUri, { agentId: 'tether', onCancel: login.cancel })
+          proxySettings: hubNetwork.windowProxySettings(login.verificationUri) }, login.verificationUri, { agentId: 'tether', onCancel: login.cancel })
         if (settled) popup.close()
         else hubSignInPopup = popup
       } catch (error) { login.cancel(); throw error }

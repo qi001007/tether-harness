@@ -111,6 +111,9 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     // Device work and single-use exchanges have their own deadlines.
     // Give fleet snapshots more time to assemble sessions and runs.
     const headerTimeout = deviceRequest || !allowReplay ? 0 : (url.pathname === '/api/state' ? 8000 : 2000)
+    // The quick proxy check is too short for a cold TLS connection on Wi-Fi.
+    const authRead = url.pathname === '/api/auth/me' || url.pathname.endsWith('/.well-known/openid-configuration')
+    const directTimeout = authRead && headerTimeout ? 8000 : headerTimeout
     if (mode === 'proxy') return proxyFetch(input, options, headerTimeout)
     let route = routes.get(url.origin)
     if (!route) routes.set(url.origin, route = { directUntil: 0, probing: false })
@@ -122,7 +125,7 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
     if (cooldown && !probe) {
       try {
         if (!headerTimeout) return await fetchImpl(input, options)
-        return await fetchWithHeaderTimeout(fetchImpl, input, options, headerTimeout)
+        return await fetchWithHeaderTimeout(fetchImpl, input, options, directTimeout)
       } catch (error) {
         if (!isTransportError(error) || !replayable || probing || route.probing) throw error
         if (!allowReplay) {
@@ -148,14 +151,20 @@ function createHubNetwork({ rawEnv = process.env, getSession, fetchImpl = global
         log(allowReplay ? 'Hub network proxy failed; falling back to direct' : 'Hub network proxy failed; using direct for later requests')
       }
       if (!allowReplay) throw error
+      if (authRead && directTimeout) return fetchWithHeaderTimeout(fetchImpl, input, options, directTimeout)
       return fetchImpl(input, options)
     } finally {
       if (probe) route.probing = false
     }
   }
 
-  function windowProxySettings() {
+  function windowProxySettings(destination) {
     const currentProxy = refreshProxy()
+    // The sign-in window has a separate Electron session. Reuse the route
+    // chosen for this issuer, without changing the OS proxy or other sites.
+    if (mode === 'auto' && destination && routes.get(new URL(destination).origin)?.directUntil) {
+      return { mode: 'direct' }
+    }
     if (mode !== 'direct' && currentProxy) return { proxyRules: currentProxy, proxyBypassRules: '<local>' }
     return { mode: mode === 'direct' ? 'direct' : 'system' }
   }

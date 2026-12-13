@@ -405,7 +405,8 @@ test('legacy cookie auth probe treats redirects as unauthenticated without expos
   assert.match(legacyBinding, /workbenchLoginSession\.fetch\(new URL\('\/api\/auth\/identity\/bind'/)
   assert.match(validateControllerSession, /if \(!response\.ok\) \{[\s\S]*?return \{ authenticated: false, identityUnbound:/)
   assert.doesNotMatch(validateControllerSession, /throw new Error|Attempted to redirect/i)
-  assert.match(shared, /请使用 Casdoor 登录以读取 Hub 设备/)
+  assert.match(shared, /登录后即可连接工作区和其他设备/)
+  assert.match(main, /localRequiresHub: !!supervisor\.remoteUrl && supervisor\.nodeMode === 'external' && !supervisor\.hasLocalNodeApi\(\)/)
 })
 
 test('legacy cookie probe rejection returns unauthenticated without an error payload', () => {

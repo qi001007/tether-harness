@@ -337,15 +337,36 @@ def test_full_lifecycle_tri_surface_sync(tmp_path: Path, monkeypatch: pytest.Mon
         srv.close()
 
 
-def test_fresh_dsh_install_auto_installs_tether_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("profile", ["desktop", "web"])
+def test_fresh_dsh_install_auto_installs_tether_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile) -> None:
     exe = tmp_path / "DeepSeek Harness.exe"
     exe.write_bytes(b"MZ")
     desktop = DshDesktop(tmp_path / "data", dsh_home=tmp_path / "home")
     monkeypatch.setattr(desktop, "_run_installer", lambda *_a, **_kw: None)
-    monkeypatch.setattr(desktop, "status", lambda: {"installed": True, "running": False, "exe": str(exe)})
+    monkeypatch.setattr(desktop, "_find_exe", lambda: (exe, "test"))
+    monkeypatch.setattr(dsh_desktop.psutil, "process_iter", lambda *_: [])
+    monkeypatch.setattr(dsh_desktop.psutil, "pid_exists", lambda pid: pid == 444)
     plugin_installed = []
-    monkeypatch.setattr(dsh_plugin, "install", lambda d: plugin_installed.append(d.dsh_home) or {"ok": True})
-    desktop._apply_installer(tmp_path / "setup.exe")
+
+    def install(d, *, restart):
+        assert not restart
+        plugin_installed.append(d.dsh_home)
+        return {"packages": {"tether-dsh-surface": "1.0.4"}}
+
+    def spawn(current):
+        assert current["exe"] == str(exe)
+        desktop.descriptor.parent.mkdir(parents=True)
+        desktop.descriptor.write_text(json.dumps({
+            "pid": 444, "profile": profile, "plugin_version": "1.0.4",
+        }), encoding="utf-8")
+
+    monkeypatch.setattr(dsh_plugin, "install", install)
+    monkeypatch.setattr(desktop, "_spawn", spawn)
+    if profile == "desktop":
+        desktop._apply_installer(tmp_path / "setup.exe")
+    else:
+        with pytest.raises(dsh_desktop.DshError, match="插件"):
+            desktop._apply_installer(tmp_path / "setup.exe")
     assert plugin_installed == [desktop.dsh_home]
 
 

@@ -233,6 +233,7 @@ def test_stopped_upgrade_failure_recovers_original_host_or_requests_repair(tmp_p
         calls.append("spawn")
     monkeypatch.setattr(desktop, "_stop_upgrade_instance", lambda *_: calls.append("stop"))
     monkeypatch.setattr(desktop, "_run_installer", fail_install)
+    monkeypatch.setattr(desktop, "_running", lambda _: (False, 0))
     monkeypatch.setattr(desktop, "_spawn", spawn)
     desktop._apply_upgrade(feed, installer, installation, original, check_target)
     assert not desktop._state["installing"]
@@ -264,7 +265,10 @@ def test_slow_installer_remains_owned_until_exit(tmp_path, monkeypatch):
         desktop._run_installer(installer, directory)
 
 
-def test_cross_channel_upgrade_injects_plugin_before_reopen(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing_plugin,publishes,auto_start", [
+    (False, True, False), (True, True, False), (True, False, False), (False, True, True),
+])
+def test_cross_channel_upgrade_injects_plugin_before_reopen(tmp_path, monkeypatch, existing_plugin, publishes, auto_start):
     from tether.node import dsh_plugin
 
     exe = tmp_path / "selected install" / dsh_desktop.EXE_NAME
@@ -280,13 +284,33 @@ def test_cross_channel_upgrade_injects_plugin_before_reopen(tmp_path, monkeypatc
         "sha512": base64.b64encode(hashlib.sha512(installer.read_bytes()).digest()),
     }
     calls = []
+    clock = [0]
+    profile = desktop.dsh_home / "profiles" / "desktop"
+
+    def write_plugin():
+        profile.mkdir(parents=True, exist_ok=True)
+        dsh_plugin._prepare_profile_dependency(profile, tmp_path / "tether-dsh-plugin")
+        for name in dsh_plugin.PLUGIN_PACKAGES:
+            package = profile / "node_modules" / name
+            package.mkdir(parents=True)
+            (package / "package.json").write_text('{"version":"1.0.4"}', encoding="utf-8")
+
+    if existing_plugin:
+        write_plugin()
+    elif auto_start:
+        profile.mkdir(parents=True)
+        (profile / "package.json").write_text("{}", encoding="utf-8")
 
     def check_target(*, require_idle, after_restart=False):
         if require_idle:
             return original
         assert after_restart
-        if "spawn" not in calls:
+        if "spawn" not in calls or not publishes or clock[0] < 105:
             raise DshError("stopped")
+        desktop.descriptor.parent.mkdir(parents=True, exist_ok=True)
+        desktop.descriptor.write_text(json.dumps({
+            "pid": 4, "profile": "desktop", "plugin_version": "1.0.3" if clock[0] < 106 else "1.0.4",
+        }), encoding="utf-8")
         calls.append("session/list")
         return {**original, "pid": 4}
 
@@ -294,12 +318,16 @@ def test_cross_channel_upgrade_injects_plugin_before_reopen(tmp_path, monkeypatc
         assert directory == exe.parent
         write_desktop_install(exe, "0.2.2-rc.5", channel="stable")
         calls.append("installer")
+        if auto_start:
+            assert desktop._profile_surface_version() == "1.0.4"
+            calls.append("spawn")
 
     def fake_install_plugin(d, *, restart=True):
         assert d is desktop
-        assert restart is False
         calls.append("plugin_install")
-        return {"ok": True}
+        assert restart is False
+        write_plugin()
+        return {"ok": True, "packages": {"tether-dsh-surface": "1.0.4"}}
 
     def spawn(current):
         assert current["exe"] == str(exe)
@@ -307,17 +335,60 @@ def test_cross_channel_upgrade_injects_plugin_before_reopen(tmp_path, monkeypatc
 
     monkeypatch.setattr(desktop, "_stop_upgrade_instance", lambda *_: calls.append("stop"))
     monkeypatch.setattr(desktop, "_run_installer", run_installer)
+    monkeypatch.setattr(desktop, "_running", lambda _: ("spawn" in calls, 4 if "spawn" in calls else 0))
+    monkeypatch.setattr(dsh_plugin, "LOCAL_PACKAGES", tmp_path / "source")
     monkeypatch.setattr(dsh_plugin, "install", fake_install_plugin)
     monkeypatch.setattr(desktop, "_spawn", spawn)
+    monkeypatch.setattr(dsh_desktop.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(dsh_desktop.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
 
     desktop._apply_upgrade(feed, installer, installation, original, check_target)
 
-    assert calls == ["stop", "installer", "plugin_install", "spawn", "session/list"]
+    expected = ["stop", "installer"] + ([] if existing_plugin else ["plugin_install"]) + ["spawn"]
+    if auto_start:
+        expected = ["stop", "plugin_install", "installer", "spawn"]
+    assert calls == expected + (["session/list"] * 2 if publishes else [])
     assert desktop._state["installing"] is False
-    assert desktop._state["stage"] == "done"
     assert desktop._state["current_version"] == "0.2.2-rc.5"
     assert desktop._state["channel"] == "stable"
-    assert desktop._state["error"] == ""
+    if publishes:
+        assert desktop._state["stage"] == "done"
+        assert desktop._state["error"] == ""
+    else:
+        assert desktop._state["stage"] == "error"
+        assert "插件" in desktop._state["error"]
+
+
+def test_fresh_install_reports_plugin_failure_without_second_launch(tmp_path, monkeypatch):
+    from tether.node import dsh_plugin
+
+    desktop = DshDesktop(tmp_path / "data", dsh_home=tmp_path / "home")
+    monkeypatch.setattr(desktop, "_run_installer", lambda _: None)
+    monkeypatch.setattr(desktop, "status", lambda: {"installed": True, "running": False})
+    monkeypatch.setattr(desktop, "start", lambda: pytest.fail("插件失败后不能用启动代替成功"))
+
+    def fail_install(*args, **kwargs):
+        raise dsh_plugin.DshPluginError("插件启动失败", "dsh_plugin_descriptor_missing")
+
+    monkeypatch.setattr(dsh_plugin, "install", fail_install)
+    with pytest.raises(DshError, match="插件启动失败"):
+        desktop._apply_installer(tmp_path / "installer.exe")
+
+
+def test_start_reports_missing_plugin_without_stopping_an_existing_host(tmp_path, monkeypatch):
+    from tether.node import dsh_plugin
+
+    desktop = DshDesktop(tmp_path / "data", dsh_home=tmp_path / "home")
+    profile = desktop.dsh_home / "profiles" / "desktop"
+    profile.mkdir(parents=True)
+    (profile / "package.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(desktop, "_scan_status", lambda: {
+        "installed": True, "running": True, "pid": 444, "surface": False, "error": "",
+    })
+    monkeypatch.setattr(dsh_plugin, "install", lambda *_, **__: pytest.fail("已有宿主不能自动重装"))
+    result = desktop.start()
+    assert result["running"] and result["pid"] == 444
+    assert not result["surface"] and "插件" in result["error"]
 
 
 def test_status_self_heals_stale_repair_required_when_disk_has_valid_new_version(tmp_path, monkeypatch):
@@ -352,6 +423,32 @@ def test_status_self_heals_stale_repair_required_when_disk_has_valid_new_version
     assert persisted["error"] == ""
     assert persisted["current_version"] == "0.2.2-rc.5"
     assert persisted["channel"] == "stable"
+
+
+def test_upgrade_can_finish_late_only_with_matching_live_host_and_readable_sessions(tmp_path, monkeypatch):
+    from tether.node.dsh_rpc import DshRpcClient, DshRpcError
+
+    exe = tmp_path / dsh_desktop.EXE_NAME
+    write_desktop_install(exe, "0.3.0-rc.1", channel="stable")
+    desktop = DshDesktop(tmp_path / "data", dsh_home=tmp_path / "home")
+    desktop._write_state(stage="error", progress=98, current_version="0.3.0-rc.1",
+                         error="原安装路径和工作区的 DSH 会话读取尚未确认")
+    monkeypatch.setattr(desktop, "_descriptor_pid", lambda: 123)
+    monkeypatch.setattr(desktop, "upgrade_executable", lambda _: str(exe))
+    monkeypatch.setattr(desktop, "_profile_surface_version", lambda: "1.0.4")
+    desktop.descriptor.parent.mkdir(parents=True)
+    desktop.descriptor.write_text(json.dumps({"pid": 123, "profile": "desktop", "plugin_version": "1.0.4"}))
+
+    def unreadable(client):
+        raise DshRpcError("not ready", "host_unreachable")
+
+    monkeypatch.setattr(DshRpcClient, "list_sessions", unreadable)
+    desktop._reconcile_state(exe)
+    assert desktop._state["stage"] == "error"
+    monkeypatch.setattr(DshRpcClient, "list_sessions", lambda _: [])
+    desktop._reconcile_state(exe)
+    assert desktop._state["stage"] == "done" and desktop._state["progress"] == 100
+    assert not desktop._state["error"]
 
 
 def test_start_and_restart_repair_broken_plugin_before_launch(tmp_path, monkeypatch):

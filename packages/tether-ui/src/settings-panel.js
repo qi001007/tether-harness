@@ -1119,24 +1119,27 @@ export function createSettingsPanel(React) {
             style: secondary
           }, '打开 CodeG 设置'))))
     const dshKnown = !!(dsh && typeof dsh.installed === 'boolean')
+    const dshWaiting = !!dshBusy || !!dsh?.installing
     const dshStatus = dshKnown
-      ? (dsh.installing ? '安装中 ' + (Number(dsh.progress) || 0) + '%' : dsh.running ? '运行中' : dsh.installed ? '未启动' : '未安装')
+      ? (dsh.installing ? '安装中 ' + (Number(dsh.progress) || 0) + '%'
+        : dshBusy ? (dshBusy === 'dsh_install' && !dsh.installed ? '安装中' : '启动中')
+          : dsh.running && dsh.surface === false ? '工作区未就绪' : dsh.running ? '运行中' : dsh.installed ? '未启动' : '未安装')
       : '—'
     const dshValue = dshKnown
       ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 } },
         h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, dsh.version || '—'),
-        h('span', { style: { color: dsh.running ? success : mute, fontSize: 11, flex: '0 0 auto' } }, dshStatus))
+        h('span', { role: 'status', style: { color: dsh.running && dsh.surface !== false && !dshWaiting ? success : mute, fontSize: 11, flex: '0 0 auto' } }, dshStatus))
       : '—'
-    const dshAction = dshKnown && !dsh.running
+    const dshAction = dshKnown && (!dsh.running || dshWaiting)
       ? h('button', {
         type: 'button', onClick: dsh.installed ? onDshStart : onDshInstall,
-        disabled: !!dshBusy || !!dsh.installing,
-        style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6, opacity: dshBusy || dsh.installing ? 0.5 : 1, cursor: dshBusy || dsh.installing ? 'default' : 'pointer' }
+        disabled: dshWaiting,
+        style: { ...secondary, display: 'inline-flex', alignItems: 'center', gap: 6, opacity: dshWaiting ? 0.5 : 1, cursor: dshWaiting ? 'default' : 'pointer' }
       },
-        dshBusy || dsh.installing
+        dshWaiting
           ? h('span', { className: 'tether-spin', style: { display: 'grid', placeItems: 'center' } }, Glyph ? h(Glyph, { name: 'refresh', size: 14 }) : null)
           : Glyph ? h(Glyph, { name: dsh.installed ? 'arrowUp' : 'download', size: 14 }) : null,
-        dsh.installing ? '安装中 ' + (Number(dsh.progress) || 0) + '%' : dsh.installed ? '启动 DSH' : '安装 DSH')
+        dsh.installed ? '启动 DSH' : '安装 DSH')
       : null
     const deviceSection = h('div', { style: { display: 'grid', gap: 12 } },
       card([

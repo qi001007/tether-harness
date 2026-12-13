@@ -174,7 +174,8 @@ def _tree_digest(root: Path, *, dirs: tuple[str, ...] | None = None) -> str:
         for current, dirnames, filenames in os.walk(base):
             dirnames[:] = sorted(d for d in dirnames if d not in _IGNORE_NAMES and not d.startswith(".tether-sync-tmp-"))
             for filename in sorted(filenames):
-                if filename in _IGNORE_NAMES:
+                # Repository notes aren't shipped by DSH's package manager.
+                if filename in _IGNORE_NAMES or filename in ("backlog.md", "description.md"):
                     continue
                 files.append(Path(current) / filename)
         for file_path in files:

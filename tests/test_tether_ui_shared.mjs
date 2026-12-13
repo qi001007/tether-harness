@@ -1129,6 +1129,8 @@ test('Hub outage keeps only the local device available without inventing Hub ide
   assert.equal(fallback.user, null)
   assert.equal(fallback.hubUnavailable, true)
   assert.equal(hubUnavailableLocalState({ devices: [{ device_id: 'DEVICE-REMOTE' }] }, 'DEVICE-LOCAL'), null)
+  assert.equal(hubUnavailableLocalState(null, 'LAPTOP-01', 'Windows', true), null,
+    'an unpaired external Node cannot advertise an offline local surface')
   assert.equal(deviceAfterLocalIdentity('', 'DEVICE-LOCAL', false, undefined), 'DEVICE-LOCAL')
 })
 
@@ -1144,7 +1146,8 @@ test('auth status retries back off to a five-minute ceiling and reset on recover
 test('SurfaceDeck mounts only the local target while Hub authentication is unavailable', () => {
   assert.match(shared, /function SurfaceDeck\(\{[^}]*localOnly = false[^}]*\}\)/)
   assert.match(shared, /const mountedIds = localOnly \? \[localDeviceId\]/)
-  assert.match(shared, /const deviceSnapshot = state \|\| hubUnavailableLocalState\(state, appLocalDevice, desktopPlatform\)/)
+  assert.match(shared, /const deviceSnapshot = state \|\| hubUnavailableLocalState\(state, appLocalDevice, desktopPlatform, localRequiresHub\)/)
+  assert.match(shared, /localOnly: !!deviceSnapshot\?\.hubUnavailable/)
   assert.match(shared, /!deviceSnapshot \? h\('div'/)
   assert.match(shared, /if \(localOnly\) \{\s*return [^\n]+code: 'surface_error'/)
 })

@@ -176872,23 +176872,24 @@ function createSettingsPanel(React6) {
       )
     );
     const dshKnown = !!(dsh && typeof dsh.installed === "boolean");
-    const dshStatus = dshKnown ? dsh.installing ? "\u5B89\u88C5\u4E2D " + (Number(dsh.progress) || 0) + "%" : dsh.running ? "\u8FD0\u884C\u4E2D" : dsh.installed ? "\u672A\u542F\u52A8" : "\u672A\u5B89\u88C5" : "\u2014";
+    const dshWaiting = !!dshBusy || !!dsh?.installing;
+    const dshStatus = dshKnown ? dsh.installing ? "\u5B89\u88C5\u4E2D " + (Number(dsh.progress) || 0) + "%" : dshBusy ? dshBusy === "dsh_install" && !dsh.installed ? "\u5B89\u88C5\u4E2D" : "\u542F\u52A8\u4E2D" : dsh.running && dsh.surface === false ? "\u5DE5\u4F5C\u533A\u672A\u5C31\u7EEA" : dsh.running ? "\u8FD0\u884C\u4E2D" : dsh.installed ? "\u672A\u542F\u52A8" : "\u672A\u5B89\u88C5" : "\u2014";
     const dshValue = dshKnown ? h3(
       "span",
       { style: { display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 } },
       h3("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, dsh.version || "\u2014"),
-      h3("span", { style: { color: dsh.running ? success : mute, fontSize: 11, flex: "0 0 auto" } }, dshStatus)
+      h3("span", { role: "status", style: { color: dsh.running && dsh.surface !== false && !dshWaiting ? success : mute, fontSize: 11, flex: "0 0 auto" } }, dshStatus)
     ) : "\u2014";
-    const dshAction = dshKnown && !dsh.running ? h3(
+    const dshAction = dshKnown && (!dsh.running || dshWaiting) ? h3(
       "button",
       {
         type: "button",
         onClick: dsh.installed ? onDshStart : onDshInstall,
-        disabled: !!dshBusy || !!dsh.installing,
-        style: { ...secondary, display: "inline-flex", alignItems: "center", gap: 6, opacity: dshBusy || dsh.installing ? 0.5 : 1, cursor: dshBusy || dsh.installing ? "default" : "pointer" }
+        disabled: dshWaiting,
+        style: { ...secondary, display: "inline-flex", alignItems: "center", gap: 6, opacity: dshWaiting ? 0.5 : 1, cursor: dshWaiting ? "default" : "pointer" }
       },
-      dshBusy || dsh.installing ? h3("span", { className: "tether-spin", style: { display: "grid", placeItems: "center" } }, Glyph ? h3(Glyph, { name: "refresh", size: 14 }) : null) : Glyph ? h3(Glyph, { name: dsh.installed ? "arrowUp" : "download", size: 14 }) : null,
-      dsh.installing ? "\u5B89\u88C5\u4E2D " + (Number(dsh.progress) || 0) + "%" : dsh.installed ? "\u542F\u52A8 DSH" : "\u5B89\u88C5 DSH"
+      dshWaiting ? h3("span", { className: "tether-spin", style: { display: "grid", placeItems: "center" } }, Glyph ? h3(Glyph, { name: "refresh", size: 14 }) : null) : Glyph ? h3(Glyph, { name: dsh.installed ? "arrowUp" : "download", size: 14 }) : null,
+      dsh.installed ? "\u542F\u52A8 DSH" : "\u5B89\u88C5 DSH"
     ) : null;
     const deviceSection = h3(
       "div",
@@ -204911,8 +204912,8 @@ function resolveLoadedDevice({ current: current2, savedDeviceId, scopeChanged, l
   const deviceId = localPick || online && online.device_id || ((list2[0] || {}).device_id || "");
   return { deviceId, manuallySelected: false };
 }
-function hubUnavailableLocalState(current2, localDeviceId, platform3 = "") {
-  if (!localDeviceId || current2 && Array.isArray(current2.devices)) return null;
+function hubUnavailableLocalState(current2, localDeviceId, platform3 = "", localRequiresHub = false) {
+  if (!localDeviceId || localRequiresHub || current2 && Array.isArray(current2.devices)) return null;
   return {
     devices: [{
       device_id: localDeviceId,
@@ -206591,6 +206592,14 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       .tether-num { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1; }
       .tether-spin { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
       .tether-spin > svg { display: block; transform-box: view-box; transform-origin: 50% 50%; animation: tether-refresh-rotate .8s linear infinite; }
+      .tether-dsh-wait { position: absolute; inset: 0; z-index: 6; display: grid; place-items: center; background: color-mix(in srgb, var(--tether-workbench-bg) 88%, transparent); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--tether-duration-fast) var(--tether-ease), visibility 0s var(--tether-duration-fast); }
+      .tether-dsh-wait[data-active=true] { opacity: 1; visibility: inherit; pointer-events: auto; transition-delay: 0s; }
+      .tether-dsh-wait > div { position: relative; display: flex; align-items: center; gap: 12px; padding: 16px 20px 20px; border-radius: var(--tether-radius-md); font-size: 13px; transform: translateY(4px); transition: transform var(--tether-duration-normal) var(--tether-ease); }
+      .tether-dsh-wait[data-active=true] > div { transform: translateY(0); }
+      .tether-dsh-wait [role=status]::before { content: ''; position: absolute; inset: auto 20px 9px; height: 2px; border-radius: 2px; background: currentColor; opacity: .08; }
+      .tether-dsh-wait [role=status]::after { content: ''; position: absolute; bottom: 9px; left: 20px; height: 2px; width: calc((100% - 40px) / 3); border-radius: 2px; background: var(--dsw-alias-state-business-primary, currentColor); opacity: .65; animation: tether-dsh-travel 1.2s ease-in-out infinite alternate; }
+      @keyframes tether-dsh-travel { to { transform: translateX(200%); } }
+      @media (prefers-reduced-motion: reduce) { .tether-dsh-wait, .tether-dsh-wait > div { transition: none; transform: none; } .tether-dsh-wait [role=status]::after { animation: none; display: none; } }
       @keyframes tether-refresh-rotate { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
       @keyframes tether-view-enter { from { opacity: 0; transform: translate3d(0, 6px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
       .tether-view-enter { animation: tether-view-enter 180ms var(--tether-ease) both; }
@@ -208576,7 +208585,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       const timer = setTimeout(() => setOfflineTick((value) => value + 1), 2e4);
       return () => clearTimeout(timer);
     }, [online, state.status, state.localDirect, isLocalAppHost, deviceId]);
-    const currentState = keepDuringTransientOffline ? state : nativeSurfaceStateForDevice(state, deviceId, online);
+    const currentState = keepDuringTransientOffline && state.deviceId === deviceId ? state : nativeSurfaceStateForDevice(state, deviceId, online);
     const effectiveOnline = keepDuringTransientOffline;
     const retryCountRef = React6.useRef(0);
     const descriptorRetryCountRef = React6.useRef(0);
@@ -209208,7 +209217,13 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       }
       setState({ deviceId, status: "loading", url: "" });
       const descriptorStartedAt = performance.now();
+      const descriptorTimer = setTimeout(() => {
+        current2 = false;
+        controller.abort();
+        setState({ deviceId, status: "error", url: "", message: "\u8FDE\u63A5 DSH \u5DE5\u4F5C\u533A\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002" });
+      }, NATIVE_SURFACE_DOCUMENT_TIMEOUT_MS);
       fetchSurfaceDescriptor(deviceId, controller.signal).then(async ({ response, data }) => {
+        if (!current2) return;
         reportNativeSurfaceTiming("descriptor", descriptorStartedAt);
         if (data && data.local) {
           if (current2) setState({ deviceId, status: "local", url: "", pid: 0 });
@@ -209331,9 +209346,10 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           return;
         }
         setState({ deviceId, status: "error", url: "", message: error.message, code: error.surfaceCode || "" });
-      });
+      }).finally(() => clearTimeout(descriptorTimer));
       return () => {
         current2 = false;
+        clearTimeout(descriptorTimer);
         controller.abort();
       };
     }, [deviceId, online, canLoadSurface, attempt, localDeviceId, surfaceSourceKey, authReady, localOnly]);
@@ -209493,7 +209509,6 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       styleRepairRef.current = false;
       setStyleBroken(false);
       setSlow(false);
-      setDshError("");
       setDshActionError("");
       dshAutoCheckedKeyRef.current = "";
       setDesktopUpgrade((prev) => prev && prev.device_id === deviceId && (prev.stage === "repair_required" || prev.error) ? { ...prev, stage: "", error: "" } : prev);
@@ -209526,11 +209541,12 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     const dshRestartPidRef = React6.useRef(0);
     const dshAwaitingDescriptorRef = React6.useRef(false);
     const dshAutoRepairRef = React6.useRef(false);
+    const dshActionRef = React6.useRef(null);
     const styleRepairRef = React6.useRef(false);
     const [dsh, setDsh] = React6.useState(null);
     const [dshBusy, setDshBusy] = React6.useState("");
+    const [desktopUpgrade, setDesktopUpgrade] = React6.useState(null);
     const dshWatch = visible && effectiveOnline;
-    const [dshError, setDshError] = React6.useState("");
     const [dshActionError, setDshActionError] = React6.useState("");
     const [dshWeb, setDshWeb] = React6.useState(null);
     const [dshWebBusy, setDshWebBusy] = React6.useState("");
@@ -209578,11 +209594,16 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       setState({ deviceId, status: "error", url: "", code: "descriptor_missing", message: "DSH \u672A\u542F\u52A8" });
     };
     React6.useEffect(() => {
+      setDsh(null);
+      setDshWeb(null);
+      setDshBusy("");
+      setDshWebBusy("");
       setDshActionError("");
-      setDshError("");
+      dshAwaitingDescriptorRef.current = false;
       dshPendingAutoOpenRef.current = false;
       clearNativeGuestTimer();
       return () => {
+        dshActionRef.current = null;
         clearNativeGuestTimer();
       };
     }, [deviceId]);
@@ -209626,12 +209647,10 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     const openWorkbenchDsh = async () => {
       if (!deviceId || !host.workbench || !host.workbench.open) return;
       setDshActionError("");
-      setDshError("");
       setDshWebBusy("open");
       try {
         const service = await host.workbench.open(deviceId, "dsh");
         if (service?.starting) {
-          setDshBusy("dsh_start");
           dshAwaitingDescriptorRef.current = true;
           retryDocument();
           return;
@@ -209701,79 +209720,117 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       });
       return void 0;
     }, [deviceId, currentState.mesh, currentState.fromWorkbenchOpen, currentState.serviceId, currentState.grantId, visible]);
+    const beginDshAction = (action, pending2 = true) => {
+      const operation = { action, pending: pending2 };
+      dshActionRef.current = operation;
+      dshAwaitingDescriptorRef.current = false;
+      dshRestartPidRef.current = Number(dsh?.pid) || 0;
+      setDshActionError("");
+      setDshBusy(action);
+      return operation;
+    };
+    const finishDshAction = (error = "") => {
+      const action = dshActionRef.current?.action;
+      dshActionRef.current = null;
+      setDshBusy("");
+      if (action === "apply" || action === "prepare") {
+        setDesktopUpgrade((prev) => prev && { ...prev, pending: "", installing: false, error });
+      }
+      if (error && action !== "prepare") setDshActionError(error);
+    };
+    const pluginJobRef = React6.useRef("");
     React6.useEffect(() => {
-      if (!dshWatch && !dshRelevant) {
+      if (typeof window === "undefined" || !window.addEventListener) return void 0;
+      const onDshAction = ({ detail }) => {
+        if (!detail || detail.deviceId !== deviceId || !authReady) return;
+        const { action, jobId, status: status2 } = detail;
+        if (jobId && pluginJobRef.current === jobId) {
+          const active2 = dshActionRef.current;
+          if (active2?.jobId === jobId) {
+            if (status2 === "done") active2.done = true;
+            else if (["error", "failed", "cancelled"].includes(status2)) finishDshAction("DSH \u63D2\u4EF6\u66F4\u65B0\u672A\u5B8C\u6210\uFF0C\u8BF7\u68C0\u67E5\u66F4\u65B0\u72B6\u6001\u3002");
+          }
+          return;
+        }
+        if (dshActionRef.current || !["plugin", "dsh_start", "dsh_install"].includes(action)) return;
+        if (action === "plugin") {
+          if (!jobId || !["restarting", "waiting_reconnect", "done"].includes(status2)) return;
+          pluginJobRef.current = jobId;
+        }
+        setDsh(null);
+        const operation = beginDshAction(action, false);
+        operation.jobId = jobId;
+        operation.done = status2 === "done";
+      };
+      window.addEventListener("tether-dsh-action", onDshAction);
+      return () => window.removeEventListener("tether-dsh-action", onDshAction);
+    }, [deviceId, authReady, dsh?.pid]);
+    React6.useEffect(() => {
+      if (!dshBusy) return void 0;
+      const timer = setTimeout(() => {
+        finishDshAction(dshBusy === "prepare" ? "\u4E0B\u8F7D DSH \u66F4\u65B0\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002" : dshBusy === "apply" ? "\u7B49\u5F85\u65B0\u7248 DSH \u5DE5\u4F5C\u533A\u5C31\u7EEA\u8D85\u65F6\uFF0C\u8BF7\u91CD\u65B0\u8FDE\u63A5\u3002" : "\u7B49\u5F85 DSH \u5DE5\u4F5C\u533A\u5C31\u7EEA\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+      }, ["prepare", "apply", "dsh_install"].includes(dshBusy) ? 18e4 : 9e4);
+      return () => clearTimeout(timer);
+    }, [deviceId, dshBusy, dsh?.stage, dsh?.progress]);
+    React6.useEffect(() => {
+      if (!dshWatch && !dshRelevant && !dshBusy) {
         setDsh(null);
         return void 0;
       }
       let alive = true;
+      let loading = false;
       const load3 = async () => {
+        if (loading || dshActionRef.current?.pending) return;
+        loading = true;
         try {
           const data = await post("/api/devices/" + encodeURIComponent(deviceId) + "/fs/dsh_status", {});
           if (alive) setDsh(data);
-        } catch (_2) {
+        } catch (error) {
+          if (alive && dshBusy && [401, 403, 404].includes(error.status)) finishDshAction(error.message);
+        } finally {
+          loading = false;
         }
       };
       void load3();
-      const timer = setInterval(load3, dshBusy ? 2500 : dsh && (dsh.installing || dsh.running && !dsh.surface) ? 2500 : 8e3);
+      const timer = setInterval(load3, dshBusy || dshRelevant || dsh?.installing ? 2e3 : 8e3);
       return () => {
         alive = false;
         clearInterval(timer);
       };
-    }, [dshWatch, dshRelevant, deviceId, dshBusy, !!(dsh && dsh.installing)]);
+    }, [dshWatch, dshRelevant, deviceId, dshBusy, !!dsh?.installing]);
     React6.useEffect(() => {
-      if (!dshBusy) return;
-      if (dshAwaitingDescriptorRef.current && currentState.status === "error") {
-        dshAwaitingDescriptorRef.current = false;
-        if (currentState.code !== "descriptor_missing") setDshError(currentState.message || "\u539F\u751F\u5DE5\u4F5C\u533A\u8FDE\u63A5\u5931\u8D25");
-        setDshBusy("");
+      const operation = dshActionRef.current;
+      if (!dsh || !operation || operation.pending || operation.action !== dshBusy) return;
+      const upgrading = dshBusy === "apply" || dshBusy === "prepare";
+      if (upgrading) {
+        setDesktopUpgrade((prev) => ({ ...prev, ...dsh, device_id: deviceId, pending: "" }));
+      }
+      if (dsh.installing) return;
+      if (dsh.error || ["error", "repair_required"].includes(dsh.stage)) {
+        finishDshAction(dsh.error || "DSH \u5DE5\u4F5C\u533A\u9700\u8981\u4FEE\u590D\u3002");
         return;
       }
-      if (dshBusy === "dsh_restart" || dshBusy === "dsh_install_plugin") {
-        if (dsh && dsh.running && dsh.pid && dsh.pid !== dshRestartPidRef.current) {
-          setDshBusy("");
-          setDshError("");
-          styleRepairRef.current = false;
-          setStyleBroken(false);
-          retryDocument();
-          return;
-        }
-      } else if (dsh && dsh.running && dsh.surface && ["document-loaded", "local", "native-document-loaded"].includes(currentState.status)) {
-        dshAwaitingDescriptorRef.current = false;
-        setDshBusy("");
-        setDshError("");
+      if (dshBusy === "prepare") {
+        if (dsh.stage === "upgrade_ready") finishDshAction();
         return;
       }
-      if (dsh && dsh.error) {
-        setDshError(dsh.error);
-        setDshBusy("");
-      }
-    }, [dsh, dshBusy, currentState.status]);
-    const dshPluginMissing = !!dsh && dsh.installed !== false && dsh.running === true && (dsh.surface === false || dshRelevant && currentState.code === "descriptor_missing");
-    const dshActionBusy = dshBusy === "dsh_start" || dshBusy === "dsh_install" || dshBusy === "dsh_restart" || dshBusy === "dsh_install_plugin";
+      if (!dsh.running || !dsh.surface) return;
+      if (dshBusy === "plugin" && !operation.done && (!dshRestartPidRef.current || Number(dsh.pid) === dshRestartPidRef.current)) return;
+      if (dshBusy === "apply" && (dsh.stage !== "done" || operation.version && (dsh.current_version || dsh.version) !== operation.version)) return;
+      if (["dsh_restart", "dsh_install_plugin"].includes(dshBusy) && dshRestartPidRef.current && (!dsh.pid || Number(dsh.pid) === dshRestartPidRef.current)) return;
+      finishDshAction();
+      dshAwaitingDescriptorRef.current = true;
+      retryDocument();
+    }, [deviceId, dsh, dshBusy]);
     const runDsh = async (action) => {
-      setDshError("");
-      setDshActionError("");
-      setDshBusy(action);
-      dshAwaitingDescriptorRef.current = false;
-      if (action === "dsh_restart" || action === "dsh_install_plugin") {
-        dshRestartPidRef.current = Number(dsh && dsh.pid) || 0;
-      }
+      const operation = beginDshAction(action);
       try {
         const result = await post("/api/devices/" + encodeURIComponent(deviceId) + "/fs/" + action, {});
-        if (result) {
-          setDsh(result);
-          if (result.error) {
-            setDshActionError(String(result.error));
-            setDshBusy("");
-          } else if (action === "dsh_start" || action === "dsh_install") {
-            dshAwaitingDescriptorRef.current = true;
-            retryDocument();
-          }
-        }
+        if (dshActionRef.current !== operation) return;
+        operation.pending = false;
+        setDsh(result);
       } catch (error) {
-        setDshActionError(error.message || "\u64CD\u4F5C\u5931\u8D25");
-        setDshBusy("");
+        if (dshActionRef.current === operation) finishDshAction(error.message || "\u64CD\u4F5C\u5931\u8D25");
       }
     };
     const isLocalTargetDevice = !!(localDeviceId && deviceId === localDeviceId);
@@ -209827,15 +209884,36 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         unsubscribe?.();
       };
     }, [deviceId, visible, dsh?.pid]);
-    const dshSurfaceMissing = !!dshRelevant && !!dsh && dsh.running === true && currentState.code === "descriptor_missing";
-    const message = currentState.status === "error" && dshRelevant && dsh ? dshWebActive ? "DSH \u5DF2\u5C31\u7EEA" : dsh.installed === false ? "DSH \u672A\u5B89\u88C5" : dsh.running ? dshBusy === "dsh_install_plugin" ? "\u6B63\u5728\u4FEE\u590D\u5DE5\u4F5C\u533A\u2026" : dshSurfaceMissing ? "DSH \u5DE5\u4F5C\u533A\u7EC4\u4EF6\u672A\u5C31\u7EEA" : currentState.message : "DSH \u672A\u542F\u52A8" : currentState.status === "loading" ? currentState.message || "\u6B63\u5728\u8FDE\u63A5 DSH\u2026" : currentState.status === "local" ? "\u5F53\u524D\u5DF2\u5728 DSH \u4E2D" : currentState.status === "offline" ? "\u8BBE\u5907\u79BB\u7EBF" : currentState.status === "no-device" ? "\u8BF7\u9009\u62E9\u8BBE\u5907" : currentState.status === "error" ? currentState.message : "";
-    const dshRunning = !!(dsh && dsh.running) || dshWebActive;
-    const dshStarting = dshActionBusy || !!(dsh && dsh.installing) || dshWebBusy === "open" || dshWebBusy === "start" || dshWebBusy === "install" || !!(dshWeb && dshWeb.installing) || dshPendingAutoOpenRef.current || dshRunning && ["loading", "document-loading"].includes(currentState.status);
-    const dshStartingLabel = dshBusy === "dsh_install" || dsh && dsh.installing ? "\u6B63\u5728\u5B89\u88C5\u2026" : dshBusy === "dsh_restart" ? "\u6B63\u5728\u91CD\u542F\u2026" : dshBusy === "dsh_install_plugin" ? "\u6B63\u5728\u4FEE\u590D\u2026" : dshRunning && !dshWebBusy && !(dshWeb && dshWeb.installing) ? "\u6B63\u5728\u8FDE\u63A5\u2026" : "\u6B63\u5728\u542F\u52A8\u2026";
-    const dshStalled = !dshStarting && dshRunning && !dshWebActive && (currentState.status === "error" || dshSurfaceMissing);
-    const dshStopped = dshWatch && !!dsh && dsh.running === false && !dshWebActive;
+    const dshSurfaceMissing = dshRelevant && dsh?.running && currentState.code === "descriptor_missing";
+    const dshStopped = dshWatch && dsh?.running === false && !dshWebActive && !dshBusy;
     const dshSurfaceError = dshRelevant || dshStopped;
-    const dshDetecting = dshWatch && !dsh && !dshWeb && currentState.status === "error";
+    const dshStalled = dshRelevant && (dsh?.running || dshWebActive);
+    const dshDetecting = dshRelevant && dshWatch && !dsh && !dshWeb;
+    const dshLoading = ["loading", "document-loading", "native-document-loading"].includes(currentState.status);
+    const dshLoaded = ["local", "document-loaded", "native-document-loaded"].includes(currentState.status);
+    const dshWebStarting = !dshLoaded && (dshWebBusy === "open" || dshPendingAutoOpenRef.current || dshWeb?.installing);
+    const dshComponentWait = !dshBusy && !dshActionError && !dsh?.error && (dshDetecting || dshStalled && ["descriptor_missing", "host_unreachable"].includes(currentState.code));
+    const [waitExpired, setWaitExpired] = React6.useState(false);
+    const passiveWaitMs = dshBusy || dshLoaded ? 0 : dshWebStarting || dsh?.installing ? 9e4 : dshComponentWait ? 12e3 : 0;
+    React6.useEffect(() => {
+      setWaitExpired(false);
+      if (!passiveWaitMs) return void 0;
+      const timer = setTimeout(() => {
+        dshPendingAutoOpenRef.current = false;
+        setWaitExpired(true);
+      }, passiveWaitMs);
+      return () => clearTimeout(timer);
+    }, [deviceId, passiveWaitMs]);
+    React6.useEffect(() => {
+      if (dshLoaded) dshAwaitingDescriptorRef.current = false;
+      if (!visible || !online || !dshComponentWait || dshAwaitingDescriptorRef.current) return;
+      if (!(dsh?.running && dsh.surface && !dsh.installing) && dshWeb?.state !== "ready") return;
+      dshAwaitingDescriptorRef.current = true;
+      retryDocument();
+    }, [deviceId, visible, online, dshComponentWait, dshLoaded, dsh?.running, dsh?.surface, dsh?.installing, dshWeb?.state]);
+    const message = currentState.status === "local" ? "\u5F53\u524D\u5DF2\u5728 DSH \u4E2D" : currentState.status === "offline" ? "\u8BBE\u5907\u79BB\u7EBF" : currentState.status === "no-device" ? "\u8BF7\u9009\u62E9\u8BBE\u5907" : currentState.status === "error" ? currentState.message : "";
+    const dshStarting = dshBusy && dshBusy !== "prepare" || dshLoading && !dshStopped || passiveWaitMs && !waitExpired;
+    const dshStartingLabel = dshBusy === "apply" ? dsh?.stage === "install" ? "\u6B63\u5728\u5B89\u88C5 DSH \u66F4\u65B0\u2026" : "\u6B63\u5728\u66F4\u65B0\u5E76\u91CD\u542F DSH\u2026" : dshBusy === "plugin" ? "\u6B63\u5728\u66F4\u65B0 DSH \u63D2\u4EF6\u2026" : dshBusy === "dsh_restart" ? "\u6B63\u5728\u91CD\u542F DSH\u2026" : dshBusy === "dsh_install_plugin" ? "\u6B63\u5728\u4FEE\u590D\u5DE5\u4F5C\u533A\u2026" : dshBusy === "dsh_install" || dsh?.installing ? "\u6B63\u5728\u5B89\u88C5 DSH\u2026" : dshWebStarting || dshBusy === "dsh_start" ? "\u6B63\u5728\u542F\u52A8 DSH\u2026" : dshComponentWait ? "\u6B63\u5728\u7B49\u5F85\u5DE5\u4F5C\u533A\u5C31\u7EEA\u2026" : "\u6B63\u5728\u8FDE\u63A5 DSH\u2026";
     const onNativeGuest = (guest) => {
       nativeGuestRef.current = guest;
       bindDshGuestFlowInjection(guest);
@@ -210030,7 +210108,6 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     const accountBridge = typeof window !== "undefined" ? window.tetherApp : void 0;
     const [dshLoginBusy, setDshLoginBusy] = React6.useState(false);
     const [dshLoginError, setDshLoginError] = React6.useState("");
-    const [desktopUpgrade, setDesktopUpgrade] = React6.useState(null);
     const loginScope = React6.useRef(null);
     const grantId = currentState.grantId;
     React6.useEffect(() => {
@@ -210076,7 +210153,9 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       if (silent && (dshUpgradeStageRef.current === "upgrade_ready" || dshUpgradeStageRef.current === "installing")) return;
       const scope = loginScope.current;
       const instance = currentState.accountInstance;
-      if (!scope || !instance) return;
+      if (!scope || !instance || dshActionRef.current) return;
+      const operation = action === "check" ? null : beginDshAction(action);
+      if (operation) operation.version = desktopUpgrade?.candidate_version;
       setDesktopUpgrade((prev) => {
         const base = action === "check" ? { ...prev?.device_id === deviceId ? prev : {}, device_id: deviceId } : prev || { device_id: deviceId };
         return { ...base, pending: silent ? "" : action, ...silent ? {} : { error: "" } };
@@ -210087,10 +210166,21 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           instance,
           candidate_version: desktopUpgrade?.candidate_version
         });
-        if (scope === loginScope.current) {
-          setDesktopUpgrade((prev) => ({ ...prev?.device_id === deviceId ? prev : {}, device_id: deviceId, ...result, pending: "", error: "" }));
+        if (operation) {
+          if (operation !== dshActionRef.current) return;
+          operation.pending = false;
+          setDsh(result);
+        } else if (scope === loginScope.current && !dshActionRef.current) {
+          if (result.installing) {
+            const phase = !result.candidate_version ? "dsh_install" : result.stage === "download" ? "prepare" : "apply";
+            beginDshAction(phase, false).version = result.candidate_version;
+            setDsh(result);
+          }
+          setDesktopUpgrade({ ...result, device_id: deviceId, pending: "", error: result.error || "" });
         }
       } catch (error) {
+        if (operation && operation !== dshActionRef.current) return;
+        if (operation) finishDshAction();
         if (scope === loginScope.current && !silent) {
           setDesktopUpgrade((prev) => ({
             ...prev?.device_id === deviceId ? prev : { device_id: deviceId },
@@ -210121,34 +210211,6 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         return { ...prev, stage: "", error: "", current_version: dsh.version || prev.current_version };
       });
     }, [deviceId, dsh?.device_id, dsh?.installing, dsh?.error, dsh?.stage, dsh?.version]);
-    React6.useEffect(() => {
-      if (desktopUpgrade?.device_id !== deviceId || !desktopUpgrade.installing || !visible || !online) return void 0;
-      let active2 = true;
-      let timer;
-      const poll = async () => {
-        try {
-          const result = await post("/api/devices/" + encodeURIComponent(deviceId) + "/fs/dsh_status", {});
-          if (!active2) return;
-          setDesktopUpgrade((previous) => ({ ...previous, ...result }));
-          if (result.installing) timer = setTimeout(poll, 2e3);
-          else if (result.stage === "done") {
-            dshAutoCheckedKeyRef.current = "";
-            retryDocument();
-          }
-        } catch (_2) {
-          if (active2) setDesktopUpgrade((previous) => ({
-            ...previous,
-            installing: false,
-            error: "\u672A\u80FD\u8BFB\u53D6\u76EE\u6807\u5347\u7EA7\u72B6\u6001\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5\u3002"
-          }));
-        }
-      };
-      timer = setTimeout(poll, 2e3);
-      return () => {
-        active2 = false;
-        clearTimeout(timer);
-      };
-    }, [desktopUpgrade?.installing, visible, online, deviceId]);
     const floatBtnStyle = {
       height: 28,
       padding: "0 10px",
@@ -210371,11 +210433,45 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         }
       }, h3(Glyph, { name: "close", size: 12 })) : null
     ) : null;
+    const activeDshError = dshActionError || dshSurfaceError && !dsh?.installing && dsh?.error || (waitExpired && passiveWaitMs ? "\u7B49\u5F85 DSH \u5DE5\u4F5C\u533A\u5C31\u7EEA\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002" : "");
+    const showWait = !!dshStarting && !activeDshError;
+    const dshWait = h3("div", {
+      key: "dsh-wait",
+      className: "tether-dsh-wait",
+      "data-active": showWait,
+      "aria-hidden": !showWait
+    }, h3(
+      "div",
+      { className: "tether-glass tether-num", style: { color: C2.ink } },
+      h3("span", { "aria-hidden": true, style: { display: "inline-flex", color: C2.primary } }, h3(Glyph, { name: "dsh", size: 22 })),
+      h3("span", { role: showWait ? "status" : void 0, "aria-live": "polite" }, dshStartingLabel),
+      showWait && dsh?.installing && dsh.progress > 0 ? h3("span", { style: { color: C2.sub } }, dsh.progress + "%") : null,
+      slow && currentState.status === "document-loading" ? btn("\u91CD\u8BD5", retryDocument) : null
+    ));
+    const dshFailure = activeDshError ? h3("div", {
+      role: "alert",
+      className: "tether-glass tether-pop-in",
+      style: {
+        position: "absolute",
+        right: 16,
+        bottom: 16,
+        zIndex: 7,
+        borderRadius: 10,
+        display: "flex",
+        gap: 12,
+        alignItems: "center",
+        padding: 12,
+        maxWidth: "min(420px, calc(100% - 56px))",
+        fontSize: 12,
+        color: C2.ink
+      }
+    }, activeDshError, btn("\u91CD\u8BD5", retryDocument)) : null;
     const nativeSurfaceGuest = ["native-document-loading", "native-document-loaded", "native-document-error"].includes(currentState.status) && currentState.deviceId === deviceId && effectiveOnline && !dshStopped && host.kind === "app" ? h3(
       "div",
       { className: "tether-native-surface", style: { ...nativeSurfaceContainerStyle(visible, layered), ...layered ? {} : { position: "relative" } } },
-      currentState.status === "native-document-loading" && currentState.fromWorkbenchOpen ? h3("div", { role: "status", "aria-live": "polite", style: { position: "absolute", inset: 0, zIndex: 2, display: "grid", placeItems: "center", background: C2.bg, color: C2.sub, fontSize: 13 } }, "\u6B63\u5728\u8FDE\u63A5 DSH\u2026") : null,
-      currentState.status === "native-document-error" ? h3(
+      dshWait,
+      dshFailure,
+      currentState.status === "native-document-error" && !showWait && !dshFailure ? h3(
         "div",
         { role: "alert", style: { position: "absolute", inset: 0, zIndex: 2, display: "grid", placeItems: "center", alignContent: "center", gap: 10, background: C2.bg } },
         h3("div", null, currentState.message || "DSH \u9875\u9762\u65E0\u6CD5\u8FDE\u63A5\u3002"),
@@ -210386,9 +210482,9 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         partition: currentState.partition,
         src: currentState.url,
         ref: onNativeGuest,
-        style: { width: "100%", height: "100%", border: 0, display: "flex" }
+        style: { width: "100%", height: "100%", border: 0, display: "flex", opacity: currentState.status === "native-document-loading" ? 0 : 1 }
       }),
-      dshStatusCapsuleBar,
+      showWait || dshFailure ? null : dshStatusCapsuleBar,
       currentState.fromWorkbenchOpen ? h3(
         "div",
         { style: { position: "absolute", top: 10, right: 10, display: "flex", alignItems: "center", gap: 6, zIndex: 3 } },
@@ -210420,14 +210516,6 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         onDone: closeFolderPick
       }) : null
     ) : null;
-    const [dshStalledReady, setDshStalledReady] = React6.useState(false);
-    React6.useEffect(() => {
-      setDshStalledReady(false);
-      if (!dshStalled) return void 0;
-      const timer = setTimeout(() => setDshStalledReady(true), 12e3);
-      return () => clearTimeout(timer);
-    }, [dshStalled, deviceId]);
-    const activeDshError = dshActionError || dshError;
     const dshIconBadge = h3("div", {
       style: {
         width: 52,
@@ -210439,12 +210527,14 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         placeItems: "center",
         boxShadow: "0 1px 3px rgba(16,24,40,.06)"
       }
-    }, h3(Glyph, { name: "chat", size: 24 }));
+    }, h3(Glyph, { name: "dsh", size: 24 }));
     const dshInstallOnly = !!(dsh && dsh.installed === false && dshInstallSupported && !(dshWeb && ["ready", "stopped", "starting"].includes(dshWeb.state)));
     const dshCanOfferStart = isLocalTargetDevice || !!(dsh && dsh.installed !== false) || !!(dshWebEnabled && ["ready", "stopped", "starting"].includes(dshWeb.state)) || dshInstallOnly;
     return nativeSurfaceGuest || h3(
       "div",
-      { className: "tether-native-surface", style: nativeSurfaceContainerStyle(visible, layered) },
+      { className: "tether-native-surface", style: { ...nativeSurfaceContainerStyle(visible, layered), ...layered ? {} : { position: "relative" } } },
+      dshWait,
+      dshFailure,
       ["document-loading", "document-loaded"].includes(currentState.status) && currentState.deviceId === deviceId && effectiveOnline && !dshStopped ? h3(
         "div",
         { style: { position: "relative", display: "flex", flex: "1 1 auto", minWidth: 0, minHeight: 0 } },
@@ -210467,7 +210557,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           onError: handleDocumentFailure,
           title: "DSH",
           referrerPolicy: "no-referrer",
-          style: { flex: "1 1 auto", width: "100%", height: "100%", minWidth: 0, minHeight: 0, border: 0, background: C2.bg }
+          style: { flex: "1 1 auto", width: "100%", height: "100%", minWidth: 0, minHeight: 0, border: 0, background: C2.bg, opacity: currentState.status === "document-loading" ? 0 : 1 }
         }),
         folderPick ? h3(TetherFolderPickDialog, {
           key: folderPick.id,
@@ -210481,19 +210571,6 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           multiple: folderPick.multiple === true,
           onDone: closeFolderPick
         }) : null,
-        currentState.status === "document-loading" ? h3("div", {
-          role: "status",
-          "aria-live": "polite",
-          style: { position: "absolute", top: 12, left: "50%", transform: "translateX(-50%)", padding: "6px 10px", borderRadius: 6, background: "rgba(255,255,255,.92)", color: C2.sub, fontSize: 12, boxShadow: "0 1px 4px rgba(16,24,40,.12)", pointerEvents: "none" }
-        }, "\u6B63\u5728\u52A0\u8F7D\u2026") : null,
-        slow && currentState.status === "document-loading" ? h3("div", {
-          role: "status",
-          style: { position: "absolute", bottom: 44, left: "50%", transform: "translateX(-50%)", display: "flex", alignItems: "center", gap: 8, padding: "6px 10px", borderRadius: 8, background: "rgba(255,255,255,.95)", color: C2.sub, fontSize: 12, boxShadow: "0 1px 4px rgba(16,24,40,.14)" }
-        }, "\u52A0\u8F7D\u8F83\u6162", h3("button", {
-          type: "button",
-          onClick: retryDocument,
-          style: { border: 0, background: "transparent", color: C2.blue, fontSize: 12, cursor: "pointer", padding: 0 }
-        }, "\u91CD\u8BD5")) : null,
         styleBroken ? h3(
           "div",
           {
@@ -210504,7 +210581,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           h3("div", { style: { fontSize: 14, color: C2.ink } }, "DSH \u6837\u5F0F\u5F02\u5E38"),
           btn("\u91CD\u8BD5", retryDocument, { primary: true })
         ) : null,
-        dshStatusCapsuleBar,
+        showWait || dshFailure ? null : dshStatusCapsuleBar,
         currentState.status === "document-loaded" ? h3("button", {
           type: "button",
           onClick: retryDocument,
@@ -210512,18 +210589,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           "aria-label": "\u91CD\u65B0\u52A0\u8F7D",
           style: { position: "absolute", right: 10, bottom: 10, width: 26, height: 26, border: 0, borderRadius: 999, background: "rgba(255,255,255,.9)", color: C2.sub, fontSize: 14, cursor: "pointer", boxShadow: "0 1px 4px rgba(16,24,40,.16)" }
         }, "\u21BB") : null
-      ) : dshStarting ? h3(
-        "div",
-        { style: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, flex: "1 1 auto", minHeight: 0, color: C2.sub, textAlign: "center", padding: 24 } },
-        dshIconBadge,
-        h3(
-          "div",
-          { role: "status", "aria-live": "polite", style: { display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, color: C2.sub } },
-          h3("span", { className: "tether-spin", style: { display: "grid", placeItems: "center", color: C2.mute } }, h3(Glyph, { name: "refresh", size: 15 })),
-          dshStartingLabel
-        ),
-        dsh && dsh.installing ? h3("div", { className: "tether-num", style: { fontSize: 11.5, color: C2.mute } }, (Number(dsh.progress) || 0) + "%") : null
-      ) : dshRelevant && dshRunning && !dshWebActive && dshStalled ? h3(
+      ) : showWait ? null : dshStalled && !dshWebActive ? h3(
         "div",
         { style: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, flex: "1 1 auto", minHeight: 0, color: C2.sub, textAlign: "center", padding: 24 } },
         dshIconBadge,
@@ -210537,11 +210603,6 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           }, { primary: true, disabled: !!dshBusy }),
           btn(dshBusy === "dsh_restart" ? "\u91CD\u542F\u4E2D\u2026" : "\u91CD\u542F", () => runDsh("dsh_restart"), { disabled: !!dshBusy })
         )
-      ) : dshDetecting ? h3(
-        "div",
-        { style: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12, flex: "1 1 auto", minHeight: 0, color: C2.sub, textAlign: "center", padding: 24 } },
-        h3("span", { className: "tether-spin", style: { display: "grid", placeItems: "center", color: C2.mute } }, h3(Glyph, { name: "refresh", size: 18 })),
-        h3("div", { role: "status", "aria-live": "polite", style: { fontSize: 12.5, color: C2.mute } }, "\u68C0\u6D4B\u4E2D\u2026")
       ) : h3(
         "div",
         { style: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, flex: "1 1 auto", minHeight: 0, color: C2.sub, textAlign: "center", padding: 24 } },
@@ -210554,8 +210615,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
             { style: { fontSize: 15, fontWeight: 600, color: C2.ink } },
             dshInstallOnly ? "DSH \u672A\u5B89\u88C5" : "DSH"
           ),
-          activeDshError ? h3("div", { role: "alert", style: { maxWidth: 420, fontSize: 12, color: C2.red } }, activeDshError) : null,
-          dshCanOfferStart ? btn(activeDshError ? "\u91CD\u8BD5" : dshInstallOnly ? "\u5B89\u88C5 DSH" : "\u542F\u52A8 DSH", startUnifiedDsh, { primary: true, disabled: !!dshBusy || !!dshWebBusy }) : dshWeb && dshWeb.state === "failed" ? h3(
+          dshCanOfferStart ? btn(dshInstallOnly ? "\u5B89\u88C5 DSH" : "\u542F\u52A8 DSH", startUnifiedDsh, { primary: true, disabled: !!dshBusy || !!dshWebBusy }) : dshWeb && dshWeb.state === "failed" ? h3(
             React6.Fragment,
             null,
             h3("div", { role: "alert", style: { maxWidth: 420, fontSize: 12, color: C2.sub } }, dshWeb.reason || "DSH \u4E0D\u53EF\u7528"),
@@ -210564,7 +210624,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         ) : h3(
           React6.Fragment,
           null,
-          h3("div", { style: { fontSize: 13, color: C2.sub } }, message),
+          h3("div", { role: currentState.status === "error" ? "alert" : void 0, style: { fontSize: 13, color: C2.sub } }, message),
           dshLoginPill || dshUpdatePill ? h3("div", { style: { display: "flex", alignItems: "center", gap: 8 } }, dshLoginPill, dshUpdatePill) : null,
           currentState.status !== "loading" && currentState.status !== "local" ? btn("\u91CD\u8BD5", retryDocument, { primary: true }) : null
         )
@@ -211054,6 +211114,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
             const msg = event && event.data;
             if (!msg) return;
             if (msg.type === "theme") applyThemeAndPreferences();
+            if (msg.type === "dsh-action") window.dispatchEvent(new CustomEvent("tether-dsh-action", { detail: msg }));
             if (msg.type === "settings-sync") applyThemeAndPreferences(msg.detail || null);
             if (msg.type === "update-notes-read" && typeof msg.version === "string") {
               dismissUpdateNotesForSession(msg.version);
@@ -211214,6 +211275,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     const [drives, setDrives] = React6.useState([]);
     const [freshSession, setFreshSession] = React6.useState(false);
     const [appLocalDevice, setAppLocalDevice] = React6.useState("");
+    const [localRequiresHub, setLocalRequiresHub] = React6.useState(false);
     const appLocalDeviceRef = React6.useRef("");
     const [showUpdate, setShowUpdate] = React6.useState(false);
     const [updateRefreshing, setUpdateRefreshing] = React6.useState(false);
@@ -211381,7 +211443,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         clearInterval(intervalTimer);
       };
     }, [host, standaloneWindowKind, readingUpdateNotes, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.latest_version, updateInfo?.app?.channel]);
-    const deviceSnapshot = state || hubUnavailableLocalState(state, appLocalDevice, desktopPlatform);
+    const deviceSnapshot = state || hubUnavailableLocalState(state, appLocalDevice, desktopPlatform, localRequiresHub);
     const [localDsh, setLocalDsh] = React6.useState(null);
     const [dshBusy, setDshBusy] = React6.useState("");
     const localDshTargetRef = React6.useRef("");
@@ -211977,10 +212039,18 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     const updateToneColor = (tone) => tone === "red" ? C2.red : tone === "green" ? C2.green : tone === "amber" ? C2.amber : C2.mute;
     const updateRunState = (key) => updateRuns[key] || null;
     const deviceUpdateRunning = (id4) => updateRunState("device:" + id4)?.state === "running" || id4 === (appLocalDevice || deviceId) && ["desktop", "dsh"].some((product2) => updateRunState("product:" + product2)?.state === "running");
+    const notifyDshAction = (deviceId2, action, job) => {
+      const detail = { type: "dsh-action", deviceId: deviceId2, action, jobId: job?.job_id, status: job?.status };
+      window.dispatchEvent(new CustomEvent("tether-dsh-action", { detail }));
+      syncChannelRef.current?.postMessage(detail);
+    };
     const trackDeviceUpdateJob = (key, job) => {
       if (!job) {
         setUpdateRun(key, null);
         return;
+      }
+      if (key.startsWith("device:") && (job.origin_product === "plugin" || job.components?.includes("plugin"))) {
+        notifyDshAction(key.slice(7), "plugin", job);
       }
       if (["error", "failed", "cancelled"].includes(job.status)) {
         setUpdateRun(key, { state: "error", message: job.error && (job.error.detail || job.error.code) || "\u66F4\u65B0\u5931\u8D25" });
@@ -212471,7 +212541,8 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
             const response = await fetch(BASE + "/app-context", { signal: AbortSignal.timeout(1500) });
             if (response.ok) {
               const context = await response.json();
-              deviceId2 = context && context.device;
+              deviceId2 = context?.device;
+              if (alive) setLocalRequiresHub(context?.localRequiresHub === true);
             }
           }
           if (!alive) return;
@@ -212607,7 +212678,9 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       const retryLater = () => {
         hubAuthRequiredRef.current = false;
         setStateLoading(false);
-        setStateRefreshError("Hub \u6682\u65F6\u6CA1\u6709\u54CD\u5E94\uFF0C\u6B63\u5728\u91CD\u65B0\u8FDE\u63A5\u3002");
+        if (retryDelay > 15e3 || Date.now() - mountAtRef.current > 5e3) {
+          setStateRefreshError("Hub \u6682\u65F6\u6CA1\u6709\u54CD\u5E94\uFF0C\u6B63\u5728\u91CD\u65B0\u8FDE\u63A5\u3002");
+        }
         scheduleRetry();
       };
       const checkAuthStatus = () => {
@@ -212635,7 +212708,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
             setState(null);
             setDeviceId(appLocalDeviceRef.current || "");
             setStateLoading(false);
-            setStateRefreshError(auth && auth.identityUnbound ? "\u5F53\u524D Casdoor \u8EAB\u4EFD\u5C1A\u672A\u5173\u8054 Tether \u8D26\u53F7\uFF0C\u8BF7\u9009\u62E9\u521B\u5EFA\u65B0\u8D26\u53F7\u6216\u5173\u8054\u5DF2\u6709\u8D26\u53F7\u3002" : "\u8BF7\u4F7F\u7528 Casdoor \u767B\u5F55\u4EE5\u8BFB\u53D6 Hub \u8BBE\u5907\u3002");
+            setStateRefreshError(auth && auth.identityUnbound ? "\u5F53\u524D Casdoor \u8EAB\u4EFD\u5C1A\u672A\u5173\u8054 Tether \u8D26\u53F7\uFF0C\u8BF7\u9009\u62E9\u521B\u5EFA\u65B0\u8D26\u53F7\u6216\u5173\u8054\u5DF2\u6709\u8D26\u53F7\u3002" : "\u767B\u5F55\u540E\u5373\u53EF\u8FDE\u63A5\u5DE5\u4F5C\u533A\u548C\u5176\u4ED6\u8BBE\u5907\u3002");
           }
         }).catch(() => {
           if (alive && generation === ACTIVE_BASE_GENERATION) retryLater();
@@ -212853,7 +212926,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       return () => clearInterval(t);
     }, [host, loadState]);
     React6.useEffect(() => {
-      if (!showAppSettings) return void 0;
+      if (!showAppSettings && !dshBusy) return void 0;
       const id4 = appLocalDevice || deviceId;
       if (!id4) return void 0;
       let alive = true;
@@ -212862,7 +212935,10 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           const data = await post("/api/devices/" + encodeURIComponent(id4) + "/fs/dsh_status", {});
           if (alive && data) {
             setLocalDsh(data);
-            if (data.error && !data.installing || dshBusy === "dsh_start" && data.running && data.surface || dshBusy === "dsh_install" && data.installed && !data.installing) setDshBusy("");
+            if (dshBusy && !data.installing && (data.error || data.running && data.surface)) {
+              setDshBusy("");
+              if (data.error) setNotice(data.error, "error");
+            }
           }
         } catch (_2) {
         }
@@ -212874,6 +212950,15 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         clearInterval(timer);
       };
     }, [showAppSettings, appLocalDevice, deviceId, dshBusy, !!(localDsh && localDsh.installing)]);
+    React6.useEffect(() => {
+      if (!dshBusy) return void 0;
+      const timer = setTimeout(() => {
+        localDshActionRef.current++;
+        setDshBusy("");
+        setNotice("\u7B49\u5F85 DSH \u5DE5\u4F5C\u533A\u5C31\u7EEA\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002", "error");
+      }, dshBusy === "dsh_install" ? 18e4 : 9e4);
+      return () => clearTimeout(timer);
+    }, [dshBusy]);
     React6.useEffect(() => {
       if (typeof window === "undefined" || !window.location || !/^https?:/.test(String(window.location.protocol || ""))) return void 0;
       let stopped = false;
@@ -213705,6 +213790,8 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         const result = await post("/api/devices/" + encodeURIComponent(id4) + "/fs/" + action, {});
         if (!isCurrent()) return;
         if (result) setLocalDsh(result);
+        if (result?.error && !result.installing) throw new Error(result.error);
+        notifyDshAction(id4, action);
         hold = true;
         setNotice(action === "dsh_install" ? "\u6B63\u5728\u5B89\u88C5 DSH\u2026" : "\u6B63\u5728\u542F\u52A8 DSH\u2026");
       } catch (error) {
@@ -216980,9 +217067,9 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
               h3(
                 "div",
                 { style: { fontSize: 15, fontWeight: 600, color: C2.ink } },
-                identityBindRequired ? "\u9700\u8981\u5B8C\u6210\u8D26\u53F7\u5173\u8054" : hubAuthRequiredRef.current ? hubLoginBusy ? "\u7B49\u5F85 Casdoor \u767B\u5F55\u5B8C\u6210" : "\u5C1A\u672A\u767B\u5F55 Hub" : stateLoading ? "\u6B63\u5728\u8BFB\u53D6\u8BBE\u5907\u72B6\u6001" : stateRefreshError ? "\u8BFB\u53D6\u8BBE\u5907\u72B6\u6001\u5931\u8D25" : "\u6B63\u5728\u8FDE\u63A5\u5E76\u8BFB\u53D6\u8BBE\u5907\u72B6\u6001"
+                identityBindRequired ? "\u9700\u8981\u5B8C\u6210\u8D26\u53F7\u5173\u8054" : hubAuthRequiredRef.current ? hubLoginBusy ? "\u6B63\u5728\u767B\u5F55 Tether\u2026" : "\u8FDE\u63A5\u5DE5\u4F5C\u533A" : stateLoading ? "\u6B63\u5728\u8BFB\u53D6\u8BBE\u5907\u72B6\u6001" : stateRefreshError ? "\u8BFB\u53D6\u8BBE\u5907\u72B6\u6001\u5931\u8D25" : "\u6B63\u5728\u8FDE\u63A5\u5E76\u8BFB\u53D6\u8BBE\u5907\u72B6\u6001"
               ),
-              h3("div", { style: { maxWidth: 480, fontSize: 12, lineHeight: 1.6 } }, stateRefreshError || "\u5DF2\u4FDD\u7559\u5DE5\u4F5C\u53F0\u9875\u9762\uFF0C\u6B63\u5728\u83B7\u53D6 Hub \u7684\u8BBE\u5907\u4E0E\u4F1A\u8BDD\u6570\u636E\u3002"),
+              h3("div", { style: { maxWidth: 480, fontSize: 12, lineHeight: 1.6 } }, stateRefreshError || (hubAuthRequiredRef.current ? "\u767B\u5F55\u540E\u5373\u53EF\u8FDE\u63A5\u8FD9\u53F0\u8BBE\u5907\u7684\u5DE5\u4F5C\u533A\u3002" : "\u6B63\u5728\u83B7\u53D6\u8BBE\u5907\u4E0E\u4F1A\u8BDD\u6570\u636E\u3002")),
               h3(
                 "button",
                 {
@@ -217003,7 +217090,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
                     cursor: hubAuthRequiredRef.current && hubLoginBusy ? "default" : "pointer"
                   }
                 },
-                hubAuthRequiredRef.current ? hubLoginBusy ? "\u7B49\u5F85\u767B\u5F55\u2026" : "\u4F7F\u7528 Casdoor \u767B\u5F55" : stateLoading ? "\u6B63\u5728\u8BFB\u53D6\u2026" : "\u91CD\u65B0\u8BFB\u53D6"
+                hubAuthRequiredRef.current ? hubLoginBusy ? "\u7B49\u5F85\u767B\u5F55\u2026" : "\u767B\u5F55 Tether" : stateLoading ? "\u6B63\u5728\u8BFB\u53D6\u2026" : "\u91CD\u65B0\u8BFB\u53D6"
               )
             ) : null,
             identityBindRequired ? h3(
@@ -217117,7 +217204,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
                 ) : null
               )
             ) : null,
-            h3(SurfaceDeck, { devices: deviceSnapshot && deviceSnapshot.devices || [], deviceId, localDeviceId: appLocalDevice, visible: view === "chat", authReady: workbenchAuthReady, localOnly: !state && !!appLocalDevice }),
+            h3(SurfaceDeck, { devices: deviceSnapshot && deviceSnapshot.devices || [], deviceId, localDeviceId: appLocalDevice, visible: view === "chat", authReady: workbenchAuthReady, localOnly: !!deviceSnapshot?.hubUnavailable }),
             filesMounted || view === "files" ? h3("div", {
               className: "tether-view-stage",
               "aria-hidden": view !== "files" ? "true" : void 0,

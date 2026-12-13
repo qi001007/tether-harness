@@ -1009,6 +1009,7 @@ const DSH_MESH_GRANT = 'ab'.repeat(20)
 
 function createMeshSurfaceFixture(options) {
   const previous = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout,
+    setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval,
     document: globalThis.document, window: globalThis.window, fetch: globalThis.fetch }
   const timers = new Map()
   let timerId = 0
@@ -1019,8 +1020,11 @@ function createMeshSurfaceFixture(options) {
   globalThis.setTimeout = (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id }
   globalThis.clearTimeout = (id) => timers.delete(id)
   globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
-  globalThis.window = { location: { origin: 'file://', protocol: 'file:' } , localStorage: { getItem: () => null, setItem() {} },
-    tetherApp: options.bridge }
+  const intervals = new Map()
+  globalThis.setInterval = (callback, delay) => { const id = ++timerId; intervals.set(id, { callback, delay }); return id }
+  globalThis.clearInterval = (id) => intervals.delete(id)
+  globalThis.window = Object.assign(new EventTarget(), { location: { origin: 'file://', protocol: 'file:' },
+    localStorage: { getItem: () => null, setItem() {} }, tetherApp: options.bridge })
   globalThis.fetch = async (url) => { throw new Error('mesh path must not use renderer fetch: ' + String(url)) }
   const host = {
     kind: 'app',
@@ -1030,9 +1034,11 @@ function createMeshSurfaceFixture(options) {
     hubConfig: () => null,
     hubRequest: async (request) => {
       calls.hubRequests.push(request)
+      if (options.onRequest) return options.onRequest(request)
       return { status: 200, body: { installed: true, running: true, surface: true } }
     },
     workbench: {
+      accountStatus: options.accountStatus,
       catalog: async () => ({ protocol: 1, target_id: 'target-a', services: [{ id: 'dsh', state: options.catalogState || 'ready' }] }),
       open: async () => {
         calls.meshOpen += 1
@@ -1042,6 +1048,7 @@ function createMeshSurfaceFixture(options) {
       },
       openDshSurface: async () => {
         calls.hubSurface += 1
+        if (calls.hubSurface === 1 && options.firstFailure) return options.firstFailure
         const grantId = options.hubGrant?.(calls.hubSurface) || 'cd'.repeat(20)
         await options.beforeHubSurface?.()
         return { targetId: 'target-a', serviceId: 'dsh-native', grantId,
@@ -1059,6 +1066,18 @@ function createMeshSurfaceFixture(options) {
     calls,
     logs,
     timers,
+    async settle() {
+      for (let i = 0; i < 4; i++) { renderer.render(); await tick() }
+    },
+    async pollDsh() {
+      await [...intervals.values()].find((timer) => timer.delay === 2000).callback()
+      await this.settle()
+    },
+    fireTimer(delay) {
+      const [id, timer] = [...timers.entries()].find(([, timer]) => timer.delay === delay)
+      timers.delete(id)
+      timer.callback()
+    },
     dispose() {
       renderer.dispose()
       console.info = originalInfo
@@ -1069,6 +1088,173 @@ function createMeshSurfaceFixture(options) {
     }
   }
 }
+
+test('cold DSH waits for a real surface and recovers without a start, repair or restart command', async () => {
+  const status = { installed: true, running: true, surface: false, pid: 10 }
+  const fixture = createMeshSurfaceFixture({
+    props: { localDeviceId: 'target-a' }, catalogState: 'missing',
+    firstFailure: { ok: false, status: 409, code: 'descriptor_missing' },
+    onRequest: () => ({ status: 200, body: { ...status } })
+  })
+  try {
+    await fixture.settle()
+    const waiting = () => walk(fixture.renderer.output(), (node) => node.props.role === 'status')
+    assert.match(waiting().children[0], /等待工作区/)
+    assert.equal(walk(fixture.renderer.output(), (node) => node.type === 'button'), null)
+    status.surface = true
+    await fixture.pollDsh()
+    assert.equal(fixture.calls.hubSurface, 2)
+    assert.ok(walk(fixture.renderer.output(), (node) => node.type === 'webview'))
+    assert.match(waiting().children[0], /连接 DSH/)
+    assert.ok(fixture.calls.hubRequests.every(({ path }) => path.endsWith('/fs/dsh_status')))
+  } finally { fixture.dispose() }
+})
+
+test('restart waits for a new PID and the workspace, with a bounded component wait', async () => {
+  const status = { installed: true, running: true, surface: false, pid: 10 }
+  const fixture = createMeshSurfaceFixture({
+    props: { localDeviceId: 'target-a' }, catalogState: 'missing',
+    firstFailure: { ok: false, status: 409, code: 'descriptor_missing' },
+    onRequest: () => ({ status: 200, body: { ...status } })
+  })
+  try {
+    await fixture.settle()
+    fixture.fireTimer(12000)
+    const find = (predicate) => walk(fixture.renderer.output(), predicate)
+    fixture.renderer.render()
+    assert.match(find((node) => node.props.role === 'alert').children[0], /超时/)
+    await find((node) => node.type === 'button' && node.children.includes('重启')).props.onClick()
+    await fixture.settle()
+    status.surface = true
+    await fixture.pollDsh()
+    assert.equal(fixture.calls.hubSurface, 1, 'the old instance still answers')
+    status.pid = 11
+    status.surface = false
+    await fixture.pollDsh()
+    assert.equal(fixture.calls.hubSurface, 1, 'a new process alone does not mean ready')
+    assert.match(find((node) => node.props.role === 'status').children[0], /重启 DSH/)
+    status.surface = true
+    await fixture.pollDsh()
+    assert.equal(fixture.calls.hubSurface, 2)
+    assert.equal(fixture.calls.hubRequests.filter(({ path }) => path.endsWith('/dsh_restart')).length, 1)
+  } finally { fixture.dispose() }
+})
+
+test('DSH update keeps the existing workspace through download, retries status and reopens only the confirmed version', async () => {
+  const instance = { profile: 'desktop', pid: 10, port: 50000 }
+  let status = { installed: true, running: true, surface: true, pid: 10, current_version: '1' }
+  const fixture = createMeshSurfaceFixture({
+    catalogState: 'missing', accountStatus: async () => ({ state: 'logged_in', instance }),
+    onRequest: ({ path, body }) => {
+      if (path.endsWith('/fs/dsh_upgrade')) {
+        if (body.action === 'check') return { status: 200, body: { candidate_version: '2', available: true } }
+        status = { ...status, installing: true, stage: body.action === 'prepare' ? 'download' : 'verify' }
+      }
+      return status ? { status: 200, body: { ...status } } : { status: 503, body: {} }
+    }
+  })
+  const find = (predicate) => walk(fixture.renderer.output(), predicate)
+  const click = async (text) => {
+    find((node) => node.type === 'button' && node.props.title?.includes(text)).props.onClick()
+    await fixture.settle()
+  }
+  try {
+    await fixture.settle()
+    const guest = find((node) => node.type === 'webview')
+    const listeners = new Map()
+    guest.props.ref({ getURL: () => guest.props.src, executeJavaScript: async () => true,
+      addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener() {} })
+    await listeners.get('did-finish-load')()
+    await fixture.settle()
+    await click('发现新版本')
+    assert.equal(find((node) => node.props.className === 'tether-dsh-wait').props['data-active'], false)
+    status = { ...status, installing: false, stage: 'upgrade_ready' }
+    await fixture.pollDsh()
+    await click('安装 DSH')
+    status = null
+    await fixture.pollDsh()
+    assert.match(find((node) => node.props.role === 'status').children[0], /更新并重启/)
+    assert.equal(find((node) => node.props.role === 'alert'), null)
+    status = { running: true, surface: true, installing: false, current_version: '1', stage: 'done', pid: 11 }
+    await fixture.pollDsh()
+    assert.equal(fixture.calls.hubSurface, 1)
+    status.current_version = '2'
+    await fixture.pollDsh()
+    assert.equal(fixture.calls.hubSurface, 2)
+    assert.equal(fixture.calls.close.length, 1)
+    assert.equal(fixture.calls.hubRequests.filter(({ body }) => body.action === 'apply').length, 1)
+  } finally { fixture.dispose() }
+})
+
+test('a remounted workspace adopts an ongoing update without submitting a second install', async () => {
+  const instance = { profile: 'desktop', pid: 10, port: 50000 }
+  let status = { installing: true, stage: 'verify', candidate_version: '2', running: true, surface: true }
+  const fixture = createMeshSurfaceFixture({
+    catalogState: 'missing', accountStatus: async () => ({ state: 'logged_in', instance }),
+    onRequest: () => ({ status: 200, body: { ...status } })
+  })
+  try {
+    await fixture.settle()
+    assert.match(walk(fixture.renderer.output(), (node) => node.props.role === 'status').children[0], /更新并重启/)
+    status = { installing: false, stage: 'done', current_version: '2', running: true, surface: true }
+    await fixture.pollDsh()
+    assert.equal(fixture.calls.hubSurface, 2)
+    assert.ok(fixture.calls.hubRequests.every(({ body }) => !body.action || body.action === 'check'))
+  } finally { fixture.dispose() }
+})
+
+test('settings DSH actions only wait on the matching device and time out without issuing a second command', async () => {
+  const fixture = createMeshSurfaceFixture({
+    props: { localDeviceId: 'target-a' }, catalogState: 'stopped',
+    firstFailure: { ok: false, status: 409, code: 'descriptor_missing' },
+    onRequest: () => ({ status: 200, body: { installed: true, running: false, surface: false } })
+  })
+  const notify = (deviceId) => window.dispatchEvent(new CustomEvent('tether-dsh-action', {
+    detail: { deviceId, action: 'dsh_start' }
+  }))
+  try {
+    await fixture.settle()
+    const find = (role) => walk(fixture.renderer.output(), (node) => node.props.role === role)
+    notify('another-device')
+    await fixture.settle()
+    assert.equal(find('status'), null)
+    notify('target-a')
+    await fixture.settle()
+    assert.match(find('status').children[0], /正在启动/)
+    fixture.fireTimer(90000)
+    await fixture.settle()
+    assert.match(find('alert').children[0], /超时/)
+    assert.ok(fixture.calls.hubRequests.every(({ path }) => path.endsWith('/fs/dsh_status')))
+  } finally { fixture.dispose() }
+})
+
+test('settings plugin updates wait through a restart and reacquire the target only once', async () => {
+  const status = { installed: true, running: true, surface: true, pid: 21 }
+  const fixture = createMeshSurfaceFixture({
+    catalogState: 'missing',
+    onRequest: () => ({ status: 200, body: { ...status } })
+  })
+  const notify = (status) => window.dispatchEvent(new CustomEvent('tether-dsh-action', {
+    detail: { deviceId: 'target-a', action: 'plugin', jobId: 'settings-job', status }
+  }))
+  try {
+    await fixture.settle()
+    notify('restarting')
+    await fixture.settle()
+    assert.equal(fixture.calls.hubSurface, 1)
+    status.pid = 22
+    status.surface = false
+    notify('waiting_reconnect')
+    await fixture.pollDsh()
+    assert.equal(fixture.calls.hubSurface, 1)
+    status.surface = true
+    await fixture.pollDsh()
+    notify('done')
+    await fixture.settle()
+    assert.equal(fixture.calls.hubSurface, 2)
+    assert.equal(fixture.calls.close.length, 1)
+  } finally { fixture.dispose() }
+})
 
 test('NativeSurface opens the remote DSH workspace over mesh without a Hub gateway descriptor', async () => {
   const fixture = createMeshSurfaceFixture({})

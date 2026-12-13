@@ -4,6 +4,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
+const { isTransportError } = require('./hub-network.js')
 
 const CALLBACK_HOST = '127.0.0.1'
 const CALLBACK_PORT = 18893
@@ -81,6 +82,7 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
 
   let session = null
   let metadataPromise = null
+  let discoveredAt = 0
   let loginServer = null
   let loginPending = false
   let rejectPendingLogin = null
@@ -93,10 +95,14 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
   let storageUnavailable = false
 
   async function discover() {
+    // After sleep or a network change, recheck the issuer with a safe GET
+    // before sending a single-use grant on a potentially stale route.
+    if (discoveredAt && Date.now() - discoveredAt >= 60_000) metadataPromise = null
     if (!metadataPromise) {
+      discoveredAt = 0
       metadataPromise = (async () => {
         const discoveryUrl = `${issuer.replace(/\/$/, '')}/.well-known/openid-configuration`
-        const response = await fetchImpl(discoveryUrl)
+        const response = await fetchImpl(discoveryUrl, { cache: 'no-store', signal: AbortSignal.timeout(12_000) })
         if (!response.ok) throw new Error(`OIDC discovery failed with HTTP ${response.status}`)
         const metadata = await response.json()
         if (!metadata || metadata.issuer !== issuer || typeof metadata.authorization_endpoint !== 'string' || typeof metadata.token_endpoint !== 'string') {
@@ -104,6 +110,7 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
         }
         new URL(metadata.authorization_endpoint)
         new URL(metadata.token_endpoint)
+        discoveredAt = Date.now()
         return metadata
       })().catch((error) => {
         metadataPromise = null
@@ -364,8 +371,8 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ client_id: clientId, scope: 'openid profile email offline_access' }).toString(),
-        signal: controller.signal
-      })
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)])
+      }, { allowReplay: false })
     } catch (_) {
       loginPending = false
       deviceLoginAbortController = null
@@ -402,13 +409,18 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
         Promise.resolve(waitImpl(milliseconds, controller.signal)).then(resolve, reject)
         return
       }
-      const timer = setTimeout(resolve, milliseconds)
-      controller.signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('Device sign-in was cancelled')) }, { once: true })
+      const cancel = () => { clearTimeout(timer); reject(new Error('Device sign-in was cancelled')) }
+      const timer = setTimeout(() => {
+        controller.signal.removeEventListener('abort', cancel)
+        resolve()
+      }, milliseconds)
+      controller.signal.addEventListener('abort', cancel, { once: true })
     })
     const poll = async () => {
       try {
         while (!controller.signal.aborted && Date.now() < expiresAt) {
           await wait(Math.min(interval * 1000, Math.max(0, expiresAt - Date.now())))
+          if (controller.signal.aborted || Date.now() >= expiresAt) break
           const tokenResponse = await fetchImpl(metadata.token_endpoint, {
             method: 'POST',
             headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -417,8 +429,18 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
               device_code: authorization.device_code,
               client_id: clientId
             }).toString(),
-            signal: controller.signal
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)])
+          }, { allowReplay: false }).catch((error) => {
+            if (controller.signal.aborted || !isTransportError(error)) throw error
+            return null
           })
+          // Only the next scheduled device-status poll can retry. Never replay
+          // authorization codes or refresh grants when a response was lost.
+          if (!tokenResponse || tokenResponse.status === 429 || tokenResponse.status >= 500) {
+            await tokenResponse?.body?.cancel().catch(() => {})
+            interval = Math.max(interval, Math.min(30, interval * 2))
+            continue
+          }
           const tokenBody = await tokenResponse.json().catch(() => null)
           if (tokenResponse.ok) {
             if (!tokenBody || typeof tokenBody.id_token !== 'string' || !tokenBody.id_token ||
@@ -474,12 +496,20 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
   async function fetchWithAuth(url, init = {}) {
     const ready = await ensureSession()
     if (ready.state === 'retryable') throw Object.assign(new Error('OIDC session refresh is temporarily unavailable'), { code: 'OIDC_REFRESH_UNAVAILABLE' })
-    if (!session) return fetchImpl(url, init)
+    // Supervisor probes can carry a legacy bearer. Fetch combines differently cased names.
+    const headers = Object.fromEntries(new Headers(init.headers))
+    delete headers.authorization
+    if (!session) return fetchImpl(url, { ...init, headers, credentials: 'omit' })
     const generation = sessionGeneration
     const usedToken = session.id_token
-    const withBearer = (token) => ({ ...init, headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` } })
+    const withBearer = (token) => ({ ...init, headers: { ...headers, Authorization: `Bearer ${token}` } })
     const first = await fetchImpl(url, withBearer(usedToken))
-    if (first.status !== 401) return first
+    // A rejected operation or an unbound identity cannot be fixed by rotating credentials.
+    if (first.status !== 401 || first.headers?.get('x-tether-auth-channel')) return first
+    if (first.headers?.get('content-type')?.includes('application/json')) {
+      const body = await first.clone().json().catch(() => null)
+      if (body?.detail?.code === 'oidc_identity_unbound') return first
+    }
     if (!session) return first
     if (generation === sessionGeneration && session.id_token === usedToken && !await refreshSession()) {
       if (session) throw Object.assign(new Error('OIDC session refresh is temporarily unavailable'), { code: 'OIDC_REFRESH_UNAVAILABLE' })

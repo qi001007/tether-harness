@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import inspect
 import json
 import os
 import re
@@ -375,6 +374,27 @@ class DshDesktop:
             return
         candidate = str(self._state.get("candidate_version") or "")
         recorded = str(self._state.get("current_version") or "")
+        # An installer may finish before its new Host can serve requests. Recover
+        # that specific final check, including the untagged 1.0.4 status record.
+        if (stage == "error" and not candidate and recorded == disk.version
+                and (self._state.get("awaiting_surface") is True
+                     or self._state.get("error") == "原安装路径和工作区的 DSH 会话读取尚未确认")):
+            from .dsh_rpc import DshRpcClient, DshRpcError
+            try:
+                pid = self._descriptor_pid()
+                if not pid or Path(self.upgrade_executable(pid)) != disk.exe:
+                    return
+                version = self._profile_surface_version()
+                if not version or not self._surface_loaded(pid, version):
+                    return
+                DshRpcClient(home=self.dsh_home, timeout=2).list_sessions()
+                if not self._surface_loaded(pid, version):
+                    return
+            except (DshError, DshRpcError, OSError):
+                return
+            self._write_state(installing=False, stage="done", progress=100, error="",
+                              awaiting_surface=False, channel=disk.channel)
+            return
         try:
             disk_key = _version_key(disk.version)
             healed = False
@@ -398,35 +418,40 @@ class DshDesktop:
                 channel=disk.channel,
             )
 
-    def _call_install_plugin(self, *, restart: bool = False) -> Any:
+    def _profile_surface_version(self) -> str:
         from . import dsh_plugin
-        install_fn = dsh_plugin.install
+        profile = self.dsh_home / "profiles" / dsh_plugin.PROFILE
         try:
-            sig = inspect.signature(install_fn)
-            if "restart" in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
-                return install_fn(self, restart=restart)
-        except (TypeError, ValueError):
-            pass
-        return install_fn(self)
+            verified = dsh_plugin._verify_profile(profile)
+        except dsh_plugin.DshPluginError:
+            return ""
+        if dsh_plugin.profile_needs_sync(profile):
+            return ""
+        return verified["versions"]["tether-dsh-surface"]
+
+    def _prepare_installed_surface(self, *, running: bool) -> str:
+        from . import dsh_plugin
+        version = self._profile_surface_version()
+        if version:
+            return version
+        if running:
+            raise DshError("DSH 已启动，请在任务结束后修复 Tether 插件", "dsh_plugin_missing")
+        plugin = dsh_plugin.install(self, restart=False)
+        return plugin["packages"]["tether-dsh-surface"]
+
+    def _surface_loaded(self, pid: int, version: str) -> bool:
+        from . import dsh_plugin
+        descriptor = dsh_plugin._read_json(self.descriptor)
+        return (descriptor.get("pid") == pid and descriptor.get("profile") == dsh_plugin.PROFILE
+                and descriptor.get("plugin_version") == version)
 
     def _ensure_plugin_ready(self) -> bool:
         from . import dsh_plugin
         profile = self.dsh_home / "profiles" / dsh_plugin.PROFILE
-        if not (profile / "package.json").is_file():
-            return False
-        verified = False
-        try:
-            dsh_plugin._verify_profile(profile)
-            verified = True
-        except dsh_plugin.DshPluginError:
-            verified = False
-        needs_sync = not verified or bool(getattr(dsh_plugin, "profile_needs_sync", lambda *_: False)(profile))
-        if not needs_sync:
+        if not (profile / "package.json").is_file() or self._profile_surface_version():
             return False
         try:
-            self._call_install_plugin(restart=False)
+            dsh_plugin.install(self, restart=False)
             return True
         except DshError:
             return False
@@ -458,6 +483,10 @@ class DshDesktop:
     def _start(self, *, verify_plugin: bool = True) -> dict[str, Any]:
         with self._scan_lock:
             current = self._scan_status()
+            if (verify_plugin and current["running"] and not current["surface"]
+                    and not current.get("installing") and not current.get("error")
+                    and not self._profile_surface_version()):
+                current["error"] = "DSH 正在运行，Tether 插件需要修复。请在任务结束后点击“修复”。"
             if not current["running"]:
                 if self._spawn_pending():
                     current["running"] = True
@@ -635,7 +664,7 @@ class DshDesktop:
                         or prepared[3] != instance):
                     raise DshError("DSH 版本已变化，请重新检查更新", "dsh_version_changed")
                 self._prepared_upgrade = None
-                self._write_state(installing=True, stage="verify", progress=90, error="")
+                self._write_state(installing=True, stage="verify", progress=90, error="", awaiting_surface=False)
                 threading.Thread(target=self._apply_upgrade, args=(*prepared, check_target),
                                  daemon=True, name="tether-dsh-upgrade").start()
                 self._status = None
@@ -676,13 +705,18 @@ class DshDesktop:
                 raise DshError("目标 DSH 安装或实例已变化，请重新检查", "dsh_version_changed")
             self._stop_upgrade_instance(instance["pid"], instance["exe"])
             stopped = True
+            self._status = None
+            # Some installers start the new host themselves. Stage the compatible
+            # plugin in the existing profile while the old, idle host is stopped.
+            if (self.dsh_home / "profiles" / "desktop" / "package.json").is_file():
+                self._prepare_installed_surface(running=self._running(installation.exe)[0])
             self._run_installer(installer, installation.exe.parent)
             actual = DesktopInstall.read(installation.exe)
             if actual.exe != installation.exe or actual.version != feed["version"]:
                 raise DshError("原安装路径中的产品或版本与候选不符", "dsh_version_changed")
             upgraded_install = actual
-            self._call_install_plugin(restart=False)
-            self._reopen_upgrade_host(instance, check_target, allow_plugin_repair=True)
+            version = self._prepare_installed_surface(running=self._running(actual.exe)[0])
+            self._reopen_upgrade_host(instance, check_target, plugin_version=version)
             self._write_state(
                 installing=False,
                 stage="done",
@@ -702,6 +736,7 @@ class DshDesktop:
                         "current_version": upgraded_install.version,
                         "channel": upgraded_install.channel,
                         "candidate_version": "",
+                        "awaiting_surface": True,
                     }
                 else:
                     try:
@@ -718,31 +753,30 @@ class DshDesktop:
         finally:
             self._status = None
 
-    def _reopen_upgrade_host(self, previous, check_target, *, allow_plugin_repair: bool = False) -> None:
+    def _reopen_upgrade_host(self, previous, check_target, *, plugin_version: str = "") -> None:
+        from . import dsh_plugin
+
         def is_ready() -> bool:
             try:
                 live = check_target(require_idle=False, after_restart=True)
             except DshError:
                 return False
             return (live["pid"] != previous["pid"] and live["profile"] == previous["profile"]
-                    and Path(live["exe"]) == Path(previous["exe"]))
+                    and Path(live["exe"]) == Path(previous["exe"])
+                    and (not plugin_version or self._surface_loaded(live["pid"], plugin_version)))
 
         if is_ready():
             return
-        self._spawn({"installed": True, "exe": previous["exe"]})
-        started_wait = time.monotonic()
-        repaired_plugin = False
-        deadline = started_wait + (90 if allow_plugin_repair else 30)
+        if not self._running(Path(previous["exe"]))[0]:
+            self._spawn({"installed": True, "exe": previous["exe"]})
+        deadline = time.monotonic() + (dsh_plugin.DESCRIPTOR_TIMEOUT if plugin_version else 30)
         while time.monotonic() < deadline:
             if is_ready():
                 return
-            if allow_plugin_repair and not repaired_plugin and (time.monotonic() - started_wait) >= 12:
-                repaired_plugin = True
-                try:
-                    self._call_install_plugin(restart=True)
-                except Exception:
-                    pass
             time.sleep(1)
+        if plugin_version:
+            raise DshError("新版 DSH 已安装，但尚未确认原工作区的 Tether 插件已加载且会话可读",
+                           "dsh_host_unverified")
         raise DshError("原安装路径和工作区的 DSH 会话读取尚未确认", "dsh_host_unverified")
 
     def _stop_upgrade_instance(self, pid: int, exe: str) -> None:
@@ -839,27 +873,13 @@ class DshDesktop:
         self._status = None
 
     def _apply_installer(self, installer: Path) -> None:
+        from . import dsh_plugin
         self._run_installer(installer)
         current = self.status()
         if not current["installed"]:
             raise DshError("DSH 安装后未找到程序", "dsh_install_failed")
-        surface_pkg = self.dsh_home / "profiles" / "desktop" / "node_modules" / "tether-dsh-surface"
-        needs_install = not surface_pkg.is_dir()
-        if not needs_install:
-            try:
-                from . import dsh_plugin
-                profile = self.dsh_home / "profiles" / dsh_plugin.PROFILE
-                dsh_plugin._verify_profile(profile)
-                needs_install = bool(getattr(dsh_plugin, "profile_needs_sync", lambda *_: False)(profile))
-            except Exception:
-                needs_install = True
-        if needs_install:
-            try:
-                self._call_install_plugin(restart=True)
-                return
-            except Exception:
-                pass
-        try:
-            self.start()
-        except DshError:
-            pass
+        version = self._prepare_installed_surface(running=current["running"])
+        self._start(verify_plugin=False)
+        descriptor = dsh_plugin._wait_descriptor(self, 0, time.time())
+        if not self._surface_loaded(descriptor["pid"], version):
+            raise DshError("DSH 已安装，但原工作区尚未加载匹配的 Tether 插件", "dsh_host_unverified")

@@ -176,6 +176,7 @@ test('device authorization keeps the device code private, handles pending and sl
     pollCount += 1
     if (pollCount === 1) response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'authorization_pending' }))
     else if (pollCount === 2) response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'slow_down' }))
+    else if (pollCount === 3) response.writeHead(503).end()
     else response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
       id_token: 'device-id', access_token: 'device-access', refresh_token: 'device-refresh', expires_in: 3600
     }))
@@ -201,7 +202,7 @@ test('device authorization keeps the device code private, handles pending and sl
   assert.equal(Object.hasOwn(login, 'deviceCode'), false)
   assert.equal(JSON.stringify(shown).includes('private-device-code'), false)
   await login.completion
-  assert.deepEqual(pollIntervals, [1000, 1000, 6000])
+  assert.deepEqual(pollIntervals, [1000, 1000, 6000, 12000])
   assert.equal(auth.status().state, 'authenticated')
   const saved = JSON.parse(safeStorage.decryptString(readFileSync(join(dir, 'session.bin'))))
   assert.deepEqual(saved, {
@@ -657,6 +658,68 @@ test('an expired session without a refresh token is cleared instead of retrying 
   assert.equal(existsSync(storageFile), false)
 })
 
+test('the Supervisor legacy authorization header cannot duplicate the desktop OIDC bearer', async (t) => {
+  const storageDir = mkdtempSync(join(tmpdir(), 'tether-oidc-'))
+  t.after(() => rmSync(storageDir, { recursive: true, force: true }))
+  const storageFile = join(storageDir, 'session.bin')
+  const safeStorage = encryptedStorage()
+  storeSession(storageFile, safeStorage)
+  let refreshCalls = 0
+  const handler = async () => {
+    refreshCalls++
+    return tokenResponse(400, { error: 'invalid_grant' })
+  }
+  handler.api = async (init) => {
+    const headers = new Headers(init.headers)
+    assert.equal(headers.get('cache-control'), 'no-store')
+    return tokenResponse(headers.get('authorization') === 'Bearer saved-id' ? 200 : 401, {})
+  }
+  const auth = makeAuth('https://issuer.invalid', storageFile, { safeStorage, fetchImpl: tokenFetch(handler) })
+  t.after(() => auth.close())
+  await auth.initialize()
+  const headers = { authorization: 'Bearer old-controller', 'cache-control': 'no-store' }
+  const response = await auth.fetch('https://issuer.invalid/api', { headers })
+  assert.equal(response.status, 200)
+  assert.equal(refreshCalls, 0)
+  assert.equal(auth.status().state, 'authenticated')
+
+  auth.logout()
+  handler.api = async (init) => {
+    assert.equal(new Headers(init.headers).has('authorization'), false)
+    assert.equal(init.credentials, 'omit')
+    return tokenResponse(401, {})
+  }
+  assert.equal((await auth.fetch('https://issuer.invalid/api', { headers })).status, 401)
+  assert.equal(auth.status().state, 'unauthenticated')
+})
+
+test('Hub identity binding and business 401s pass through without consuming a refresh token', async (t) => {
+  const storageDir = mkdtempSync(join(tmpdir(), 'tether-oidc-'))
+  t.after(() => rmSync(storageDir, { recursive: true, force: true }))
+  const storageFile = join(storageDir, 'session.bin')
+  const safeStorage = encryptedStorage()
+  storeSession(storageFile, safeStorage)
+  let refreshCalls = 0
+  const handler = async () => {
+    refreshCalls++
+    return tokenResponse(400, { error: 'invalid_grant' })
+  }
+  const auth = makeAuth('https://issuer.invalid', storageFile, { safeStorage, fetchImpl: tokenFetch(handler) })
+  t.after(() => auth.close())
+  await auth.initialize()
+  for (const [code, headers] of [
+    ['oidc_identity_unbound', {}],
+    ['invalid_totp', { 'X-Tether-Auth-Channel': 'oidc' }]
+  ]) {
+    handler.api = async () => Response.json({ detail: { code } }, { status: 401, headers })
+    const response = await auth.fetch('https://issuer.invalid/api')
+    assert.equal(response.status, 401)
+    assert.equal((await response.json()).detail.code, code)
+    assert.equal(refreshCalls, 0)
+    assert.equal(existsSync(storageFile), true)
+  }
+})
+
 test('a temporary refresh failure after 401 preserves the session and is not reported as login failure', async (t) => {
   const storageDir = mkdtempSync(join(tmpdir(), 'tether-oidc-'))
   t.after(() => rmSync(storageDir, { recursive: true, force: true }))
@@ -694,7 +757,9 @@ test('parallel 401 responses share one refresh and retry with the rotated token'
   }
   handler.api = async (init) => {
     apiCalls += 1
-    return tokenResponse(new Headers(init.headers).get('Authorization') === 'Bearer parallel-id' ? 200 : 401, {})
+    return new Headers(init.headers).get('Authorization') === 'Bearer parallel-id'
+      ? tokenResponse(200, {})
+      : Response.json({ detail: { code: 'authentication_required' } }, { status: 401 })
   }
   const auth = makeAuth('https://issuer.invalid', storageFile, { safeStorage, fetchImpl: tokenFetch(handler) })
   t.after(() => auth.close())

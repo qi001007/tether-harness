@@ -10,6 +10,50 @@ test('surface only hard-injects webServer and connection so account service rena
   assert.deepEqual(inject, ['webServer', 'connection'])
 })
 
+test('DSH 0.3 publishes only its local browser entry once the profile loader settles', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tether-surface-030-'))
+  const previousHome = process.env.DSH_HOME
+  const origin = 'http://127.0.0.1:34567'
+  const webServer = { getOrigin: () => origin }
+  const routes = []
+  const dispose = []
+  const entry = new URL(origin)
+  entry.searchParams.set('token', crypto.randomUUID())
+  const ctx = {
+    connection: { rpc: { handle(route) { routes.push(route); return () => {} } } },
+    webServer,
+    effect(fn) { dispose.push(fn()) },
+    get: name => name === 'loader' ? { await: () => Promise.resolve() } : undefined,
+    emit(server, name, base, entries) {
+      assert.equal(server, webServer)
+      assert.equal(name, 'webserver/entry-url')
+      assert.equal(base, origin)
+      entries.push({ open: true, url: entry.href.replace('34567', '34568') },
+        { open: true, url: base }, { open: true, url: entry.href })
+    },
+  }
+  try {
+    process.env.DSH_HOME = home
+    apply(ctx)
+    assert.ok(routes.includes('/tether-dsh-workspace'))
+    assert.equal(fs.existsSync(internals.descriptorPath()), false)
+    await Promise.resolve()
+    const descriptor = JSON.parse(fs.readFileSync(internals.descriptorPath(), 'utf8'))
+    assert.ok(descriptor.authenticated_url === entry.href)
+    dispose.splice(0).reverse().forEach(close => close?.())
+    assert.equal(fs.existsSync(internals.descriptorPath()), false)
+    assert.throws(() => apply({ ...ctx, get: () => undefined, emit(server, name, base, entries) {
+      entries.push({ open: true, url: entry.href.replace('34567', '34568') })
+    } }), /^Error: DSH did not provide an authenticated local workspace entry$/)
+    assert.equal(fs.existsSync(internals.descriptorPath()), false)
+  } finally {
+    dispose.reverse().forEach(close => close?.())
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('surface publishes its descriptor with the current connection API and resolves the host profile', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tether-surface-'))
   const profile = path.join(home, 'profiles', 'desktop')

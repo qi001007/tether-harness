@@ -169,6 +169,8 @@ def test_sync_and_verify_profile_detect_and_overwrite_stale_same_version_plugin(
 
     dsh_plugin._sync_installed_packages(profile, source)
     assert dsh_plugin.profile_needs_sync(profile, source) is False
+    (source / "tether-dsh-surface" / "lib" / "backlog.md").write_text("notes", encoding="utf-8")
+    assert dsh_plugin.profile_needs_sync(profile, source) is False
     verified = dsh_plugin._verify_profile(profile, expected_packages=source)
     assert verified["versions"]["tether-dsh-surface"] == "0.4.2"
     assert (nested / "marker.txt").read_text(encoding="utf-8") == "keep"

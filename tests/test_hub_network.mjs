@@ -109,6 +109,27 @@ test('a Hub proxy failure does not change the route for a different HTTPS origin
   assert.deepEqual(calls, ['proxy', 'direct', 'proxy'])
 })
 
+test('the Tether login window follows issuer discovery across proxy failure and recovery', async (t) => {
+  let now = 30_000
+  t.mock.method(Date, 'now', () => now)
+  const issuer = 'https://auth.example'
+  const discover = issuer + '/.well-known/openid-configuration'
+  let offline = true
+  const { network, calls } = fixture({ proxied: async () => {
+    if (offline) throw new Error('net::ERR_CONNECTION_RESET')
+    return new Response('ok')
+  } })
+  await network.fetch(discover)
+  await network.fetch(issuer + '/device', { method: 'POST' }, { allowReplay: false })
+  assert.deepEqual(calls, ['proxy', 'direct', 'direct'])
+  assert.deepEqual(network.windowProxySettings(issuer + '/verify'), { mode: 'direct' })
+  assert.equal(network.windowProxySettings(hub).proxyRules, proxyUrl)
+  now += 61_000
+  offline = false
+  await network.fetch(discover)
+  assert.equal(network.windowProxySettings(issuer + '/verify').proxyRules, proxyUrl)
+})
+
 test('slow device work keeps the caller deadline on both routes and never probes a broken proxy', async (t) => {
   let now = 20_000
   t.mock.method(Date, 'now', () => now)

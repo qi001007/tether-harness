@@ -81,7 +81,23 @@ function installedProfile() {
 
 // DSH replaces this module in place when the profile files change, so the
 // descriptor always reports the version the running host actually loaded.
-function publish(webServer, connection) {
+function workspaceEntry(ctx, origin) {
+  // DSH 0.3 moved browser authentication out of Connection. Ask the
+  // registered provider for the same local entry that DSH Web uses.
+  if (typeof ctx.connection.authenticatedUrl === 'function') return ctx.connection.authenticatedUrl(origin)
+  const entries = []
+  ctx.emit(ctx.webServer, 'webserver/entry-url', origin, entries)
+  for (const entry of entries) {
+    if (!entry?.open || typeof entry.url !== 'string' || !URL.canParse(entry.url)) continue
+    const url = new URL(entry.url)
+    if (url.origin === new URL(origin).origin && url.pathname === '/' && !url.username && !url.password
+        && url.searchParams.get('token')) return url.href
+  }
+  throw new Error('DSH did not provide an authenticated local workspace entry')
+}
+
+function publish(ctx) {
+  const { webServer } = ctx
   const origin = webServer.getOrigin()
   if (!isLoopbackOrigin(origin)) throw new Error('tether-dsh-surface requires a plain HTTP loopback DSH listener')
   const pluginVersion = loadedPluginVersion()
@@ -92,7 +108,7 @@ function publish(webServer, connection) {
     instance_token: SURFACE_INSTANCE_TOKEN,
     profile: installedProfile(),
     origin,
-    authenticated_url: connection.authenticatedUrl(origin),
+    authenticated_url: workspaceEntry(ctx, origin),
     ...(pluginVersion ? { plugin_version: pluginVersion } : {}),
     hot_reload: true,
     updated_at: Date.now()
@@ -476,7 +492,7 @@ export function apply(ctx) {
     void disposeWorkspace?.()
   })
   const start = () => {
-    if (!disposed) dispose = publish(ctx.webServer, ctx.connection)
+    if (!disposed) dispose = publish(ctx)
     if (disposed) dispose?.()
   }
   const settled = ctx.get('loader')?.await()
