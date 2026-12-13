@@ -11,7 +11,7 @@ export function stepNetworkSprings(list, center, held, world = null) {
     node.fy = 0
   }
   for (const node of list) {
-    if (node === held) continue
+    // The pointer fixes the held node, but its spring still pulls on the core.
     if (!center || node === center) {
       node.fx += ((world?.x ?? 50) - node.x) * 0.0006
       node.fy += ((world?.y ?? 50) - node.y) * 0.0006

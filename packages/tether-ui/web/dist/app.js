@@ -182025,7 +182025,6 @@ function stepNetworkSprings(list2, center, held, world = null) {
     node.fy = 0;
   }
   for (const node of list2) {
-    if (node === held) continue;
     if (!center || node === center) {
       node.fx += ((world?.x ?? 50) - node.x) * 6e-4;
       node.fy += ((world?.y ?? 50) - node.y) * 6e-4;

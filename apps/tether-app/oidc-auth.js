@@ -93,6 +93,7 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
   let refreshRetryAt = 0
   let sessionGeneration = 0
   let storageUnavailable = false
+  let pendingRenewal = null
 
   async function discover() {
     // After sleep or a network change, recheck the issuer with a safe GET
@@ -123,6 +124,8 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
   function clearStorage() {
     sessionGeneration += 1
     session = null
+    pendingRenewal = null
+    storageUnavailable = false
     resetRefreshBackoff()
     // Use the single-file API. Windows rmSync(force) can silently leave a session under a Unicode path.
     try { fs.unlinkSync(storageFile) } catch (error) {
@@ -146,7 +149,9 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
       fs.writeFileSync(temporaryFile, encrypted, { mode: 0o600 })
       fs.chmodSync(temporaryFile, 0o600)
       fs.renameSync(temporaryFile, storageFile)
-      fs.chmodSync(storageFile, 0o600)
+      // The temporary file already has restricted permissions, including after rename.
+      pendingRenewal = null
+      storageUnavailable = false
     } catch (error) {
       try { fs.unlinkSync(temporaryFile) } catch {}
       throw error
@@ -189,7 +194,21 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
     refreshRetryAt = 0
   }
 
+  function saveRenewal() {
+    const next = pendingRenewal
+    try {
+      persist(next)
+    } catch {
+      return false
+    }
+    session = next
+    sessionGeneration += 1
+    resetRefreshBackoff()
+    return true
+  }
+
   async function refreshSession() {
+    if (pendingRenewal) return saveRenewal()
     if (refreshPromise) return refreshPromise
     if (!session) return false
     if (!session.refresh_token) { clearStorage(); return false }
@@ -200,12 +219,11 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
       try {
         const refreshed = await exchangeToken({ grant_type: 'refresh_token', refresh_token: previous.refresh_token })
         if (generation !== sessionGeneration || session !== previous) return false
-        const nextSession = { ...refreshed, refresh_token: refreshed.refresh_token || previous.refresh_token }
-        persist(nextSession)
-        session = nextSession
-        sessionGeneration += 1
-        resetRefreshBackoff()
-        return true
+        // The issuer may already have consumed the old grant. Retry only the local write.
+        pendingRenewal = { ...refreshed, refresh_token: refreshed.refresh_token || previous.refresh_token }
+        if (saveRenewal()) return true
+        log('oidc-storage-write-failed')
+        return false
       } catch (error) {
         if (generation !== sessionGeneration || session !== previous) return false
         const transient = !(error && ['invalid_grant', 'invalid_token'].includes(error.code))
@@ -236,8 +254,15 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
       log('oidc-storage-read-failed')
       return { state: 'retryable' }
     }
+    let plain
+    try { plain = safeStorage.decryptString(encrypted) } catch {
+      // A locked keychain can still report encryption support on wake.
+      storageUnavailable = true
+      log('oidc-storage-decrypt-unavailable')
+      return { state: 'retryable' }
+    }
     try {
-      const decoded = JSON.parse(safeStorage.decryptString(encrypted))
+      const decoded = JSON.parse(plain)
       if (!validateSession(decoded)) throw new Error('Stored OIDC session is invalid')
       session = decoded
       storageUnavailable = false
@@ -250,10 +275,12 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
   }
 
   function status() {
+    if (pendingRenewal || storageUnavailable) return { state: 'retryable' }
     return { state: session ? (session.expires_at > Date.now() ? 'authenticated' : 'retryable') : 'unauthenticated' }
   }
 
   async function ensureSession() {
+    if (pendingRenewal && !saveRenewal()) return { state: 'retryable' }
     if (storageUnavailable) {
       const loaded = await initialize()
       if (storageUnavailable || !session) return loaded
@@ -531,6 +558,7 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
   }
 
   function close() {
+    if (pendingRenewal) saveRenewal()
     closed = true
     if (deviceLoginAbortController) deviceLoginAbortController.abort()
     if (loginServer) {

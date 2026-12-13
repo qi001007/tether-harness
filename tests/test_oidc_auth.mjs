@@ -501,6 +501,49 @@ test('temporary safeStorage unavailability preserves the session for a later sta
   assert.equal(auth.authorizationHeader(), 'Bearer saved-id')
 })
 
+test('temporary keychain decryption failure does not discard a saved login', async (t) => {
+  const storageDir = mkdtempSync(join(tmpdir(), 'tether-oidc-'))
+  t.after(() => rmSync(storageDir, { recursive: true, force: true }))
+  const safeStorage = encryptedStorage()
+  const storageFile = join(storageDir, 'session.bin')
+  storeSession(storageFile, safeStorage)
+  const original = readFileSync(storageFile)
+  const decrypt = safeStorage.decryptString
+  safeStorage.decryptString = () => { throw new Error('keychain busy') }
+  const auth = makeAuth('https://issuer.invalid', storageFile, { safeStorage })
+  t.after(() => auth.close())
+  assert.equal((await auth.initialize()).state, 'retryable')
+  assert.equal(auth.authorizationHeader(), '')
+  assert.deepEqual(readFileSync(storageFile), original)
+  safeStorage.decryptString = decrypt
+  assert.equal((await auth.ensureSession()).state, 'authenticated')
+})
+
+test('renewal retries a failed local save without reusing the spent refresh grant', async (t) => {
+  const storageDir = mkdtempSync(join(tmpdir(), 'tether-oidc-'))
+  t.after(() => rmSync(storageDir, { recursive: true, force: true }))
+  const safeStorage = encryptedStorage()
+  const storageFile = join(storageDir, 'session.bin')
+  storeSession(storageFile, safeStorage, { expires_at: Date.now() - 1 })
+  const encrypt = safeStorage.encryptString
+  safeStorage.encryptString = () => { throw new Error('keychain busy') }
+  let exchanges = 0
+  const fetchImpl = tokenFetch(async () => {
+    exchanges++
+    return tokenResponse(200, { id_token: 'next', access_token: 'next', refresh_token: 'next', expires_in: 3600 })
+  })
+  const auth = makeAuth('https://issuer.invalid', storageFile, { safeStorage, fetchImpl })
+  t.after(() => auth.close())
+  await auth.initialize()
+  assert.equal((await auth.ensureSession()).state, 'retryable')
+  safeStorage.encryptString = encrypt
+  assert.equal((await auth.ensureSession()).state, 'authenticated')
+  const reopened = makeAuth('https://issuer.invalid', storageFile, { safeStorage, fetchImpl })
+  t.after(() => reopened.close())
+  assert.equal((await reopened.initialize()).state, 'authenticated')
+  assert.equal(exchanges, 1)
+})
+
 test('expired session refresh rotates credentials and survives a new auth instance', async (t) => {
   const storageDir = mkdtempSync(join(tmpdir(), 'tether-oidc-'))
   t.after(() => rmSync(storageDir, { recursive: true, force: true }))

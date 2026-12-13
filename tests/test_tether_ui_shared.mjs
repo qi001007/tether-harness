@@ -1002,6 +1002,11 @@ test('the network layout is radial and keeps motion state across page switches',
   const list = [{ x: 50, y: 50, vx: 0, vy: 0 }, { x: 95, y: 50, vx: 0, vy: 0 }]
   assert.ok(stepNetworkSprings(list, list[0], null))
   assert.ok(list[0].x > 50 && list[1].x < 95)
+  const held = { x: 98, y: 50, vx: 0, vy: 0 }
+  const center = { x: 50, y: 50, vx: 0, vy: 0 }
+  stepNetworkSprings([center, held], center, held)
+  assert.ok(center.x > 50)
+  assert.equal(held.x, 98)
 })
 
 test('the login screen exits the DSH panel and hides the server override', () => {
