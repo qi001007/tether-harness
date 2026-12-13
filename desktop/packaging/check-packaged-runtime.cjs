@@ -124,6 +124,8 @@ module.exports = async function checkPackagedRuntime(context) {
   requireFile(path.join(runtime, 'components', ...office), 'LibreOffice executable')
 
   if (windows) {
+    requireFile(path.join(resources, 'tools', 'migrate-standalone-node.ps1'), 'Node migration script')
+    requireFile(path.join(resources, 'tools', 'standalone-node-helper.cjs'), 'Node migration helper')
     requireFile(path.join(runtime, 'components', 'dsh', 'node_modules', '@deepseek-ai', 'libreoffice-kit', 'lib', 'cli.js'), 'Office converter')
     requireFile(path.join(runtime, 'components', 'libreoffice', 'System64', 'msvcp140_2.dll'), 'Office C++ runtime')
   }

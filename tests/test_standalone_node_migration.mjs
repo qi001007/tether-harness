@@ -1,8 +1,45 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+
+test('Windows migration keeps its hidden PowerShell worker alive after the APP exits', {
+  skip: process.platform !== 'win32', timeout: 20000
+}, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tether-handoff-'))
+  const helper = path.join(dir, 'standalone-node-helper.cjs')
+  const marker = path.join(dir, 'ready')
+  try {
+    fs.copyFileSync(new URL('../desktop/standalone-node-helper.cjs', import.meta.url), helper)
+    fs.writeFileSync(path.join(dir, 'migrate-standalone-node.ps1'), `
+param($Action,$AppExe,$AppDataDir,[switch]$OwnerActivityVerified,[int]$WaitForAppExit,[switch]$LaunchFromHelper)
+if ($Action -ne 'Switch' -or !$OwnerActivityVerified -or !$LaunchFromHelper) { exit 1 }
+$parent = Get-Process -Id $WaitForAppExit -ErrorAction Stop
+[Console]::Out.WriteLine('TETHER_MIGRATION_READY')
+[Console]::Out.Flush()
+if ($parent.WaitForExit(8000)) { [IO.File]::WriteAllText((Join-Path $AppDataDir 'ready'), 'ok') }
+`)
+    execFileSync(process.execPath, ['-e', `
+      const child = require('node:child_process').spawn(process.execPath,
+        [process.argv[1], process.argv[2], String(process.pid)],
+        { windowsHide: true, detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+      child.stdout.on('data', data => {
+        if (data.toString().trim() === 'TETHER_MIGRATION_READY') process.exit(0)
+      })
+      child.once('exit', () => process.exit(1))
+    `, helper, dir], { windowsHide: true, timeout: 10000 })
+    for (let i = 0; i < 80 && !fs.existsSync(marker); i++) await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'ok')
+  } finally {
+    for (const name of ['ready', 'migrate-standalone-node.ps1', 'standalone-node-helper.cjs']) {
+      if (fs.existsSync(path.join(dir, name))) fs.unlinkSync(path.join(dir, name))
+    }
+    fs.rmdirSync(dir)
+  }
+})
 
 test('Windows migration stops only planned processes and reopens the APP after task failures', {
   skip: process.platform !== 'win32'

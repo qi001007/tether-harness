@@ -6,6 +6,7 @@ param(
     [string]$LegacyRoot,
     [int]$WaitForAppExit,
     [switch]$OwnerActivityVerified,
+    [switch]$LaunchFromHelper,
     [switch]$HubOnlineVerified,
     [ValidateRange(15,600)] [int]$StartupTimeoutSeconds = 120
 )
@@ -266,12 +267,21 @@ function Managed-Health($State) {
 }
 
 function Start-App([string]$Path) {
-    if (!(App-Processes $Path)) { Start-Process -FilePath $Path -WorkingDirectory (Split-Path $Path -Parent) -WindowStyle Hidden }
+    if (App-Processes $Path) { return }
+    if ($LaunchFromHelper) {
+        [Console]::Out.WriteLine('TETHER_MIGRATION_REOPEN')
+        [Console]::Out.Flush()
+    } else {
+        Start-Process -FilePath $Path -WorkingDirectory (Split-Path $Path -Parent) -WindowStyle Hidden
+    }
 }
 
 function Wait-AppShutdown([string]$Path,[int]$ExpectedPid,[switch]$Notify) {
     $running = @(App-Processes $Path)
-    if (!$running.Count) { return }
+    if (!$running.Count) {
+        if ($LaunchFromHelper) { Fail 'APP_MUST_EXIT_NORMALLY' }
+        return
+    }
     if (!$ExpectedPid -or $running.Count -ne 1 -or $running[0].ProcessId -ne $ExpectedPid) { Fail 'APP_MUST_EXIT_NORMALLY' }
     if ($Notify) {
         [Console]::Out.WriteLine('TETHER_MIGRATION_READY')

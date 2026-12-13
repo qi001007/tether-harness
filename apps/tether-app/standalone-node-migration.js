@@ -221,7 +221,8 @@ async function finishStandaloneUpgrade({
       fs.unlinkSync(deferredFile)
     }
 
-    const helper = spawnImpl(powershell, [...args('Switch'), '-OwnerActivityVerified', '-WaitForAppExit', String(process.pid)],
+    const node = path.join(resources, 'tether-runtime', 'components', 'nodejs', 'node.exe')
+    const helper = spawnImpl(node, [path.join(resources, 'tools', 'standalone-node-helper.cjs'), dataDir, String(process.pid)],
       { windowsHide: true, detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
     helperStarted = true
     let ready = false

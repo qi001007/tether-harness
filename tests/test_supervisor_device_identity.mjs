@@ -79,8 +79,10 @@ test('standalone adoption retries transient failures, rechecks serially and star
       if (++copies === 1) throw Object.assign(new Error('private Hub details'), { status: 409 })
       return { state: 'idle' }
     },
-    spawnImpl: (_file, args) => {
-      assert.ok(args.includes('Switch') && args.includes('-OwnerActivityVerified'))
+    spawnImpl: (file, args, options) => {
+      assert.equal(file, path.join(root, 'tether-runtime', 'components', 'nodejs', 'node.exe'))
+      assert.deepEqual(args, [path.join(root, 'tools', 'standalone-node-helper.cjs'), settings.dataDir, String(process.pid)])
+      assert.ok(options.detached && options.windowsHide)
       calls.push('switch')
       return helper
     }

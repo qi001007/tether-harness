@@ -87,6 +87,7 @@ def _node(tmp_path: Path, monkeypatch) -> Node:
 
 def _bridge_node(data_dir: Path, url: str = "ws://127.0.0.1:18890/ws/node") -> Node:
     node = Node.__new__(Node)
+    node._app_restart_target = ""
     node.url = url
     node.device = "test-node"
     node.data_dir = data_dir
@@ -764,6 +765,42 @@ def test_update_calls_attach_while_an_apply_is_running(tmp_path, monkeypatch):
     assert manager.apply_calls == 0
     assert node.update_applying is True
     node.store.db.close()
+
+
+def test_external_node_resumes_when_the_expected_app_registers(tmp_path, monkeypatch):
+    node = _node(tmp_path, monkeypatch)
+    node.app_update_owner = "app_installer"
+    node.ws = object()
+    sent = []
+    current = "1.0.4"
+
+    async def send(message):
+        sent.append(message)
+
+    def bridge(*args, **kwargs):
+        return {"ok": True, "component": "app", "device_id": node.device,
+                "controller_origin": node._app_controller_origin(),
+                "current_version": current, "latest_version": "1.0.6"}
+
+    monkeypatch.setattr(node, "_send", send)
+    monkeypatch.setattr(node, "_app_update_bridge_request_sync", bridge)
+    monkeypatch.setattr(node, "_update_busy_reason", lambda _: None)
+    try:
+        asyncio.run(node._update_call({"type": "update_call", "req_id": "install", "action": "apply",
+                                       "component": "app", "prepared_id": "a" * 32}))
+        register = {"type": "update_call", "req_id": "register", "action": "register_app_bridge",
+                    "component": "app", "bridge_url": "http://127.0.0.1:18893/v1/update",
+                    "bridge_token": "a" * 64}
+        asyncio.run(node._update_call(register))
+        assert node.update_applying and sent[-1]["ok"]
+        current = "1.0.6"
+        asyncio.run(node._update_call(register))
+        assert not node.update_applying
+        assert sent[-1]["type"] == "update_ready"
+        asyncio.run(node._update_call(register))
+        assert sum(message["type"] == "update_ready" for message in sent) == 1
+    finally:
+        node.store.db.close()
 
 
 def test_stale_update_gate_is_cleared_by_the_next_update_call(tmp_path, monkeypatch):

@@ -469,6 +469,11 @@ test('packaged runtime guard requires the Node directory flow, pnpm and listed a
     }
     await assert.rejects(checkPackagedRuntime(context), /missing DSH directory flow/)
     writeFileSync(directoryFlow, 'fixture\n')
+    await assert.rejects(checkPackagedRuntime(context), /missing Node migration script/)
+    mkdirSync(path.join(resources, 'tools'))
+    writeFileSync(path.join(resources, 'tools/migrate-standalone-node.ps1'), 'fixture\n')
+    await assert.rejects(checkPackagedRuntime(context), /missing Node migration helper/)
+    writeFileSync(path.join(resources, 'tools/standalone-node-helper.cjs'), 'fixture\n')
     await assert.rejects(checkPackagedRuntime(context), /missing pnpm launcher/)
     writeFileSync(path.join(runtime, 'components/nodejs/pnpm.cmd'), 'fixture\n')
     await assert.doesNotReject(checkPackagedRuntime(context))

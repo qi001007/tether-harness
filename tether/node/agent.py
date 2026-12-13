@@ -410,6 +410,7 @@ class Node:
         self.surface_tasks: set[asyncio.Task] = set()
         self.update_tasks: set[asyncio.Task] = set()
         self.update_lock = asyncio.Lock()
+        self._app_restart_target = ""
         self.update_applying = False
         self.update_applying_since = 0.0
         self.restart_requested = False
@@ -722,6 +723,8 @@ class Node:
                 if probe.done():
                     app_fields = probe.result()
                     probe = None
+                    if app_fields.get("app_update_bridge_available"):
+                        await self._finish_app_restart(app_fields["app_version"], self.ws)
                 relay = await asyncio.to_thread(self.fs._sftp_relay_heartbeat_fields)
                 await self._send({"type": "heartbeat", "ts": time.time(),
                                   "hardware_info_protocol": HARDWARE_INFO_PROTOCOL, **app_fields, **relay})
@@ -930,6 +933,17 @@ class Node:
         self.update_applying = False
         self.update_applying_since = 0.0
         self.restart_requested = False
+        self._app_restart_target = ""
+
+    async def _finish_app_restart(self, version: str, ws: Any) -> None:
+        # A standalone Node survives the desktop installer. Only the verified
+        # replacement APP can release its gate before the stale timeout.
+        if not version or version != self._app_restart_target:
+            return
+        self._app_restart_target = ""
+        self.update_applying = False
+        self.update_applying_since = 0.0
+        await self._send_update_result(ws, {"type": "update_ready"})
 
     def _update_in_progress(self, component: str) -> dict[str, Any]:
         result: dict[str, Any] = {"ok": True, "component": component,
@@ -1308,10 +1322,13 @@ class Node:
                 await self._send_update_result(
                     response_ws, {"type": "update_result", "req_id": req_id, **result})
                 last_result = result.get("last_result")
-                if (action == "status" and self.update_applying and isinstance(last_result, dict)
+                if (action == "status" and self._app_restart_target and isinstance(last_result, dict)
                         and last_result.get("source") == "electron-updater"
+                        and last_result.get("target_version") == self._app_restart_target
                         and last_result.get("ok") is False):
+                    self._app_restart_target = ""
                     self.update_applying = False
+                    self.update_applying_since = 0.0
                     await self._send_update_result(response_ws, {"type": "update_ready"})
                 return
             if action != "apply":
@@ -1345,6 +1362,7 @@ class Node:
                     self.update_applying = False
                     return
                 accepted_sent = True
+                self._app_restart_target = str(accepted.get("latest_version") or "")
                 # Controller has now received the accepted job result. The APP bridge
                 # flushes its acknowledgement before stopping this managed Node.
                 await asyncio.to_thread(
@@ -1358,6 +1376,7 @@ class Node:
                     "type": "update_result", "req_id": req_id, "ok": False,
                     "error_code": code, "error": message})
             if action == "apply" and self.update_applying:
+                self._app_restart_target = ""
                 self.update_applying = False
                 await self._send_update_result(response_ws, {"type": "update_ready"})
 
@@ -1569,6 +1588,7 @@ class Node:
             "type": "update_result", "req_id": req_id, "ok": True,
             "app_update_owner": "app_installer", "app_version": version,
             "app_update_bridge_available": True})
+        await self._finish_app_restart(version, response_ws)
 
     def _app_controller_origin(self) -> str:
         return _controller_origin(self.url)
