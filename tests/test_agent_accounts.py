@@ -21,6 +21,20 @@ def test_codex_login_requires_its_target_executable_before_creating_a_profile(tm
     assert not (accounts.root / "codex").exists()
 
 
+def test_explicit_codex_selection_never_silently_uses_another_install(tmp_path, monkeypatch):
+    from tether.node.codex_accounts import codex_command_override, resolve_codex_command
+
+    cli = tmp_path / "codex.exe"
+    cli.touch(mode=0o700)
+    monkeypatch.setenv("CODEX_PATH", str(tmp_path / "old.exe"))
+    detail = {"selected": True, "cli_path": str(cli)}
+    record = {"installation": detail, "source": "overridden"}
+    assert resolve_codex_command(codex_command_override(record)) == [str(cli)]
+    detail["cli_path"] = ""
+    with pytest.raises(CodexCliMissing):
+        codex_command_override(record)
+
+
 def test_save_and_switch_restores_files(tmp_path) -> None:
     home = tmp_path / "home"
     accounts = AgentAccounts(tmp_path / "data", home=home)

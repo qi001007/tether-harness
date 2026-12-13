@@ -25,6 +25,7 @@ IDES = {
     "trae": ("Trae", "Trae CN"),
     "zcode": ("ZCode",),
     "codebuddy": ("CodeBuddy",),
+    "copilot": ("Microsoft Copilot",),
 }
 
 
@@ -105,13 +106,16 @@ def _nvm_bins(home: Path) -> tuple[Path, ...]:
 def _posix_install_bin_dirs(home: Path, system: str, machine: str) -> tuple[Path, ...]:
     npm = _npm_prefix(home)
     brew = _configured_path(os.environ.get("HOMEBREW_PREFIX", ""), home)
+    volta = _configured_path(os.environ.get("VOLTA_HOME", ""), home) or home / ".volta"
+    pnpm = _configured_path(os.environ.get("PNPM_HOME", ""), home)
     standard = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
     if system == "darwin" and machine != "arm64":
         standard = standard[::-1]
     dirs = [
         *((npm / "bin",) if npm else ()), *_nvm_bins(home),
         *((brew / "bin",) if brew else ()), home / ".local/bin",
-        home / ".npm-global/bin", home / ".bun/bin", *standard,
+        home / ".npm-global/bin", home / ".bun/bin", volta / "bin",
+        *((pnpm,) if pnpm else ()), *standard,
         home / ".linuxbrew/bin", Path("/home/linuxbrew/.linuxbrew/bin"), Path("/usr/bin"),
     ]
     return tuple(dict.fromkeys(dirs))
@@ -124,11 +128,48 @@ def install_bin_dirs() -> tuple[Path, ...]:
     local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData/Local")
     roaming = Path(os.environ.get("APPDATA") or home / "AppData/Roaming")
     system = Path(os.environ.get("ProgramFiles") or "C:/Program Files")
-    return (
+    npm = _npm_prefix(home)
+    configured = tuple(path for key in ("NVM_SYMLINK", "PNPM_HOME")
+                       if (path := _configured_path(os.environ.get(key, ""), home)))
+    volta = _configured_path(os.environ.get("VOLTA_HOME", ""), home) or local / "Volta"
+    return tuple(dict.fromkeys((
+        *_windows_registered_bin_dirs(home), *((npm,) if npm else ()), *configured, volta / "bin",
         roaming / "npm", home / ".local/bin", home / ".bun/bin", home / "scoop/shims",
         local / "Microsoft/WinGet/Links", system / "WinGet/Links",
         local / "Microsoft/WindowsApps",
-    )
+    )))
+
+
+def _windows_registered_bin_dirs(home: Path) -> tuple[Path, ...]:
+    import winreg
+
+    # A running background Node can retain the PATH from before the user installed a CLI.
+    keys = ((winreg.HKEY_CURRENT_USER, "Environment"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"))
+    directories = []
+    for hive, key_name in keys:
+        try:
+            with winreg.OpenKey(hive, key_name) as key:
+                value, _ = winreg.QueryValueEx(key, "Path")
+        except OSError:
+            continue
+        if isinstance(value, str):
+            directories.extend(path for entry in value.split(os.pathsep)
+                               if (path := _configured_path(entry, home)) and re.fullmatch(r"[A-Za-z]:", path.drive))
+    return tuple(directories)
+
+
+def desktop_codex_binaries() -> list[Path]:
+    if os.name == "nt":
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        root = local / "OpenAI/Codex/bin"
+        return [path for path in root.glob("*/codex.exe")
+                if re.fullmatch(r"[0-9a-f]{8,64}", path.parent.name, re.IGNORECASE)
+                and path.resolve().is_relative_to(root.resolve())]
+    if platform == "darwin":
+        return [root / "Codex.app/Contents/Resources/codex"
+                for root in (Path.home() / "Applications", Path("/Applications"))]
+    return []
 
 
 def cli_launch_environment(command: str, inherited: dict[str, str], configured: dict[str, str]) -> dict[str, str]:

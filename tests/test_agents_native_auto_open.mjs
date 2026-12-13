@@ -342,7 +342,9 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
     if (!url.endsWith('/agents_catalog')) return { harnesses: [], shells: [] }
     return { agents: [
       { id: 'copilot', name: 'GitHub Copilot CLI', available: false, enabled: true,
+        login_hint: 'copilot_cli',
         installation: { cli_path: 'relative', ide_path: '', adapter_path: '', configurable: true,
+          cli_names: ['copilot', '../wrong', 'copilot'], selected_path: '/removed/copilot',
           token: 'must-not-reach-guest' } },
       { id: 'team-cli', name: 'Team CLI', available: true, enabled: true, command: 'private', env: { SECRET: 'private' } },
       preboundAntigravity ? { id: 'antigravity', name: 'Google Antigravity', available: true,
@@ -366,8 +368,8 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
   assert.deepEqual(guest.sent.at(-1), ['tether:node-cli-catalog-reply', {
     id: 'list-cli', ok: true, data: [
       { id: 'copilot', name: 'GitHub Copilot CLI', available: false,
-        installation: { cli_path: '', ide_path: '', adapter_path: '', configurable: true,
-          selected: false, on_path: false } },
+        installation: { cli_path: '', ide_path: '', adapter_path: '', selected_path: '/removed/copilot',
+          cli_names: ['copilot'], configurable: true, selected: false, on_path: false }, login_hint: 'copilot_cli' },
       { id: 'team-cli', name: 'Team CLI', available: true },
       { id: 'antigravity', name: 'Google Antigravity', available: false,
         antigravity: { cli_path: '', ide_path: '/apps/antigravity',
@@ -402,6 +404,14 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
   assert.deepEqual(seen.at(-1), {
     url: '/api/devices/target-a/fs/agents_cli_path',
     body: { id: 'copilot', path: '/tools/copilot' }, base: 'https://controller.example.test',
+  })
+  send('reset-unbound', 'reset_cli', { agentId: 'team-cli' })
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  send('reset-cli', 'reset_cli', { agentId: 'copilot', path: '/ignored', reset: false })
+  await flushHerdr()
+  assert.deepEqual(seen.at(-1), {
+    url: '/api/devices/target-a/fs/agents_cli_path',
+    body: { id: 'copilot', reset: true }, base: 'https://controller.example.test',
   })
   send('unavailable-cli', 'open', { agentId: 'copilot', cwd: '/project', folderId: 3 })
   assert.equal(guest.sent.at(-1)[1].ok, false)
@@ -506,9 +516,12 @@ test('only a CLI file picker can resolve a pasted target path through the canoni
   }
   const attachment = await pick('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', { pick_kind: 'file', pick_multiple: '1' })
   assert.equal(attachment.props.cliPathInput, false)
-  const cli = await pick('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', { pick_kind: 'file', pick_purpose: 'agent-cli' })
+  const cli = await pick('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', {
+    pick_kind: 'file', pick_purpose: 'agent-cli', pick_cli_names: 'codex.exe,codex.cmd,../bad',
+  })
   assert.equal(cli.props.cliPathInput, true)
   assert.equal(cli.props.device, 'target-a')
+  assert.equal(cli.props.title, '选择 codex.exe / codex.cmd')
 
   const requests = []
   const listing = async (url, { path }) => {

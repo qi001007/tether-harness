@@ -66,6 +66,25 @@ def test_provider_configuration_does_not_claim_verified_login_for_custom_or_buil
         agent_account_state.read_agent_account(service, "custom:unregistered")
 
 
+def test_zcode_adapter_version_does_not_confirm_vendor_runtime_installation(tmp_path):
+    env = {}
+    service = fixture(tmp_path, codeg=[{"agent_type": "zcode", "installed_version": "0.76.2", "env": env}])
+    report = agent_account_state.read_agent_account(service, "zcode")
+    assert report["installed"] is False and report["state"] == "not_installed"
+    assert report["login_hint"] == "zcode_vendor" and report["login_mode"] == "vendor"
+    entry = tmp_path / "zcode.cjs"
+    entry.touch()
+    env["ZCODE_BIN"] = str(entry)
+    report = agent_account_state.read_agent_account(service, "zcode")
+    assert report["installed"] is True and report["state"] == "unknown"
+
+
+def test_codeg_qoder_probe_cannot_hide_cli_detected_by_node(tmp_path):
+    service = fixture(tmp_path, node=("qoder",))
+    report = agent_account_state.read_agent_account(service, "qoder")
+    assert report["installed"] is True and report["state"] == "unknown"
+
+
 @pytest.mark.parametrize("verified,expected", [(True, "logged_in"), (False, "logged_out"), (None, "configured")])
 def test_cursor_requires_live_provider_verification(tmp_path, verified, expected):
     service = fixture(tmp_path, node=("cursor",), apis={"acp_cursor_auth_status": {

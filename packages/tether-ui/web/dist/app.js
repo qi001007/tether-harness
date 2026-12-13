@@ -182013,6 +182013,67 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
   );
 }
 
+// src/network-motion.js
+function networkNodeMode(zoom, count) {
+  if (zoom < (count > 12 ? 0.95 : 0.75)) return "dot";
+  return zoom >= 1.12 ? "glass" : "pill";
+}
+function stepNetworkSprings(list2, center, held, world = null) {
+  const unit = world?.unit ?? 1;
+  for (const node of list2) {
+    node.fx = 0;
+    node.fy = 0;
+  }
+  for (const node of list2) {
+    if (node === held) continue;
+    if (!center || node === center) {
+      node.fx += ((world?.x ?? 50) - node.x) * 6e-4;
+      node.fy += ((world?.y ?? 50) - node.y) * 6e-4;
+      continue;
+    }
+    const dx = center.x - node.x, dy = center.y - node.y;
+    const distance2 = Math.max(1e-3, Math.hypot(dx, dy));
+    const rest = node.orbit ?? 40;
+    const pull = (distance2 - rest) * 35e-4 + Math.max(0, distance2 - rest - 15 * unit) * 0.01;
+    node.fx += dx / distance2 * pull;
+    node.fy += dy / distance2 * pull;
+    center.fx -= dx / distance2 * pull * 0.22;
+    center.fy -= dy / distance2 * pull * 0.22;
+  }
+  for (let i = 0; i < list2.length; i++) {
+    for (let j2 = i + 1; j2 < list2.length; j2++) {
+      const a = list2[i], b2 = list2[j2];
+      const dx = b2.x - a.x, dy = b2.y - a.y;
+      const distance2 = Math.max(1e-3, Math.hypot(dx, dy));
+      if (distance2 >= 15 * unit) continue;
+      const push = (15 * unit - distance2) * 4e-3;
+      a.fx -= dx / distance2 * push;
+      a.fy -= dy / distance2 * push;
+      b2.fx += dx / distance2 * push;
+      b2.fy += dy / distance2 * push;
+    }
+  }
+  let moving = false;
+  for (const node of list2) {
+    if (node === held) {
+      moving = true;
+      continue;
+    }
+    node.vx = (node.vx + node.fx) * 0.95;
+    node.vy = (node.vy + node.fy) * 0.95;
+    node.x += node.vx;
+    node.y += node.vy;
+    if (!world) {
+      node.x = Math.min(96, Math.max(4, node.x));
+      node.y = Math.min(93, Math.max(7, node.y));
+      if (node.x <= 4 || node.x >= 96) node.vx *= -0.35;
+      if (node.y <= 7 || node.y >= 93) node.vy *= -0.35;
+    }
+    if (Math.abs(node.vx) + Math.abs(node.vy) > 2e-3 * unit) moving = true;
+  }
+  return moving;
+}
+
 // src/device-hardware.js
 function hasInventoryReader(device) {
   return device?.capabilities?.hardware_info_protocol === 1;
@@ -184513,8 +184574,12 @@ var NODE_CLI_FIELDS = {
   reopen: ["terminalId", "folderId"],
   bind_antigravity: ["path"],
   bind_cli: ["agentId", "path"],
+  reset_cli: ["agentId"],
   antigravity_login: []
 };
+function cliFileNames(names) {
+  return Array.isArray(names) ? [...new Set(names.slice(0, 12).filter((name) => typeof name === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(name)))] : [];
+}
 function isTargetExecutablePath(path) {
   return typeof path === "string" && path.length <= 4096 && !path.includes("\0") && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path);
 }
@@ -185653,7 +185718,8 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
             openRevision: codegOpenRevisionValue,
             kind: data.kind === "file" ? "file" : "folder",
             multiple: data.multiple === true,
-            cliPathInput
+            cliPathInput,
+            cliNames: cliPathInput ? cliFileNames(data.cliNames) : []
           });
         }
       }
@@ -185700,7 +185766,8 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
           frame2.contentWindow.postMessage({
             type: "tether:host-capabilities",
             sessionRestoreBridge: true,
-            agentCliPathPicker: true
+            agentCliPathPicker: true,
+            agentCliPickerNames: true
           }, origin);
         } catch (_2) {
         }
@@ -185883,6 +185950,8 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
                   key,
                   isTargetExecutablePath(row.installation[key]) ? row.installation[key] : ""
                 ])),
+                ...isTargetExecutablePath(row.installation.selected_path) ? { selected_path: row.installation.selected_path } : {},
+                ...Array.isArray(row.installation.cli_names) ? { cli_names: cliFileNames(row.installation.cli_names) } : {},
                 configurable: row.installation.configurable === true,
                 selected: row.installation.selected === true,
                 on_path: row.installation.on_path === true
@@ -185894,6 +185963,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
                 ...details ? { antigravity: details } : {},
                 ...row.id === "dsh" && row.source === "service" ? { nativeWorkbench: true } : {},
                 ...discovered ? { installation: discovered } : {},
+                ...["copilot_cli", "zcode_vendor"].includes(row.login_hint) ? { login_hint: row.login_hint } : {},
                 ...platform3 ? { platform: platform3 } : {}
               });
             }
@@ -185901,13 +185971,14 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
           cliProjectionRevision = revision;
           cliProjectionBase = pinnedBase;
           data = [...cliProjection.values()];
-        } else if (nodeCli && command === "bind_cli") {
+        } else if (nodeCli && (command === "bind_cli" || command === "reset_cli")) {
           const { agentId, path } = safeArgs;
           const agent2 = cliProjectionRevision === revision && cliProjectionBase === pinnedBase ? cliProjection.get(agentId) : void 0;
-          if (!agent2?.installation?.configurable || !isTargetExecutablePath(path)) {
+          const reset2 = command === "reset_cli";
+          if (!agent2?.installation?.configurable || (reset2 ? !agent2.installation.selected_path : !isTargetExecutablePath(path))) {
             throw new Error("\u8BF7\u9009\u62E9\u5F53\u524D\u76EE\u6807\u8BBE\u5907\u4E0A\u7684 Agent \u53EF\u6267\u884C\u6587\u4EF6\u3002");
           }
-          await postToTarget(base + "agents_cli_path", { id: agent2.id, path }, pinnedBase);
+          await postToTarget(base + "agents_cli_path", { id: agent2.id, ...reset2 ? { reset: true } : { path } }, pinnedBase);
           if (!current2()) return;
           data = { saved: true };
         } else if (nodeCli && command === "bind_antigravity") {
@@ -186640,9 +186711,10 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
         const pickKind = params.get("pick_kind");
         const pickMultiple = params.get("pick_multiple");
         const pickPurpose = params.get("pick_purpose");
+        const pickCliNames = params.get("pick_cli_names");
         const cliPathInput = pickPurpose === "agent-cli" && pickKind === "file" && pickMultiple === null;
-        const extraKeys = actionKeys.split(",").filter((key) => key !== "" && key !== "tether_action" && key !== "request_id" && key !== "pick_kind" && key !== "pick_multiple" && key !== "pick_purpose");
-        const validFolderPick = requestIds.length === 1 && extraKeys.length === 0 && params.getAll("tether_action").length === 1 && (pickKind === null || pickKind === "folder" || pickKind === "file") && (pickMultiple === null || pickMultiple === "1") && params.getAll("pick_purpose").length <= 1 && (pickPurpose === null || cliPathInput) && /^[0-9a-f-]{36}$/i.test(requestId);
+        const extraKeys = actionKeys.split(",").filter((key) => key !== "" && key !== "tether_action" && key !== "request_id" && key !== "pick_kind" && key !== "pick_multiple" && key !== "pick_purpose" && key !== "pick_cli_names");
+        const validFolderPick = requestIds.length === 1 && extraKeys.length === 0 && params.getAll("tether_action").length === 1 && (pickKind === null || pickKind === "folder" || pickKind === "file") && (pickMultiple === null || pickMultiple === "1") && params.getAll("pick_purpose").length <= 1 && (pickPurpose === null || cliPathInput) && params.getAll("pick_cli_names").length <= 1 && (pickCliNames === null || cliPathInput && pickCliNames.length <= 780) && /^[0-9a-f-]{36}$/i.test(requestId);
         if (validFolderPick) {
           const request = {
             id: requestId,
@@ -186653,7 +186725,8 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
             openRevision: codegOpenRevisionValue,
             kind: pickKind === "file" ? "file" : "folder",
             multiple: pickMultiple === "1",
-            cliPathInput
+            cliPathInput,
+            cliNames: pickCliNames ? cliFileNames(pickCliNames.split(",")) : []
           };
           setFolderPick((current2) => current2 && current2.id === requestId ? current2 : request);
         }
@@ -186694,6 +186767,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       agentAccountsBridge: true,
       sessionRestoreBridge: true,
       agentCliPathPicker: true,
+      agentCliPickerNames: true,
       ...magpieStatus ? { magpie: magpieStatus } : {},
       ...extensionsOverview ? { extensionsOverview } : {}
     };
@@ -186704,6 +186778,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       agentAccountsBridge: true,
       sessionRestoreBridge: true,
       agentCliPathPicker: true,
+      agentCliPickerNames: true,
       ...magpieStatus ? { magpie: magpieStatus } : {},
       ...extensionsOverview ? { extensionsOverview } : {}
     };
@@ -186885,6 +186960,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
             agentAccountsBridge: true,
             sessionRestoreBridge: true,
             agentCliPathPicker: true,
+            agentCliPickerNames: true,
             ...magpieStatus ? { magpie: magpieStatus } : {},
             ...extensionsOverview ? { extensionsOverview } : {}
           }, origin);
@@ -187399,6 +187475,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       kind: folderPick.kind === "file" ? "file" : "folder",
       multiple: folderPick.multiple === true,
       cliPathInput: folderPick.cliPathInput === true,
+      title: folderPick.cliNames?.length ? "\u9009\u62E9 " + folderPick.cliNames.slice(0, 2).join(" / ") : "",
       onDone: closeFolderPick
     }) : null
   );
@@ -207237,58 +207314,15 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         frameRef.current = 0;
         return;
       }
-      const byId = new Map(list2.map((node) => [node.id, node]));
-      const center2 = byId.get(centerIdRef.current);
-      const fx = new Map(list2.map((node) => [node.id, 0]));
-      const fy = new Map(list2.map((node) => [node.id, 0]));
-      let moving = false;
-      for (const node of list2) {
-        if (dragRef.current && dragRef.current.id === node.id) continue;
-        if (!center2 || node.id === center2.id) {
-          fx.set(node.id, fx.get(node.id) + (50 - node.x) * 6e-4);
-          fy.set(node.id, fy.get(node.id) + (50 - node.y) * 6e-4);
-          continue;
-        }
-        const dx = center2.x - node.x;
-        const dy = center2.y - node.y;
-        const distance2 = Math.max(1e-3, Math.hypot(dx, dy));
-        const pull = (distance2 - 40) * 35e-4 + Math.max(0, distance2 - 55) * 0.01;
-        fx.set(node.id, fx.get(node.id) + dx / distance2 * pull);
-        fy.set(node.id, fy.get(node.id) + dy / distance2 * pull);
-        fx.set(center2.id, fx.get(center2.id) - dx / distance2 * pull * 0.22);
-        fy.set(center2.id, fy.get(center2.id) - dy / distance2 * pull * 0.22);
-      }
-      for (let i = 0; i < list2.length; i += 1) {
-        for (let j2 = i + 1; j2 < list2.length; j2 += 1) {
-          const dx = list2[j2].x - list2[i].x;
-          const dy = list2[j2].y - list2[i].y;
-          const distance2 = Math.max(1e-3, Math.hypot(dx, dy));
-          if (distance2 >= 15) continue;
-          const push = (15 - distance2) * 4e-3;
-          fx.set(list2[i].id, fx.get(list2[i].id) - dx / distance2 * push);
-          fy.set(list2[i].id, fy.get(list2[i].id) - dy / distance2 * push);
-          fx.set(list2[j2].id, fx.get(list2[j2].id) + dx / distance2 * push);
-          fy.set(list2[j2].id, fy.get(list2[j2].id) + dy / distance2 * push);
-        }
-      }
-      for (const node of list2) {
-        if (dragRef.current && dragRef.current.id === node.id) {
-          moving = true;
-          continue;
-        }
-        node.vx = (node.vx + fx.get(node.id)) * 0.95;
-        node.vy = (node.vy + fy.get(node.id)) * 0.95;
-        node.x = clamp3(node.x + node.vx, 4, 96);
-        node.y = clamp3(node.y + node.vy, 7, 93);
-        if (node.x <= 4 || node.x >= 96) node.vx *= -0.35;
-        if (node.y <= 7 || node.y >= 93) node.vy *= -0.35;
-        if (Math.abs(node.vx) + Math.abs(node.vy) > 2e-3) moving = true;
-      }
+      const center2 = list2.find((node) => node.id === centerIdRef.current);
+      const held = list2.find((node) => node.id === dragRef.current?.id);
+      const moving = stepNetworkSprings(list2, center2, held);
       update(list2);
       frameRef.current = moving ? requestAnimationFrame(animate3) : 0;
     }
-    const compact = zoom < (devices.length > 12 ? 0.95 : 0.75);
-    const glassCard = zoom >= 1.12;
+    const mode = networkNodeMode(zoom, devices.length);
+    const compact = mode === "dot";
+    const glassCard = mode === "glass";
     const darkTheme = typeof document !== "undefined" && !!document.body && document.body.hasAttribute("data-ds-dark-theme");
     const cardHalfW = glassCard ? 114 : compact ? 18 : 82;
     const cardHalfH = glassCard ? 36 : compact ? 18 : 22;

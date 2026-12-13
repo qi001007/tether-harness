@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -21,7 +20,7 @@ from typing import Any, Callable
 
 from .acp import EXECUTABLE_SUFFIXES, resolve_executable
 from .agent_installation import (
-    ADAPTERS, IDES, cli_launch_environment, detect_ide, executable_file, install_bin_dirs,
+    ADAPTERS, IDES, cli_launch_environment, desktop_codex_binaries, detect_ide, executable_file, install_bin_dirs,
     matches_cli_name, windows_app_path,
 )
 from .agent_shortcuts import read_agent_shortcuts
@@ -86,7 +85,7 @@ BUILTINS: tuple[dict[str, Any], ...] = (
      "install": {"kind": "system", "url": "https://kiro.dev"}},
     {"id": "zcode", "name": "ZCode", "commands": ("zcode",), "kind": "acp",
      "transports": ("acp", "terminal"), "icon": "zcode", "color": "#0f766e",
-     "install": {"kind": "system", "url": "https://zcode.dev"}},
+     "install": {"kind": "system", "url": "https://zcode.z.ai"}},
     {"id": "trae", "name": "TRAE CLI", "commands": ("traecli", "trae"), "kind": "acp",
      "transports": ("acp", "terminal"), "icon": "trae", "color": "#2563eb",
      "install": {"kind": "system", "url": "https://trae.ai"}},
@@ -103,6 +102,18 @@ BUILTINS: tuple[dict[str, Any], ...] = (
 
 COLORS = ("#2563eb", "#d97706", "#7c3aed", "#0f766e", "#c2410c", "#0891b2", "#be185d", "#111827")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+LOGIN_MODES = {agent_id: agent_id for agent_id in ("codex", "qoder", "dsh", "antigravity")}
+LOGIN_HINTS = {"copilot": "copilot_cli", "zcode": "zcode_vendor"}
+
+
+def selectable_cli_names(spec: dict[str, Any]) -> list[str]:
+    agent_id = spec["id"]
+    if agent_id == "dsh":
+        return []
+    if agent_id == "antigravity":
+        return ["agy.exe" if os.name == "nt" else "agy"]
+    suffixes = EXECUTABLE_SUFFIXES if os.name == "nt" else ("",)
+    return [name + suffix for name in spec["commands"] for suffix in suffixes]
 
 
 def _ensure_user_path(home: Path) -> None:
@@ -139,21 +150,38 @@ def agent_home() -> Path:
     return Path("D:/Tether/agents") if os.name == "nt" else Path("/opt/tether/agents")
 
 
-def resolve_agent_executable(name: str, *, directories: tuple[Path, ...] | None = None) -> str:
+def resolve_agent_executable(name: str, *, directories: tuple[Path, ...] | None = None,
+                             exclude: str = "") -> str:
     """Check PATH and standard install directories for this exact command."""
+    def usable(candidate: Path) -> bool:
+        return executable_file(candidate) and not _same_path(str(candidate), exclude)
+
     found = resolve_executable(name)
-    if found and executable_file(path := Path(found)):
+    if found and usable(path := Path(found)):
         return str(path)
-    home = agent_home().absolute()
     suffixes = EXECUTABLE_SUFFIXES if os.name == "nt" else ("",)
+    if found and _same_path(found, exclude):
+        # An IDE can share the command name with its CLI and appear earlier on PATH.
+        for folder in os.environ.get("PATH", "").split(os.pathsep):
+            for suffix in suffixes:
+                candidate = Path(folder) / (name + suffix)
+                if usable(candidate):
+                    return str(candidate)
+    home = agent_home().absolute()
     roots = (home, home / "bin", home / "node_modules" / ".bin")
     roots += install_bin_dirs() if directories is None else directories
     for root in roots:
         for suffix in suffixes:
             candidate = root / (name + suffix)
-            if executable_file(candidate):
+            if usable(candidate):
                 return str(candidate)
-    return windows_app_path(name + ".exe") if os.name == "nt" else ""
+    # Microsoft Copilot also registers a desktop application under this name.
+    registered = windows_app_path(name + ".exe") if os.name == "nt" and name != "copilot" else ""
+    return registered if registered and usable(Path(registered)) else ""
+
+
+def _same_path(path: str, other: str) -> bool:
+    return bool(path and other and os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(other)))
 
 
 class AgentRegistry:
@@ -185,7 +213,8 @@ class AgentRegistry:
                       find_cli: Callable[[str], str]) -> dict[str, Any]:
         agent_id = spec["id"]
         ide = detect_ide(agent_id) or shortcut.get("ide_path", "")
-        configured = str(entry.get("cli_path") or "")
+        selected_path = str(entry.get("cli_path") or "")
+        configured = selected_path
         if agent_id == "qoder" and not configured and not entry.get("command"):
             selected = os.environ.get("TETHER_CODEG_QODER_CLI", "").strip()
             if Path(selected).is_absolute():
@@ -194,27 +223,26 @@ class AgentRegistry:
                 configured = find_cli(selected)
         manual = str(entry.get("command") or "")
         if manual and not configured:
-            manual = resolve_executable(manual) or manual
+            manual = (find_cli(manual, exclude=ide) if Path(manual).name == manual else resolve_executable(manual)) or manual
         paths = (configured or manual,) if configured or manual else (
-            find_cli(name) for name in spec["commands"]
+            find_cli(name, exclude=ide) for name in spec["commands"]
         )
         cli = next((path for path in paths if path and executable_file(Path(path))
-                    and not self._same_path(path, ide)
+                    and not _same_path(path, ide)
                     and not matches_cli_name(Path(path), ADAPTERS.get(agent_id, ()))), "")
         if not (cli or configured or manual):
             cli = shortcut.get("cli_path", "")
+        if agent_id == "codex" and not (cli or configured or manual):
+            cli = next((str(path) for path in sorted(desktop_codex_binaries()) if executable_file(path)), "")
         adapter = next((path for name in ADAPTERS.get(agent_id, ())
                         if (path := find_cli(name))), "")
         if manual and matches_cli_name(Path(manual), ADAPTERS.get(agent_id, ())) and executable_file(Path(manual)):
             adapter = manual
         command_name = Path(cli).stem if os.name == "nt" else Path(cli).name
-        on_path = bool(cli and self._same_path(cli, resolve_executable(command_name)))
+        on_path = _same_path(cli, resolve_executable(command_name)) if cli else False
         return {"cli_path": cli, "ide_path": ide, "adapter_path": adapter, "configurable": agent_id != "dsh",
-                "selected": bool(entry.get("cli_path")), "on_path": on_path}
-
-    @staticmethod
-    def _same_path(path: str, other: str) -> bool:
-        return bool(other and os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(other)))
+                "cli_names": selectable_cli_names(spec), "selected": bool(selected_path),
+                "selected_path": selected_path, "on_path": on_path}
 
     def _detected(self, spec: dict[str, Any], entry: dict[str, Any], shortcut: dict[str, str],
                   find_cli: Callable[[str], str]) -> dict[str, Any]:
@@ -234,15 +262,18 @@ class AgentRegistry:
     def _antigravity_record(self, spec: dict[str, Any], entry: dict[str, Any], shortcut: dict[str, str],
                             find_cli: Callable[[str], str]) -> dict[str, Any]:
         configured = str(entry.get("command") or "")
-        cli_override = str(entry.get("cli_path") or entry.get("antigravity_cli_path") or (
-            configured if Path(configured).is_absolute() and is_antigravity_cli(configured) else ""))
+        selected_path = str(entry.get("cli_path") or entry.get("antigravity_cli_path") or "")
+        cli_override = selected_path or (configured if Path(configured).is_absolute()
+                                         and is_antigravity_cli(configured) else "")
         legacy = configured if Path(configured).stem.casefold() == "agy_acp_server" else ""
         detail = detect_antigravity(cli_override, legacy or find_cli("agy_acp_server"))
-        if not (detail["cli_path"] or cli_override):
+        if cli_override:
+            detail["cli_path"] = cli_override if is_antigravity_cli(cli_override) and executable_file(Path(cli_override)) else ""
+        elif not detail["cli_path"]:
             detail["cli_path"] = find_cli("agy") or shortcut.get("cli_path", "")
         detail["ide_path"] = detail["ide_path"] or shortcut.get("ide_path", "")
         cli = detail["cli_path"]
-        command = cli or detail["legacy_acp_path"]
+        command = cli if cli_override else cli or detail["legacy_acp_path"]
         return {
             **self._manual_record(spec["id"], {
                 **entry, "command": command, "name": spec["name"], "kind": "acp",
@@ -257,7 +288,8 @@ class AgentRegistry:
             "installation": {
                 "cli_path": cli, "ide_path": detail["ide_path"],
                 "adapter_path": detail["legacy_acp_path"], "configurable": True,
-                "selected": bool(cli_override), "on_path": bool(cli and self._same_path(cli, resolve_executable("agy"))),
+                "cli_names": selectable_cli_names(spec), "selected": bool(selected_path),
+                "selected_path": selected_path, "on_path": _same_path(cli, resolve_executable("agy")),
             },
         }
 
@@ -308,11 +340,17 @@ class AgentRegistry:
                     record["source"] = "overridden"
                     record["install"] = self._install_info(spec)
                     record["installation"] = self._installation(spec, entry, shortcut, find_cli)
-                    if entry.get("cli_path"):
-                        record["command"] = record["installation"]["cli_path"]
-                        record["available"] = bool(record["command"])
+                    installation = record["installation"]
+                    command = installation["cli_path"]
+                    if not command and not installation["selected"] and _same_path(record["command"], installation["adapter_path"]):
+                        command = installation["adapter_path"]
+                    record.update(command=command, available=bool(command))
                 else:
                     record = self._detected(spec, entry or {}, shortcut, find_cli)
+                record["login_mode"] = LOGIN_MODES.get(spec["id"],
+                    "vendor" if spec["id"] in LOGIN_HINTS else "provider_settings")
+                if spec["id"] in LOGIN_HINTS:
+                    record["login_hint"] = LOGIN_HINTS[spec["id"]]
                 records.append(record)
                 seen.add(spec["id"])
             for agent_id, entry in configured.items():
@@ -469,9 +507,11 @@ class AgentRegistry:
                 name = "agy.exe" if os.name == "nt" else "agy"
                 raise ValueError(f"Select the Google Antigravity executable {name} on the target")
         else:
-            known = matches_cli_name(path, spec["commands"]) and not self._same_path(str(path), detect_ide(agent_id))
+            ide = detect_ide(agent_id) or read_agent_shortcuts((spec,), IDES).get(agent_id, {}).get("ide_path", "")
+            known = matches_cli_name(path, spec["commands"]) and not _same_path(str(path), ide)
             if not known or not executable_file(path):
-                raise ValueError(f"Select an installed {spec['name']} executable on the target")
+                names = ", ".join(selectable_cli_names(spec))
+                raise ValueError(f"Select an installed {spec['name']} executable on the target ({names})")
         with self.lock:
             configured = self._load()
             record = configured.get(agent_id)
@@ -483,6 +523,21 @@ class AgentRegistry:
 
     def bind_antigravity_cli(self, path: Path) -> dict[str, Any]:
         return self.bind_cli("antigravity", path)
+
+    def clear_cli_binding(self, agent_id: str) -> dict[str, Any]:
+        if not any(spec["id"] == agent_id and selectable_cli_names(spec) for spec in BUILTINS):
+            raise ValueError("This agent does not have a selectable CLI")
+        with self.lock:
+            configured = self._load()
+            entry = configured.get(agent_id)
+            if isinstance(entry, dict):
+                selected = entry.pop("cli_path", None)
+                legacy = entry.pop("antigravity_cli_path", None)
+                if selected is not None or legacy is not None:
+                    if not entry:
+                        configured.pop(agent_id)
+                    self._save(configured)
+        return self.catalog(force=True)
 
     def remove(self, agent_id: str) -> dict[str, Any]:
         with self.lock:

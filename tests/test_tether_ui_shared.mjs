@@ -5,6 +5,7 @@ import {
   deviceAfterLocalIdentity,
   hubUnavailableLocalState
 } from '../packages/tether-ui/src/app.js'
+import { networkNodeMode, stepNetworkSprings } from '../packages/tether-ui/src/network-motion.js'
 import { createWebNative } from '../packages/tether-ui/src/hosts/web.js'
 import { readCodegPreferenceOverrides } from '../packages/tether-ui/src/settings-panel.js'
 
@@ -974,6 +975,7 @@ test('the network detail panel floats over the canvas instead of resizing it', (
   assert.match(canvas, /h\(NetworkGraph, \{[\s\S]*?\}\)\s*\),\s*h\(NetworkDetailPanel/)
   const projection = graph.slice(graph.indexOf('const compact ='), graph.indexOf('const startPan ='))
   const project = new Function('stageSize', 'nodes', 'zoom', 'detailOpen', [
+    `const mode = (${networkNodeMode.toString()})(zoom, nodes.length)`,
     'const devices = nodes, posZoom = zoom, pan = { x: 0, y: 0 }',
     'const clamp = (n, min, max) => Math.min(max, Math.max(min, n))',
     projection,
@@ -994,7 +996,12 @@ test('the network layout is radial and keeps motion state across page switches',
   assert.match(shared, /vx: valid && Number\.isFinite\(saved\.vx\)/)
   assert.match(shared, /vx: Math\.round\(\(node\.vx \|\| 0\) \* 10000\)/)
   assert.match(shared, /saveStoredPositions\(centerIdRef\.current, nodesRef\.current\)/)
-  assert.match(shared, /devices\.length > 12/)
+  assert.equal(networkNodeMode(0.8, 13), 'dot')
+  assert.equal(networkNodeMode(0.8, 4), 'pill')
+  assert.equal(networkNodeMode(1.12, 4), 'glass')
+  const list = [{ x: 50, y: 50, vx: 0, vy: 0 }, { x: 95, y: 50, vx: 0, vy: 0 }]
+  assert.ok(stepNetworkSprings(list, list[0], null))
+  assert.ok(list[0].x > 50 && list[1].x < 95)
 })
 
 test('the login screen exits the DSH panel and hides the server override', () => {

@@ -2105,6 +2105,11 @@ class FsService:
 
     def _op_agents_cli_path(self, args: dict[str, Any]) -> Any:
         agent_id, requested = args.get("id"), args.get("path")
+        if args.keys() == {"id", "reset"} and args["reset"] is True and isinstance(agent_id, str):
+            try:
+                return self.agents.clear_cli_binding(agent_id)
+            except ValueError as exc:
+                raise FsError(str(exc), "bad_args") from None
         if (args.keys() != {"id", "path"} or not isinstance(agent_id, str)
                 or not isinstance(requested, str) or not requested or len(requested) > 4096
                 or "\0" in requested or not Path(requested).is_absolute()):

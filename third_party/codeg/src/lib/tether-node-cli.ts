@@ -12,12 +12,15 @@ export interface NodeCliAgent {
   available: boolean
   nativeWorkbench?: boolean
   platform?: "win32" | "darwin" | "linux"
+  login_hint?: "copilot_cli" | "zcode_vendor"
   installation?: {
     cli_path: string
     ide_path: string
     adapter_path: string
     configurable: boolean
     selected: boolean
+    selected_path?: string
+    cli_names?: string[]
     on_path: boolean
   }
   antigravity?: {
@@ -50,7 +53,7 @@ export function supplementalNodeCliAgents(agents: AcpAgentInfo[], cli: NodeCliAg
 
 const REQUEST = "tether:node-cli-catalog"
 const REPLY = "tether:node-cli-catalog-reply"
-type CliRequest = { id: string; command: "list" | "open" | "reopen" | "bind_antigravity" | "bind_cli" | "antigravity_login"; args: Record<string, string | number | boolean> }
+type CliRequest = { id: string; command: "list" | "open" | "reopen" | "bind_antigravity" | "bind_cli" | "reset_cli" | "antigravity_login"; args: Record<string, string | number | boolean> }
 type CliReply = { id: string; ok: boolean; data?: unknown; error?: { message?: string } }
 type CliBridge = {
   send: (payload: CliRequest) => void
@@ -144,6 +147,13 @@ export async function bindNodeAgentCli(agentId: string, path: string) {
   const client = bridge()
   if (!client) throw new Error("Target CLI is unavailable")
   await request(client, "bind_cli", { agentId, path })
+  await refreshNodeCliCatalog(true)
+}
+
+export async function resetNodeAgentCli(agentId: string) {
+  const client = bridge()
+  if (!client) throw new Error("Target CLI is unavailable")
+  await request(client, "reset_cli", { agentId })
   await refreshNodeCliCatalog(true)
 }
 

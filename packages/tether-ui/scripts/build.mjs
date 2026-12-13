@@ -70,6 +70,7 @@ const dshHost = strip('hosts/dsh.js')
 const transferEngine = strip('transfer.js')
 const transferPage = strip('transfer-page.js')
 const terminalDock = strip('terminal-dock.js')
+const networkMotion = strip('network-motion.js')
 const deviceHardware = strip('device-hardware.js')
 const agentIcons = strip('agent-icons.js')
 const agentCache = strip('agent-cache.js')
@@ -125,6 +126,7 @@ ${teamManagement}
 ${transferEngine}
 ${transferPage}
 ${terminalDock}
+${networkMotion}
 ${deviceHardware}
 ${agentIcons}
 ${agentCache}

@@ -17,6 +17,12 @@ def test_catalog_lists_builtins_and_manual_agents(tmp_path) -> None:
     ids = {item["id"] for item in catalog["agents"]}
     assert {"codex", "opencode", "qoder", "claude", "dsh"} <= ids
     assert catalog["path"].endswith("agents.json")
+    builtins = {row["id"]: row for row in catalog["agents"]}
+    assert all(row["login_mode"] for row in builtins.values())
+    assert all(bool(row["installation"]["cli_names"]) == (row["id"] != "dsh") for row in builtins.values())
+    assert builtins["antigravity"]["installation"]["cli_names"] == ["agy.exe" if os.name == "nt" else "agy"]
+    assert builtins["copilot"]["login_hint"] == "copilot_cli"
+    assert builtins["zcode"]["login_hint"] == "zcode_vendor"
 
     saved = registry.save({
         "name": "Python Worker", "command": sys.executable, "args": ["--version"],
@@ -94,6 +100,12 @@ def test_antigravity_distinguishes_ide_legacy_acp_and_native_cli(tmp_path, monke
     custom.touch(mode=0o700)
     registry.bind_antigravity_cli(custom)
     assert AgentRegistry(registry.path.parent).get("antigravity")["command"] == str(custom)
+    custom.unlink()
+    registry.catalog(force=True)
+    broken = registry.get("antigravity")
+    assert not broken["available"] and broken["installation"]["selected_path"] == str(custom)
+    registry.clear_cli_binding("antigravity")
+    assert registry.get("antigravity")["command"] == str(cli)
     with pytest.raises(ValueError, match="Google Antigravity executable agy"):
         registry.bind_antigravity_cli(ide)
 
@@ -233,6 +245,22 @@ def test_known_install_and_binding_do_not_run_detected_programs(tmp_path, monkey
     assert bound["name"] == "My Copilot"
     with pytest.raises(ValueError, match="executable"):
         registry.bind_cli("codex", installed)
+    override.unlink()
+    registry.catalog(force=True)
+    broken = registry.get("copilot")
+    assert broken["available"] is False and broken["command"] == ""
+    assert broken["installation"]["selected_path"] == str(override)
+    assert broken["installation"]["cli_path"] == ""
+    from tether.node.fs_service import FsService, FsError
+    from types import SimpleNamespace
+    service = SimpleNamespace(agents=registry)
+    with pytest.raises(FsError):
+        FsService._op_agents_cli_path(service, {"id": "copilot", "reset": "yes"})
+    FsService._op_agents_cli_path(service, {"id": "copilot", "reset": True})
+    restored = registry.get("copilot")
+    assert restored["installation"]["selected_path"] == ""
+    assert restored["command"] == str(installed)
+    assert restored["env"] == bound["env"] and restored["enabled"] == bound["enabled"]
 
 
 def test_detected_ide_and_standalone_adapter_do_not_become_terminal_commands(tmp_path, monkeypatch) -> None:
@@ -244,13 +272,36 @@ def test_detected_ide_and_standalone_adapter_do_not_become_terminal_commands(tmp
     ide.touch(mode=0o700)
     adapter.touch(mode=0o700)
     monkeypatch.setattr(agent_registry, "detect_ide", lambda agent: str(ide) if agent == "codex" else "")
+    monkeypatch.setattr(agent_registry, "desktop_codex_binaries", lambda: [])
     monkeypatch.setattr(agent_registry, "resolve_agent_executable",
                         lambda name, **_: {"codex": str(ide), "codex-acp": str(adapter)}.get(name, ""))
     registry = AgentRegistry(tmp_path / "node")
     record = registry.get("codex")
-    assert record["installation"] == {"cli_path": "", "ide_path": str(ide), "adapter_path": str(adapter),
-                                       "configurable": True, "selected": False, "on_path": False}
+    installation = record["installation"]
+    assert not installation["cli_path"] and not installation["on_path"]
+    assert installation["ide_path"] == str(ide) and installation["adapter_path"] == str(adapter)
+    assert installation["configurable"] and not installation["selected"]
     assert record["available"] is False and record["command"] == ""
     for wrong_file in (ide, adapter):
         with pytest.raises(ValueError, match="executable"):
             registry.bind_cli("codex", wrong_file)
+
+    native_cli = tmp_path / "app-resources" / ("codex" + extension)
+    native_cli.parent.mkdir()
+    native_cli.touch(mode=0o700)
+    monkeypatch.setattr(agent_registry, "desktop_codex_binaries", lambda: [native_cli])
+    registry.catalog(force=True)
+    assert registry.get("codex")["installation"]["cli_path"] == str(native_cli)
+
+
+def test_an_ide_earlier_on_path_does_not_hide_the_cli(tmp_path, monkeypatch):
+    from tether.node import agent_registry
+
+    extension = ".exe" if os.name == "nt" else ""
+    ide, cli = (tmp_path / folder / ("zcode" + extension) for folder in ("ide", "cli"))
+    for program in (ide, cli):
+        program.parent.mkdir()
+        program.touch(mode=0o700)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(ide.parent), str(cli.parent))))
+    monkeypatch.setattr(agent_registry, "resolve_executable", lambda _name: str(ide))
+    assert agent_registry.resolve_agent_executable("zcode", exclude=str(ide), directories=()) == str(cli)

@@ -31,7 +31,7 @@ import {
   type TargetAgentAccountStatus,
 } from "@/lib/tether-agent-accounts"
 import { onNativeDshGuestActivity } from "@/lib/native-dsh"
-import { openNodeAntigravityLogin } from "@/lib/tether-node-cli"
+import { openNodeAntigravityLogin, type NodeCliAgent } from "@/lib/tether-node-cli"
 import type { AgentType } from "@/lib/types"
 import { requestAgentConfiguration } from "@/lib/tether-settings-routing"
 import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
@@ -92,6 +92,7 @@ type AccountPanelProps = {
   agentType: AgentType
   hostBridgeReady: boolean
   targetAntigravityCliReady?: boolean
+  loginHint?: NodeCliAgent["login_hint"]
   loadingFallback?: ReactNode
   onSwitchState?: (state: "pending" | "ready" | "failed") => void
 }
@@ -99,11 +100,18 @@ type AccountPanelProps = {
 export function TetherAgentAccountsPanel(props: AccountPanelProps) {
   if (props.agentType === "qoder") return props.hostBridgeReady ? <QoderAccountPanel /> : null
   if (props.agentType === "codex") return <AgentProfilesPanel {...props} />
-  return props.hostBridgeReady || props.targetAntigravityCliReady !== undefined
-    ? <TargetAccountPanel key={props.agentType} {...props} /> : null
+  return props.hostBridgeReady || props.targetAntigravityCliReady !== undefined || props.loginHint
+    ? <TetherTargetAccountPanel key={props.agentType} targetAgentId={props.agentType} {...props} /> : null
 }
 
-function TargetAccountPanel({ agentType, hostBridgeReady, targetAntigravityCliReady }: AccountPanelProps) {
+type TargetAccountPanelProps = Pick<AccountPanelProps, "hostBridgeReady" | "targetAntigravityCliReady" | "loginHint"> & {
+  targetAgentId: string
+  agentType?: AgentType
+}
+
+export function TetherTargetAccountPanel({
+  targetAgentId, agentType, hostBridgeReady, targetAntigravityCliReady, loginHint,
+}: TargetAccountPanelProps) {
   const zh = useLocale().toLowerCase().startsWith("zh")
   const [account, setAccount] = useState<TargetAgentAccountStatus | null>(null)
   const [loading, setLoading] = useState(hostBridgeReady)
@@ -113,14 +121,14 @@ function TargetAccountPanel({ agentType, hostBridgeReady, targetAntigravityCliRe
     if (!hostBridgeReady) return
     setLoading(true)
     try {
-      const state = await requestTetherAgentAccounts<TargetAgentAccountStatus>("target_status", { agent: agentType })
+      const state = await requestTetherAgentAccounts<TargetAgentAccountStatus>("target_status", { agent: targetAgentId })
       if (active.current) setAccount(state)
     } catch {
       if (active.current) setAccount(null)
     } finally {
       if (active.current) setLoading(false)
     }
-  }, [agentType, hostBridgeReady])
+  }, [targetAgentId, hostBridgeReady])
   useEffect(() => {
     active.current = true
     void refresh()
@@ -139,7 +147,7 @@ function TargetAccountPanel({ agentType, hostBridgeReady, targetAntigravityCliRe
   const state = targetAntigravity && account?.login_mode !== "antigravity"
     ? targetAntigravityCliReady ? "unknown" : "not_installed"
     : account?.state ?? "unknown"
-  const provider = account?.login_mode === "provider_settings" && account.codeg_agent_type === agentType
+  const provider = agentType && account?.login_mode === "provider_settings" && account.codeg_agent_type === agentType
   const canSignIn = targetAntigravityCliReady && state !== "logged_in"
 
   const openGoogleLogin = async () => {
@@ -161,6 +169,7 @@ function TargetAccountPanel({ agentType, hostBridgeReady, targetAntigravityCliRe
     unknown: zh ? "登录未验证" : "Sign-in unverified",
     not_installed: zh ? "目标未安装" : "Not installed on target",
   }
+  if (!hostBridgeReady && !targetAntigravity && !loginHint) return null
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border tether-agent-detail-card bg-background/60 p-3 text-xs">
       <span role="status">
@@ -172,7 +181,28 @@ function TargetAccountPanel({ agentType, hostBridgeReady, targetAntigravityCliRe
             {openingLogin && <Loader2 className="size-3.5 animate-spin" />}
             {zh ? "Google 登录" : "Sign in with Google"}
           </Button>
-        ) : provider ? (
+        ) : loginHint === "zcode_vendor" ? (
+          <>
+            {agentType && (
+              <Button type="button" variant="outline" size="sm" onClick={() => requestAgentConfiguration(agentType)}>
+                {zh ? "运行时配置" : "Runtime settings"}
+              </Button>
+            )}
+            {state !== "logged_in" && (
+              <Button asChild variant="ghost" size="sm">
+                <a href="https://docs.codeg.app/guide/agent-setup#zcode" target="_blank" rel="noreferrer">
+                  {zh ? "登录指南" : "Sign-in guide"}
+                </a>
+              </Button>
+            )}
+          </>
+        ) : loginHint === "copilot_cli" && state !== "logged_in" ? (
+          <Button asChild variant="ghost" size="sm">
+            <a href="https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli" target="_blank" rel="noreferrer">
+              {zh ? "登录指南" : "Sign-in guide"}
+            </a>
+          </Button>
+        ) : agentType && provider ? (
           <Button type="button" variant="outline" size="sm" onClick={() => requestAgentConfiguration(agentType)}>
             {zh ? "账号设置" : "Account settings"}
           </Button>
@@ -191,6 +221,17 @@ function TargetAccountPanel({ agentType, hostBridgeReady, targetAntigravityCliRe
       {canSignIn && <p className="basis-full text-muted-foreground">
         {zh ? "在登录终端打开 Google 验证页，填回授权码。返回这里会自动检查。" : "Open Google in the sign-in terminal and paste the code there. Status refreshes on return."}
       </p>}
+      {!loading && state !== "logged_in" && loginHint === "copilot_cli" && (
+        <p className="basis-full text-muted-foreground">
+          {zh ? "打开项目 CLI 终端，输入" : "Open the project CLI terminal and enter"} <code>/login</code>
+        </p>
+      )}
+      {!loading && state !== "logged_in" && loginHint === "zcode_vendor" && (
+        <p className="basis-full text-muted-foreground">
+          {zh ? "在目标设备的 ZCode 应用登录，或在 ZCode 配置 Coding Plan API Key。"
+            : "Sign in to ZCode on the target device or set a Coding Plan API key in ZCode."}
+        </p>
+      )}
     </div>
   )
 }

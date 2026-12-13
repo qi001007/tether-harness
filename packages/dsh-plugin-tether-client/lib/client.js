@@ -47637,6 +47637,64 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
     ) : null
   )
 }
+// Shared with the Hub device map. The APP uses stage percentages, the Hub a free world.
+function networkNodeMode(zoom, count) {
+  if (zoom < (count > 12 ? 0.95 : 0.75)) return 'dot'
+  return zoom >= 1.12 ? 'glass' : 'pill'
+}
+
+function stepNetworkSprings(list, center, held, world = null) {
+  const unit = world?.unit ?? 1
+  for (const node of list) {
+    node.fx = 0
+    node.fy = 0
+  }
+  for (const node of list) {
+    if (node === held) continue
+    if (!center || node === center) {
+      node.fx += ((world?.x ?? 50) - node.x) * 0.0006
+      node.fy += ((world?.y ?? 50) - node.y) * 0.0006
+      continue
+    }
+    const dx = center.x - node.x, dy = center.y - node.y
+    const distance = Math.max(0.001, Math.hypot(dx, dy))
+    const rest = node.orbit ?? 40
+    const pull = (distance - rest) * 0.0035 + Math.max(0, distance - rest - 15 * unit) * 0.01
+    node.fx += dx / distance * pull
+    node.fy += dy / distance * pull
+    center.fx -= dx / distance * pull * 0.22
+    center.fy -= dy / distance * pull * 0.22
+  }
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      const a = list[i], b = list[j]
+      const dx = b.x - a.x, dy = b.y - a.y
+      const distance = Math.max(0.001, Math.hypot(dx, dy))
+      if (distance >= 15 * unit) continue
+      const push = (15 * unit - distance) * 0.004
+      a.fx -= dx / distance * push
+      a.fy -= dy / distance * push
+      b.fx += dx / distance * push
+      b.fy += dy / distance * push
+    }
+  }
+  let moving = false
+  for (const node of list) {
+    if (node === held) { moving = true; continue }
+    node.vx = (node.vx + node.fx) * 0.95
+    node.vy = (node.vy + node.fy) * 0.95
+    node.x += node.vx
+    node.y += node.vy
+    if (!world) {
+      node.x = Math.min(96, Math.max(4, node.x))
+      node.y = Math.min(93, Math.max(7, node.y))
+      if (node.x <= 4 || node.x >= 96) node.vx *= -0.35
+      if (node.y <= 7 || node.y >= 93) node.vy *= -0.35
+    }
+    if (Math.abs(node.vx) + Math.abs(node.vy) > 0.002 * unit) moving = true
+  }
+  return moving
+}
 function hasInventoryReader(device) {
   return device?.capabilities?.hardware_info_protocol === 1
 }
@@ -48970,7 +49028,12 @@ const NATIVE_DSH_REPLY = 'tether:native-dsh-reply'
 const NODE_CLI_REQUEST = 'tether:node-cli-catalog'
 const NODE_CLI_REPLY = 'tether:node-cli-catalog-reply'
 const NODE_CLI_FIELDS = { list: ['fresh'], open: ['agentId', 'cwd', 'folderId'], reopen: ['terminalId', 'folderId'],
-  bind_antigravity: ['path'], bind_cli: ['agentId', 'path'], antigravity_login: [] }
+  bind_antigravity: ['path'], bind_cli: ['agentId', 'path'], reset_cli: ['agentId'], antigravity_login: [] }
+function cliFileNames(names) {
+  return Array.isArray(names)
+    ? [...new Set(names.slice(0, 12).filter((name) => typeof name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(name)))]
+    : []
+}
 function isTargetExecutablePath(path) {
   return typeof path === 'string' && path.length <= 4096 && !path.includes('\0')
     && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path)
@@ -50045,7 +50108,8 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
             id, mode: 'iframe', source: event.source || null, guest: null,
             deviceId: device, openRevision: codegOpenRevisionValue,
             kind: data.kind === 'file' ? 'file' : 'folder',
-            multiple: data.multiple === true, cliPathInput
+            multiple: data.multiple === true, cliPathInput,
+            cliNames: cliPathInput ? cliFileNames(data.cliNames) : []
           })
         }
       }
@@ -50085,6 +50149,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
             type: 'tether:host-capabilities',
             sessionRestoreBridge: true,
             agentCliPathPicker: true,
+            agentCliPickerNames: true,
           }, origin)
         } catch (_) {}
       }
@@ -50278,6 +50343,8 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
                     ...Object.fromEntries(['cli_path', 'ide_path', 'adapter_path'].map((key) => [
                       key, isTargetExecutablePath(row.installation[key]) ? row.installation[key] : ''
                     ])),
+                    ...(isTargetExecutablePath(row.installation.selected_path) ? { selected_path: row.installation.selected_path } : {}),
+                    ...(Array.isArray(row.installation.cli_names) ? { cli_names: cliFileNames(row.installation.cli_names) } : {}),
                     configurable: row.installation.configurable === true,
                     selected: row.installation.selected === true,
                     on_path: row.installation.on_path === true
@@ -50290,6 +50357,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
                 ...(details ? { antigravity: details } : {}),
                 ...(row.id === 'dsh' && row.source === 'service' ? { nativeWorkbench: true } : {}),
                 ...(discovered ? { installation: discovered } : {}),
+                ...(['copilot_cli', 'zcode_vendor'].includes(row.login_hint) ? { login_hint: row.login_hint } : {}),
                 ...(platform ? { platform } : {})
               })
             }
@@ -50297,14 +50365,15 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
           cliProjectionRevision = revision
           cliProjectionBase = pinnedBase
           data = [...cliProjection.values()]
-        } else if (nodeCli && command === 'bind_cli') {
+        } else if (nodeCli && (command === 'bind_cli' || command === 'reset_cli')) {
           const { agentId, path } = safeArgs
           const agent = cliProjectionRevision === revision && cliProjectionBase === pinnedBase
             ? cliProjection.get(agentId) : undefined
-          if (!agent?.installation?.configurable || !isTargetExecutablePath(path)) {
+          const reset = command === 'reset_cli'
+          if (!agent?.installation?.configurable || (reset ? !agent.installation.selected_path : !isTargetExecutablePath(path))) {
             throw new Error('请选择当前目标设备上的 Agent 可执行文件。')
           }
-          await postToTarget(base + 'agents_cli_path', { id: agent.id, path }, pinnedBase)
+          await postToTarget(base + 'agents_cli_path', { id: agent.id, ...(reset ? { reset: true } : { path }) }, pinnedBase)
           if (!current()) return
           data = { saved: true }
         } else if (nodeCli && command === 'bind_antigravity') {
@@ -51051,10 +51120,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         const pickKind = params.get('pick_kind')
         const pickMultiple = params.get('pick_multiple')
         const pickPurpose = params.get('pick_purpose')
+        const pickCliNames = params.get('pick_cli_names')
         const cliPathInput = pickPurpose === 'agent-cli' && pickKind === 'file' && pickMultiple === null
         const extraKeys = actionKeys.split(',').filter((key) => key !== ''
           && key !== 'tether_action' && key !== 'request_id'
-          && key !== 'pick_kind' && key !== 'pick_multiple' && key !== 'pick_purpose')
+          && key !== 'pick_kind' && key !== 'pick_multiple' && key !== 'pick_purpose' && key !== 'pick_cli_names')
         const validFolderPick = requestIds.length === 1
           && extraKeys.length === 0
           && params.getAll('tether_action').length === 1
@@ -51062,13 +51132,16 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
           && (pickMultiple === null || pickMultiple === '1')
           && params.getAll('pick_purpose').length <= 1
           && (pickPurpose === null || cliPathInput)
+          && params.getAll('pick_cli_names').length <= 1
+          && (pickCliNames === null || (cliPathInput && pickCliNames.length <= 780))
           && /^[0-9a-f-]{36}$/i.test(requestId)
         if (validFolderPick) {
           const request = {
             id: requestId, mode: 'webview', source: null, guest,
             deviceId: device, openRevision: codegOpenRevisionValue,
             kind: pickKind === 'file' ? 'file' : 'folder',
-            multiple: pickMultiple === '1', cliPathInput
+            multiple: pickMultiple === '1', cliPathInput,
+            cliNames: pickCliNames ? cliFileNames(pickCliNames.split(',')) : []
           }
           setFolderPick((current) => current && current.id === requestId ? current : request)
         }
@@ -51114,6 +51187,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       agentAccountsBridge: true,
       sessionRestoreBridge: true,
       agentCliPathPicker: true,
+      agentCliPickerNames: true,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
       ...(extensionsOverview ? { extensionsOverview } : {}),
     }
@@ -51124,6 +51198,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       agentAccountsBridge: true,
       sessionRestoreBridge: true,
       agentCliPathPicker: true,
+      agentCliPickerNames: true,
       ...(magpieStatus ? { magpie: magpieStatus } : {}),
       ...(extensionsOverview ? { extensionsOverview } : {}),
     }
@@ -51288,6 +51363,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
               agentAccountsBridge: true,
               sessionRestoreBridge: true,
               agentCliPathPicker: true,
+              agentCliPickerNames: true,
               ...(magpieStatus ? { magpie: magpieStatus } : {}),
               ...(extensionsOverview ? { extensionsOverview } : {}),
             }, origin)
@@ -51577,6 +51653,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       kind: folderPick.kind === 'file' ? 'file' : 'folder',
       multiple: folderPick.multiple === true,
       cliPathInput: folderPick.cliPathInput === true,
+      title: folderPick.cliNames?.length ? '选择 ' + folderPick.cliNames.slice(0, 2).join(' / ') : '',
       onDone: closeFolderPick
     }) : null)
 }
@@ -51596,6 +51673,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
 // Shared Tether panel UI. Hosts: DSH plugin (packages/dsh-plugin-tether-client/lib/client.js),
 // Electron APP and browser WebUI. Keep the 4-space body indentation: the DSH plugin bundle is
 // generated by concatenation from this file and tests locate functions by their exact indent.
+
 
 
 
@@ -54328,55 +54406,15 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       function animate() {
         const list = nodesRef.current.map((node) => ({ ...node }))
         if (!list.length) { frameRef.current = 0; return }
-        const byId = new Map(list.map((node) => [node.id, node]))
-        const center = byId.get(centerIdRef.current)
-        const fx = new Map(list.map((node) => [node.id, 0]))
-        const fy = new Map(list.map((node) => [node.id, 0]))
-        let moving = false
-        for (const node of list) {
-          if (dragRef.current && dragRef.current.id === node.id) continue
-          if (!center || node.id === center.id) {
-            fx.set(node.id, fx.get(node.id) + (50 - node.x) * 0.0006)
-            fy.set(node.id, fy.get(node.id) + (50 - node.y) * 0.0006)
-            continue
-          }
-          const dx = center.x - node.x
-          const dy = center.y - node.y
-          const distance = Math.max(0.001, Math.hypot(dx, dy))
-          const pull = (distance - 40) * 0.0035 + Math.max(0, distance - 55) * 0.01
-          fx.set(node.id, fx.get(node.id) + dx / distance * pull)
-          fy.set(node.id, fy.get(node.id) + dy / distance * pull)
-          fx.set(center.id, fx.get(center.id) - dx / distance * pull * 0.22)
-          fy.set(center.id, fy.get(center.id) - dy / distance * pull * 0.22)
-        }
-        for (let i = 0; i < list.length; i += 1) {
-          for (let j = i + 1; j < list.length; j += 1) {
-            const dx = list[j].x - list[i].x
-            const dy = list[j].y - list[i].y
-            const distance = Math.max(0.001, Math.hypot(dx, dy))
-            if (distance >= 15) continue
-            const push = (15 - distance) * 0.004
-            fx.set(list[i].id, fx.get(list[i].id) - dx / distance * push)
-            fy.set(list[i].id, fy.get(list[i].id) - dy / distance * push)
-            fx.set(list[j].id, fx.get(list[j].id) + dx / distance * push)
-            fy.set(list[j].id, fy.get(list[j].id) + dy / distance * push)
-          }
-        }
-        for (const node of list) {
-          if (dragRef.current && dragRef.current.id === node.id) { moving = true; continue }
-          node.vx = (node.vx + fx.get(node.id)) * 0.95
-          node.vy = (node.vy + fy.get(node.id)) * 0.95
-          node.x = clamp(node.x + node.vx, 4, 96)
-          node.y = clamp(node.y + node.vy, 7, 93)
-          if (node.x <= 4 || node.x >= 96) node.vx *= -0.35
-          if (node.y <= 7 || node.y >= 93) node.vy *= -0.35
-          if (Math.abs(node.vx) + Math.abs(node.vy) > 0.002) moving = true
-        }
+        const center = list.find((node) => node.id === centerIdRef.current)
+        const held = list.find((node) => node.id === dragRef.current?.id)
+        const moving = stepNetworkSprings(list, center, held)
         update(list)
         frameRef.current = moving ? requestAnimationFrame(animate) : 0
       }
-      const compact = zoom < (devices.length > 12 ? 0.95 : 0.75)
-      const glassCard = zoom >= 1.12
+      const mode = networkNodeMode(zoom, devices.length)
+      const compact = mode === 'dot'
+      const glassCard = mode === 'glass'
       const darkTheme = typeof document !== 'undefined' && !!document.body && document.body.hasAttribute('data-ds-dark-theme')
       const cardHalfW = glassCard ? 114 : (compact ? 18 : 82)
       const cardHalfH = glassCard ? 36 : (compact ? 18 : 22)

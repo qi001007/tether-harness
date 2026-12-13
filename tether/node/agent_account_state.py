@@ -8,6 +8,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .agent_installation import cli_launch_environment, executable_file, matches_cli_name
+from .agent_registry import LOGIN_HINTS, LOGIN_MODES
 from .antigravity import antigravity_account_state
 from .codex_accounts import CodexAppServer, CodexCliMissing, codex_command_override, resolve_codex_command
 from .dsh_rpc import DshRpcError
@@ -16,7 +18,7 @@ from .gemini_credentials import gemini_key_configured
 CODEG_IDS = {
     "claude": "claude_code", "opencode": "open_code", "openclaw": "open_claw",
     "codebuddy": "code_buddy", "kimi": "kimi_code", "dsh": "deepseek",
-    "command-code": "command_code", "minimax": "minimax_code",
+    "command-code": "command_code", "minimax": "minimax_code", "copilot": "custom:github-copilot-cli",
 }
 NODE_IDS = {value: key for key, value in CODEG_IDS.items()}
 _AGENT_ID = re.compile(r"(?:custom:)?[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
@@ -28,12 +30,13 @@ def _vendor_status(node_id: str, record: dict, config: dict, cwd: Path) -> str:
     probes = {"claude": ("auth", "status", "--json"), "kiro": ("whoami",), "opencode": ("auth", "list")}
     executable = Path(record.get("command") or "")
     expected = "kiro-cli" if node_id == "kiro" else node_id
-    if node_id not in probes or not executable.is_absolute() or executable.stem.lower() != expected:
+    if node_id not in probes or not executable_file(executable) or not matches_cli_name(executable, (expected,)):
         return "unknown"
     env = dict(os.environ)
     for key in ("CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "OPENCODE_CONFIG"):
         if isinstance(config.get(key), str) and config[key]:
             env[key] = config[key]
+    env.update(cli_launch_environment(str(executable), env, {}))
     try:
         result = subprocess.run(
             [str(executable), *probes[node_id]], cwd=cwd, env=env,
@@ -93,7 +96,23 @@ def read_agent_account(service: Any, requested: Any) -> dict[str, Any]:
     if not node and not codeg:
         raise ValueError("Agent is not registered on the target")
 
-    installed = bool(node.get("available") or codeg.get("installed_version"))
+    config = codeg.get("env")
+    config = config if isinstance(config, dict) else {}
+    installation = node.get("installation") or {}
+    if node_id == "zcode":
+        # CodeG's version describes its community ACP adapter. The official app or
+        # runtime can be present without providing a standalone terminal launcher.
+        zcode_entry = config.get("ZCODE_BIN")
+        runtime_installed = False
+        if isinstance(zcode_entry, str) and zcode_entry:
+            try:
+                path = Path(zcode_entry).expanduser()
+                runtime_installed = path.is_absolute() and path.is_file()
+            except (OSError, ValueError):
+                pass
+        installed = bool(node.get("available") or installation.get("ide_path") or runtime_installed)
+    else:
+        installed = bool(node.get("available") or codeg.get("installed_version"))
     codex_command = None
     if node_id == "codex":
         try:
@@ -101,20 +120,21 @@ def read_agent_account(service: Any, requested: Any) -> dict[str, Any]:
         except CodexCliMissing:
             pass
         installed = codex_command is not None
-    mode = {"codex": "codex", "qoder": "qoder", "dsh": "dsh"}.get(node_id)
+    mode = LOGIN_MODES.get(node_id)
     if mode is None:
-        mode = "provider_settings" if codeg else "vendor"
+        mode = "provider_settings" if codeg and node_id not in LOGIN_HINTS else "vendor"
     result = {"agent_id": requested, "codeg_agent_type": codeg_id if codeg else None,
               "state": "unknown" if installed else "not_installed",
               "login_mode": mode, "installed": installed}
+    if node_id in LOGIN_HINTS:
+        result["login_hint"] = LOGIN_HINTS[node_id]
     if node_id == "codex" and not installed:
         return result
-    config = codeg.get("env")
-    config = config if isinstance(config, dict) else {}
-    configured = bool(codeg.get("model_provider_id")) or any(
+    node_env = node.get("env") if isinstance(node.get("env"), dict) else {}
+    configured = installed and (codeg.get("model_provider_id") is not None or any(
         isinstance(key, str) and _CREDENTIAL_VARIABLE.search(key) and isinstance(val, str) and val.strip()
-        for key, val in config.items()
-    )
+        for key, val in {**node_env, **config}.items()
+    ))
     state = "configured" if configured else result["state"]
     try:
         if node_id == "codex" and installed:
@@ -130,10 +150,13 @@ def read_agent_account(service: Any, requested: Any) -> dict[str, Any]:
                 mode = current.get("type")
                 state = "logged_in" if mode == "chatgpt" else "configured"
         elif node_id == "qoder" and running:
-            current, _, _ = runtime.qoder_login_context()
-            if not current.get("error"):
-                result["installed"] = current["installed"]
-                state = ("logged_in" if current["logged_in"] else "logged_out") if current["installed"] else "not_installed"
+            current, program, _ = runtime.qoder_login_context()
+            if current.get("installed") and not current.get("error"):
+                selected = installation.get("selected_path")
+                if not selected or (program and os.path.normcase(os.path.realpath(program)) ==
+                                    os.path.normcase(os.path.realpath(selected))):
+                    result["installed"] = True
+                    state = "logged_in" if current["logged_in"] else "logged_out"
         elif node_id == "dsh" and getattr(service, "dsh_account_surface", None):
             instance = service.dsh_account_surface.descriptor_info()
             if instance.get("pid"):
@@ -148,19 +171,19 @@ def read_agent_account(service: Any, requested: Any) -> dict[str, Any]:
             current = runtime._api_post("acp_cursor_auth_status", {}, int(port), token, 6)
             if not isinstance(current, dict):
                 return {**result, "state": state}
-            result["installed"] = current.get("installed") is True
+            result["installed"] = installed or current.get("installed") is True
             if current.get("credential_verified") is True:
                 state = "logged_in"
             elif current.get("credential_verified") is False:
                 state = "logged_out"
-            elif result["installed"] and current.get("is_authenticated") is False and not current.get("error"):
+            elif current.get("installed") is True and current.get("is_authenticated") is False and not current.get("error"):
                 state = "logged_out"
             elif current.get("is_authenticated") is True:
                 state = "configured"
         elif node_id == "gemini" and gemini_key_configured(codeg):
             state = "configured"
         elif installed:
-            observed = _vendor_status(node_id, node, config, service.workspace)
+            observed = _vendor_status(node_id, node, {**node_env, **config}, service.workspace)
             if observed != "unknown":
                 state = observed
     except (DshRpcError, OSError, ValueError, RuntimeError):

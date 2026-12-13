@@ -1293,17 +1293,31 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     }
   })
 
-  it("keeps uninstalled Copilot a single CLI row with the target picker and official install guide", async () => {
+  it("keeps Copilot in one CLI row while recovering its selected path and opening the sign-in terminal", async () => {
     let platform: "win32" | "darwin" = "win32"
+    let selectedPath = "C:/old/copilot.exe"
+    let installed = false
     const requests: Array<{ fresh?: boolean }> = []
+    const send = vi.fn()
     const listeners = new Set<(reply: unknown) => void>()
     window.__tetherNodeCliBridge = {
       send: ({ id, command, args }) => {
+        send(command, args)
+        if (command === "reset_cli" || command === "open") {
+          if (command === "reset_cli") {
+            selectedPath = ""
+            installed = true
+          }
+          queueMicrotask(() => listeners.forEach((listener) => listener({ id, ok: true })))
+          return
+        }
         if (command !== "list") throw new Error("opening the catalog must not start an agent")
         requests.push({ fresh: args.fresh === true })
         queueMicrotask(() => listeners.forEach((listener) => listener({ id, ok: true, data: [{
-          id: "copilot", name: "GitHub Copilot CLI", available: false, platform,
-          installation: { cli_path: "", ide_path: "", adapter_path: "", configurable: true, selected: false, on_path: false },
+          id: "copilot", name: "GitHub Copilot CLI", available: installed, platform, login_hint: "copilot_cli",
+          installation: { cli_path: installed ? "/bin/copilot" : "", ide_path: "", adapter_path: "", configurable: true,
+            selected: !!selectedPath, selected_path: selectedPath, on_path: installed,
+            cli_names: platform === "win32" ? ["copilot.cmd", "copilot.exe"] : ["copilot"] },
         }, ...(platform === "win32" ? [{
           id: "codex", name: "Codex", available: true, platform,
           installation: { cli_path: "D:/tools/codex.cmd", ide_path: "", adapter_path: "", configurable: true, selected: false, on_path: true },
@@ -1323,7 +1337,8 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       fireEvent.click(entry)
       expect(screen.getByRole("button", { name: "Project CLI terminal" })).toBeDisabled()
       expect(screen.getByRole("button", { name: "Select CLI executable" })).toBeEnabled()
-      expect(screen.getByText("Runs in the project terminal. Structured chat is not connected in Tether.")).toBeInTheDocument()
+      expect(screen.getByText("Selected CLI unavailable. Choose it again.")).toBeInTheDocument()
+      expect(screen.getByText("C:/old/copilot.exe")).toBeInTheDocument()
       expect(screen.getByRole("link", { name: "Install guide" })).toHaveAttribute("href", expect.stringContaining("docs.github.com/"))
       expect(screen.queryByRole("button", { name: "Structured" })).not.toBeInTheDocument()
       const help = screen.getByText("Find the CLI").closest("details")
@@ -1348,11 +1363,23 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       expect(pickerRequest().has("pick_purpose")).toBe(false)
       cancelPicker()
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "tether:host-capabilities", agentCliPathPicker: true },
+        data: { type: "tether:host-capabilities", agentCliPathPicker: true, agentCliPickerNames: true },
       }))
       fireEvent.click(chooseCli)
       expect(pickerRequest().get("pick_purpose")).toBe("agent-cli")
+      expect(pickerRequest().get("pick_cli_names")).toBe("copilot")
       cancelPicker()
+      mocks.requestedProjectId = mocks.project.id
+      fireEvent.click(screen.getByRole("button", { name: "Use automatic detection" }))
+      expect(send).toHaveBeenCalledWith("reset_cli", { agentId: "copilot" })
+      expect(await screen.findByText("/bin/copilot")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Use automatic detection" })).not.toBeInTheDocument()
+      expect(screen.getByText("/login")).toBeInTheDocument()
+      expect(screen.getByRole("link", { name: "Sign-in guide" })).toHaveAttribute("href", expect.stringContaining("authenticate-copilot-cli"))
+      const terminal = screen.getByRole("button", { name: "Project CLI terminal" })
+      expect(terminal).toBeEnabled()
+      fireEvent.click(terminal)
+      expect(send).toHaveBeenCalledWith("open", { agentId: "copilot", cwd: mocks.project.path, folderId: mocks.project.id })
     } finally {
       delete window.__tetherNodeCliBridge
       delete window.__tetherHostCapabilities
@@ -1362,6 +1389,35 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     }
   })
 
+  it("routes ZCode credentials and runtime configuration to the existing upstream settings", async () => {
+    const previousAgent = mocks.agent
+    mocks.agent = { ...previousAgent, agent_type: "zcode", name: "ZCode" }
+    let receive: ((reply: unknown) => void) | undefined
+    vi.stubGlobal("__tetherNodeCliBridge", {
+      send({ id }: { id: string }) {
+        receive?.({ id, ok: true, data: [{
+          id: "zcode", name: "ZCode", available: false, login_hint: "zcode_vendor",
+        }] })
+      },
+      onReply(listener: (reply: unknown) => void) {
+        receive = listener
+        return () => { receive = undefined }
+      },
+    })
+    const configure = vi.fn((event: Event) => event.preventDefault())
+    window.addEventListener("tether:agent-configuration", configure)
+    try {
+      renderHome("en")
+      fireEvent.click(screen.getByRole("tab", { name: "Auth & Models" }))
+      expect(await screen.findByText("Sign-in unverified")).toBeInTheDocument()
+      expect(screen.getByRole("link", { name: "Sign-in guide" })).toHaveAttribute("href", "https://docs.codeg.app/guide/agent-setup#zcode")
+      fireEvent.click(screen.getByRole("button", { name: "Runtime settings" }))
+      expect(configure).toHaveBeenCalledWith(expect.objectContaining({ detail: "zcode" }))
+    } finally {
+      window.removeEventListener("tether:agent-configuration", configure)
+      mocks.agent = previousAgent
+    }
+  })
 
   it("switches directly to the latest detail panel and replaces the extension content in place", async () => {
     renderHome("en")

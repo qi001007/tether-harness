@@ -6,6 +6,7 @@ import { createSettingsPanel, readCodegPreferenceOverrides } from './settings-pa
 import { createTeamManagementPage } from './team-management.js'
 import { createTransferPage } from './transfer-page.js'
 import { createTerminalDock } from './terminal-dock.js'
+import { networkNodeMode, stepNetworkSprings } from './network-motion.js'
 import { hasInventoryReader, useDeviceHardware } from './device-hardware.js'
 import { CODEG_EDITOR_PREFERENCES_KEY, createAgentsPage, readCodegEditorPreferences, receiveCodegEditorPreferences, syncDeviceSessionIndex } from './agents-page.js'
 import { createUiControls } from './ui-controls.js'
@@ -2750,55 +2751,15 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
       function animate() {
         const list = nodesRef.current.map((node) => ({ ...node }))
         if (!list.length) { frameRef.current = 0; return }
-        const byId = new Map(list.map((node) => [node.id, node]))
-        const center = byId.get(centerIdRef.current)
-        const fx = new Map(list.map((node) => [node.id, 0]))
-        const fy = new Map(list.map((node) => [node.id, 0]))
-        let moving = false
-        for (const node of list) {
-          if (dragRef.current && dragRef.current.id === node.id) continue
-          if (!center || node.id === center.id) {
-            fx.set(node.id, fx.get(node.id) + (50 - node.x) * 0.0006)
-            fy.set(node.id, fy.get(node.id) + (50 - node.y) * 0.0006)
-            continue
-          }
-          const dx = center.x - node.x
-          const dy = center.y - node.y
-          const distance = Math.max(0.001, Math.hypot(dx, dy))
-          const pull = (distance - 40) * 0.0035 + Math.max(0, distance - 55) * 0.01
-          fx.set(node.id, fx.get(node.id) + dx / distance * pull)
-          fy.set(node.id, fy.get(node.id) + dy / distance * pull)
-          fx.set(center.id, fx.get(center.id) - dx / distance * pull * 0.22)
-          fy.set(center.id, fy.get(center.id) - dy / distance * pull * 0.22)
-        }
-        for (let i = 0; i < list.length; i += 1) {
-          for (let j = i + 1; j < list.length; j += 1) {
-            const dx = list[j].x - list[i].x
-            const dy = list[j].y - list[i].y
-            const distance = Math.max(0.001, Math.hypot(dx, dy))
-            if (distance >= 15) continue
-            const push = (15 - distance) * 0.004
-            fx.set(list[i].id, fx.get(list[i].id) - dx / distance * push)
-            fy.set(list[i].id, fy.get(list[i].id) - dy / distance * push)
-            fx.set(list[j].id, fx.get(list[j].id) + dx / distance * push)
-            fy.set(list[j].id, fy.get(list[j].id) + dy / distance * push)
-          }
-        }
-        for (const node of list) {
-          if (dragRef.current && dragRef.current.id === node.id) { moving = true; continue }
-          node.vx = (node.vx + fx.get(node.id)) * 0.95
-          node.vy = (node.vy + fy.get(node.id)) * 0.95
-          node.x = clamp(node.x + node.vx, 4, 96)
-          node.y = clamp(node.y + node.vy, 7, 93)
-          if (node.x <= 4 || node.x >= 96) node.vx *= -0.35
-          if (node.y <= 7 || node.y >= 93) node.vy *= -0.35
-          if (Math.abs(node.vx) + Math.abs(node.vy) > 0.002) moving = true
-        }
+        const center = list.find((node) => node.id === centerIdRef.current)
+        const held = list.find((node) => node.id === dragRef.current?.id)
+        const moving = stepNetworkSprings(list, center, held)
         update(list)
         frameRef.current = moving ? requestAnimationFrame(animate) : 0
       }
-      const compact = zoom < (devices.length > 12 ? 0.95 : 0.75)
-      const glassCard = zoom >= 1.12
+      const mode = networkNodeMode(zoom, devices.length)
+      const compact = mode === 'dot'
+      const glassCard = mode === 'glass'
       const darkTheme = typeof document !== 'undefined' && !!document.body && document.body.hasAttribute('data-ds-dark-theme')
       const cardHalfW = glassCard ? 114 : (compact ? 18 : 82)
       const cardHalfH = glassCard ? 36 : (compact ? 18 : 22)

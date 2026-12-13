@@ -101,10 +101,10 @@ import {
   createModelProvider,
   listModelProviders,
 } from "@/lib/api"
-import { TetherAgentAccountsPanel } from "@/components/workspace/tether-agent-accounts-panel"
+import { TetherAgentAccountsPanel, TetherTargetAccountPanel } from "@/components/workspace/tether-agent-accounts-panel"
 import { requestTetherPick, tetherPickMode } from "@/lib/tether-folder-pick"
 import {
-  bindNodeAgentCli, bindNodeAntigravityCli, nodeCliForAgent, openNodeCliTerminal, refreshNodeCliCatalog,
+  bindNodeAgentCli, bindNodeAntigravityCli, nodeCliForAgent, openNodeCliTerminal, refreshNodeCliCatalog, resetNodeAgentCli,
   supplementalNodeCliAgents, useNodeCliCatalog, type NodeCliAgent,
 } from "@/lib/tether-node-cli"
 import { prepareStructuredDshConversation, nativeDshError } from "@/lib/native-dsh"
@@ -214,6 +214,7 @@ declare global {
       herdrAvailable?: boolean
       agentAccountsBridge?: boolean
       agentCliPathPicker?: boolean
+      agentCliPickerNames?: boolean
       magpie?: MagpieHostInfo
       extensionsOverview?: ExtensionsOverviewInfo
     }
@@ -231,6 +232,8 @@ const CLI_LOOKUP_NAMES: Record<string, string> = {
 function AgentCliLocation({
   path,
   agentId,
+  cliNames,
+  selectedPath,
   targetPath,
   targetPlatform,
   installDir,
@@ -240,6 +243,8 @@ function AgentCliLocation({
 }: {
   path?: string
   agentId: string
+  cliNames?: string[]
+  selectedPath?: string
   targetPath?: string
   targetPlatform?: NodeCliAgent["platform"]
   installDir?: string
@@ -260,13 +265,15 @@ function AgentCliLocation({
   const windows = targetPlatform ? targetPlatform === "win32" : /^([a-z]:[\\/]|\\\\)/i.test(targetPath ?? "")
   const posix = targetPlatform ? targetPlatform !== "win32" : !windows && Boolean(targetPath?.startsWith("/"))
   const winCommand = agentId === "antigravity" ? "where.exe agy.exe"
-    : "where.exe " + names.flatMap((name) => [name + ".cmd", name + ".exe"]).join(" ")
-  const unixCommand = "command -v " + names.join(" ")
+    : "where.exe " + (cliNames?.length ? cliNames : names.flatMap((name) => [name + ".cmd", name + ".exe"])).join(" ")
+  const unixCommand = "command -v " + (cliNames?.length ? cliNames : names).join(" ")
 
   return (
     <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span>{isZh ? "目标设备未识别 CLI" : "CLI not found on target"}</span>
+        <span>{selectedPath
+          ? (isZh ? "所选 CLI 已失效，请重选" : "Selected CLI unavailable. Choose it again.")
+          : (isZh ? "目标设备未识别 CLI" : "CLI not found on target")}</span>
         <button type="button" onClick={onRefresh} disabled={refreshing}
           className="inline-flex items-center gap-1 rounded px-1 text-foreground hover:bg-foreground/5 disabled:opacity-50"
           aria-busy={refreshing}>
@@ -274,6 +281,8 @@ function AgentCliLocation({
           {isZh ? "重新探测" : "Detect again"}
         </button>
       </div>
+      {selectedPath && <code className="select-text break-all">{selectedPath}</code>}
+      {!!cliNames?.length && <p>{isZh ? "选择" : "Choose"} <code>{cliNames.join(" / ")}</code></p>}
       <details>
         <summary className="w-fit cursor-pointer hover:text-foreground">{isZh ? "怎么找" : "Find the CLI"}</summary>
         <div className="mt-1 flex flex-wrap gap-x-2 gap-y-1">
@@ -800,6 +809,7 @@ export function TetherAgentHome({
           window.__tetherHostCapabilities = {
             ...window.__tetherHostCapabilities,
             agentCliPathPicker: data.agentCliPathPicker,
+            agentCliPickerNames: data.agentCliPickerNames === true,
           }
         }
         if (data.magpie && typeof data.magpie === "object") {
@@ -857,7 +867,7 @@ export function TetherAgentHome({
   const embeddedAntigravity = selected?.agent_type === "antigravity" && embeddedHost
   const antigravityInstall = embeddedAntigravity ? antigravityNode?.antigravity : undefined
   const antigravityCliReady = Boolean(embeddedAntigravity && antigravityNode?.available && antigravityInstall?.cli_path)
-  const antigravityCliLabel = isZh ? "CLI 已安装" : "CLI installed"
+  const cliInstalledLabel = isZh ? "CLI 已安装" : "CLI installed"
   const cliOnlyHint = isZh ? "CLI 已安装 · 结构化会话未就绪" : "CLI installed · Structured sessions unavailable"
   const herdrSupportsMode = Boolean(selected && herdrWorkModeAgents?.includes(selected.agent_type))
   const superControllerHint = isZh
@@ -911,28 +921,27 @@ export function TetherAgentHome({
       .finally(() => setOpeningNodeCli(false))
   }
 
-  const chooseTargetCli = async (agent: NodeCliAgent) => {
+  const chooseTargetCli = async (agent: NodeCliAgent, legacyAntigravity = false) => {
+    const capabilities = window.__tetherHostCapabilities
     const [path] = await requestTetherPick({
       kind: "file",
-      purpose: window.__tetherHostCapabilities?.agentCliPathPicker ? "agent-cli" : undefined,
+      purpose: capabilities?.agentCliPathPicker ? "agent-cli" : undefined,
+      cliNames: capabilities?.agentCliPickerNames ? agent.installation?.cli_names : undefined,
     }) ?? []
     if (!path) return
     try {
-      await bindNodeAgentCli(agent.id, path)
+      if (legacyAntigravity) await bindNodeAntigravityCli(path)
+      else await bindNodeAgentCli(agent.id, path)
+      if (selectedNode?.id === agent.id) await handleDetectRuntime()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     }
   }
 
-  const chooseAntigravityCli = async () => {
-    const [path] = await requestTetherPick({
-      kind: "file",
-      purpose: window.__tetherHostCapabilities?.agentCliPathPicker ? "agent-cli" : undefined,
-    }) ?? []
-    if (!path) return
+  const restoreAutoCli = async (agent: NodeCliAgent) => {
     try {
-      if (antigravityNode?.installation?.configurable) await bindNodeAgentCli(antigravityNode.id, path)
-      else await bindNodeAntigravityCli(path)
+      await resetNodeAgentCli(agent.id)
+      if (selectedNode?.id === agent.id) await handleDetectRuntime()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     }
@@ -1420,7 +1429,9 @@ export function TetherAgentHome({
             connSource?.configured === true,
             selectedNode
           )
-  const headerBadgeTone = headerStatus === "ready"
+  const hasTargetCli = Boolean(antigravityCliReady || selectedNode?.available && selectedInstallation?.cli_path)
+  const showInstalledCli = hasTargetCli && !structuredReady && selected?.enabled
+  const headerBadgeTone = showInstalledCli ? "neutral" : headerStatus === "ready"
     ? "ok"
     : headerStatus === "preflightFailed" || headerStatus === "needsApiKey"
       ? "warn"
@@ -1613,7 +1624,7 @@ export function TetherAgentHome({
                       <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
                         {selected.name}
                       </h2>
-                      {headerStatus ? (
+                      {headerStatus || showInstalledCli ? (
                         <Badge
                           variant={headerBadgeTone === "ok" ? "secondary" : "outline"}
                           className={cn(
@@ -1630,8 +1641,7 @@ export function TetherAgentHome({
                           ) : (
                             <CircleSlash aria-hidden className="size-3" />
                           )}
-                          {(antigravityCliReady || selectedNode?.available && selectedInstallation?.cli_path) && !structuredReady && selected.enabled
-                            ? antigravityCliLabel : selectedAgentIssue ?? t(`status.${headerStatus}`)}
+                          {showInstalledCli ? cliInstalledLabel : selectedAgentIssue ?? t(`status.${headerStatus}`)}
                         </Badge>
                       ) : null}
                       {dshNeedsKey ? (
@@ -1769,6 +1779,11 @@ export function TetherAgentHome({
                         {isZh ? "选择 CLI 程序" : "Select CLI executable"}
                       </Button>
                     )}
+                    {selectedNodeCli.installation?.selected_path && (
+                      <Button type="button" variant="ghost" size="sm" onClick={() => void restoreAutoCli(selectedNodeCli)}>
+                        {isZh ? "恢复自动识别" : "Use automatic detection"}
+                      </Button>
+                    )}
                     {!selectedNodeCli.available && selectedNodeCli.id === "copilot" && (
                       <Button asChild variant="ghost" size="sm">
                         <a href="https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli" target="_blank" rel="noreferrer">
@@ -1780,14 +1795,12 @@ export function TetherAgentHome({
                       <span className="text-xs text-muted-foreground">{t("hints.selectProject")}</span>
                     ) : null}
                   </div>
-                  {selectedNodeCli.id === "copilot" && (
-                    <p className="text-xs text-muted-foreground">
-                      {isZh ? "当前通过项目终端使用，结构化对话尚未接入。"
-                        : "Runs in the project terminal. Structured chat is not connected in Tether."}
-                    </p>
-                  )}
+                  <TetherTargetAccountPanel targetAgentId={selectedNodeCli.id}
+                    hostBridgeReady={agentAccountsBridge}
+                    loginHint={selectedNodeCli.available ? selectedNodeCli.login_hint : undefined} />
                   {(selectedNodeCli.installation || !selectedNodeCli.available) && (
                     <AgentCliLocation path={selectedNodeCli.installation?.cli_path} agentId={selectedNodeCli.id}
+                      cliNames={selectedNodeCli.installation?.cli_names} selectedPath={selectedNodeCli.installation?.selected_path}
                       targetPath={targetPath} targetPlatform={targetPlatform} isZh={isZh} refreshing={refreshingCli} onRefresh={() => void refreshTargetCli()} />
                   )}
                 </div>
@@ -1985,6 +1998,7 @@ export function TetherAgentHome({
                       {selectedNode && (selectedInstallation?.configurable || antigravityInstall) && (
                         <AgentCliLocation path={selectedInstallation?.cli_path || antigravityInstall?.cli_path}
                           agentId={selectedNode.id} targetPath={targetPath} targetPlatform={targetPlatform} installDir={antigravityInstall?.install_dir}
+                          cliNames={selectedInstallation?.cli_names} selectedPath={selectedInstallation?.selected_path}
                           isZh={isZh} refreshing={refreshingCli} onRefresh={() => void refreshTargetCli()} />
                       )}
                     </div>
@@ -2004,16 +2018,20 @@ export function TetherAgentHome({
                         )}
                         {t("actions.detect")}
                       </Button>
-                      {selectedNode && selectedInstallation?.configurable && !embeddedAntigravity && (
-                        <Button type="button" variant="outline" size="xs" onClick={() => void chooseTargetCli(selectedNode)}>
-                          {isZh ? "选择 CLI 程序" : "Select CLI executable"}
+                      {selectedNode && (selectedInstallation?.configurable || (antigravityInstall && !antigravityInstall.read_only)) && (
+                        <Button type="button" variant="outline" size="xs"
+                          onClick={() => void chooseTargetCli(selectedNode, Boolean(embeddedAntigravity && !selectedInstallation?.configurable))}>
+                          {embeddedAntigravity ? (isZh ? "选择 agy 程序" : "Select agy executable")
+                            : (isZh ? "选择 CLI 程序" : "Select CLI executable")}
+                        </Button>
+                      )}
+                      {selectedNode && selectedInstallation?.selected_path && (
+                        <Button type="button" variant="ghost" size="xs" onClick={() => void restoreAutoCli(selectedNode)}>
+                          {isZh ? "恢复自动识别" : "Use automatic detection"}
                         </Button>
                       )}
                       {antigravityInstall && !antigravityInstall.read_only && (
                         <>
-                          <Button type="button" variant="outline" size="xs" onClick={() => void chooseAntigravityCli()}>
-                            {isZh ? "选择 agy 程序" : "Select agy executable"}
-                          </Button>
                           {!antigravityInstall.cli_path && (
                             <Button asChild variant="ghost" size="xs">
                               <a href="https://antigravity.google/docs/getting-started?tab=cli" target="_blank" rel="noreferrer">
@@ -2216,6 +2234,7 @@ export function TetherAgentHome({
                   <TetherAgentAccountsPanel
                     agentType={selected.agent_type}
                     hostBridgeReady={agentAccountsBridge}
+                    loginHint={selectedNode?.login_hint}
                     targetAntigravityCliReady={embeddedAntigravity ? antigravityCliReady : undefined}
                     loadingFallback={panelLoading(undefined, true)}
                   />

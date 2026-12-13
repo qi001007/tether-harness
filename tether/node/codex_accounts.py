@@ -9,14 +9,13 @@ import queue
 import re
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .agent_installation import cli_launch_environment
+from .agent_installation import cli_launch_environment, desktop_codex_binaries as _desktop_codex_binaries
 from .agent_registry import resolve_agent_executable
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -27,20 +26,12 @@ class CodexCliMissing(RuntimeError):
 
 
 def codex_command_override(record: dict[str, Any]) -> str:
+    installation = record.get("installation") or {}
+    if installation.get("selected"):
+        if not installation.get("cli_path"):
+            raise CodexCliMissing("Selected Codex CLI is no longer available.")
+        return str(installation["cli_path"])
     return str(record.get("command") or "") if record.get("source") == "overridden" else ""
-
-
-def _desktop_codex_binaries() -> list[Path]:
-    if os.name == "nt":
-        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
-        root = local / "OpenAI/Codex/bin"
-        return [path for path in root.glob("*/codex.exe")
-                if re.fullmatch(r"[0-9a-f]{8,64}", path.parent.name, re.IGNORECASE)
-                and path.resolve().is_relative_to(root.resolve())]
-    if sys.platform == "darwin":
-        return [root / "Codex.app/Contents/Resources/codex"
-                for root in (Path.home() / "Applications", Path("/Applications"))]
-    return []
 
 
 @lru_cache(maxsize=16)
@@ -86,7 +77,7 @@ def _newest_installed_codex(command: Path | None) -> Path | None:
 
 def resolve_codex_command(executable: str = "") -> list[str]:
     """Preserve an explicit CLI. For automatic selection, use the newest installed Codex."""
-    selection = os.environ.get("CODEX_PATH") or os.environ.get("TETHER_CODEX_COMMAND") or executable
+    selection = executable or os.environ.get("CODEX_PATH") or os.environ.get("TETHER_CODEX_COMMAND")
     found = shutil.which(selection or "codex")
     if not found and selection and Path(selection).is_absolute() and Path(selection).is_file():
         found = selection
