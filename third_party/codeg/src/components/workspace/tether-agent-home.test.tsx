@@ -1206,7 +1206,8 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       renderHome("en")
       expect(await screen.findByText(path)).toBeInTheDocument()
       expect(screen.getByText("CLI installed")).toBeInTheDocument()
-      expect(screen.getByTitle("CLI installed · Structured sessions unavailable")).toHaveTextContent("CLI only")
+      expect(screen.getByTitle("Terminal available · Structured sessions unavailable")).toBeInTheDocument()
+      expect(screen.queryByText("CLI only")).not.toBeInTheDocument()
       expect(screen.getByRole("button", { name: "Select agy executable" })).toBeEnabled()
       expect(screen.queryByRole("button", { name: /^Install$/ })).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole("button", { name: /^Terminal$/ }))
@@ -1340,8 +1341,9 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
     }
     try {
       renderHome("en")
-      const [entry] = await screen.findAllByRole("button", { name: /GitHub Copilot CLI.*CLI only/ })
+      const [entry] = await screen.findAllByRole("button", { name: /^GitHub Copilot CLI$/ })
       expect(screen.getAllByRole("button", { name: /GitHub Copilot CLI/ })).toHaveLength(1)
+      expect(within(entry).getByTitle("Executable not found on target")).toBeInTheDocument()
       expect(screen.getByText("D:/tools/codex.cmd")).toHaveAttribute("title", "D:/tools/codex.cmd")
       fireEvent.click(entry)
       expect(screen.getByRole("button", { name: "Project CLI terminal" })).toBeDisabled()

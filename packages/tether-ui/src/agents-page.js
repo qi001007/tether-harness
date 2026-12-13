@@ -1525,6 +1525,12 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
               const link = login.readLink(Uint8Array.from(atob(frame.data || ''), c => c.charCodeAt(0)), frame.reset)
               if (link || frame.reset) login.link = link
               if (frame.closed) login.link = ''
+              if (login.link && !login.openAttempted && window.tetherApp?.openExternal
+                  && current() && logins.get(terminalId) === login) {
+                login.openAttempted = true
+                // Only the operator's desktop opens the verified URL. Keep the retry button if the OS declines.
+                void window.tetherApp.openExternal(login.link).catch(() => {})
+              }
               data = { ...frame, browserReady: !!login.link }
             } else data = frame
           }

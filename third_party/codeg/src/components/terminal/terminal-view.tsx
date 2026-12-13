@@ -257,8 +257,8 @@ function HerdrPaneSelection({ pane, sessionId, cwd, busy, setBusy, onClose }: {
       {problem && <p role="status" className="text-sm text-muted-foreground">{problem}</p>}
       {nodeCli && (
         <p role="status" className="text-sm text-muted-foreground">
-          {nodeCli.available ? (zh ? "仅 CLI · 从项目启动页打开" : "CLI only · open from the project launch page")
-            : (zh ? "仅 CLI · 目标不可用" : "CLI only · unavailable on target")}
+          {nodeCli.available ? (zh ? "从项目启动页打开终端" : "Open a terminal from the project launch page")
+            : (zh ? "目标设备未找到启动程序" : "Executable not found on target")}
         </p>
       )}
       {agent && supported && !problem && (

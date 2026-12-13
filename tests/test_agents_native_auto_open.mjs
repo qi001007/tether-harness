@@ -317,6 +317,9 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
   const seen = []
   const terminalId = 'abcdef123456abcdef123456'
   const loginTerminalId = '123456abcdef123456abcdef'
+  const loginPages = []
+  const googlePage = antigravityFixtureUrl()
+  globalThis.window.tetherApp = { openExternal: async url => { loginPages.push(url) } }
   const projectTerminals = []
   let preboundAntigravity = false
   let agyLoginSupported = false
@@ -331,6 +334,9 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
     if (url.endsWith('/terminal_start')) {
       return body.agent_login ? { session_id: loginTerminalId, pty: true, browser_mode: 'manual' }
         : { session_id: terminalId, pty: true }
+    }
+    if (url.endsWith('/terminal_poll')) {
+      return { data: btoa(googlePage + '\r\n'), closed: false }
     }
     if (url.endsWith('/terminal_project_index')) {
       if (body.action === 'put') {
@@ -461,6 +467,15 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
   const login = findElement(await renderer.render(props), createTerminalDock,
     (element) => element.props.initialSessionId === loginTerminalId)
   assert.ok(!login, 'the old host pane must not be opened')
+  for (const id of ['first-frame', 'duplicate-frame']) {
+    send(id, 'antigravity_login_poll', { terminalId: loginTerminalId, since: 0 })
+    await flushHerdr()
+  }
+  assert.deepEqual(loginPages, [googlePage])
+  assert.equal(guest.sent.at(-1)[1].data.browserReady, true)
+  send('retry', 'antigravity_login_browser', { terminalId: loginTerminalId })
+  await flushHerdr()
+  assert.deepEqual(loginPages, [googlePage, googlePage])
   const count = seen.length
   send('wrong-id', 'antigravity_login_write', { terminalId, data: 'eA==' })
   await flushHerdr()
@@ -502,15 +517,19 @@ test('embedded browser tabs keep the same webview until explicitly closed', asyn
   runtime.unmount()
 })
 
-test('the Antigravity login terminal reads only a full, approved OAuth URL', () => {
-  const encode = (text) => new TextEncoder().encode(text)
-  const read = antigravityLoginLinkReader()
+function antigravityFixtureUrl() {
   const url = new URL('https://accounts.google.com/o/oauth2/auth')
   url.search = new URLSearchParams({
     state: 'fixture-state', response_type: 'code', scope: 'openid',
     client_id: 'test.apps.googleusercontent.com', redirect_uri: 'https://antigravity.google/oauth-callback',
   }).toString()
-  const raw = url.href
+  return url.href
+}
+
+test('the Antigravity login terminal reads only a full, approved OAuth URL', () => {
+  const encode = (text) => new TextEncoder().encode(text)
+  const read = antigravityLoginLinkReader()
+  const raw = antigravityFixtureUrl()
   for (const invalid of [
     raw.replace('accounts.google.com', 'accounts.google.com.invalid.test'),
     raw.replace('https:', 'http:'),

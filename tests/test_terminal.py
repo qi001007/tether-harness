@@ -547,13 +547,23 @@ def test_antigravity_cli_login_respects_vendor_browser_capabilities(tmp_path, mo
     request = {"agent": "antigravity", "agent_login": "google"}
 
     help_text = "Usage of agy"
-    def run(argv, **_):
+    methods = []
+    def run(argv, **kwargs):
+        if argv[1] == "acp":
+            import json
+            probe = json.loads(kwargs["input"])
+            assert probe["params"]["clientCapabilities"]["auth"]["terminal"]
+            return SimpleNamespace(stdout=json.dumps({"id": 1, "result": {"authMethods": methods}}))
         assert argv == [executable, "login", "--help"]
         return SimpleNamespace(returncode=0, stdout="", stderr=help_text)
 
     monkeypatch.setattr(antigravity.subprocess, "run", run)
-    with pytest.raises(FsError, match="请更新目标 Antigravity CLI"):
+    with pytest.raises(FsError, match="未提供终端验证码登录"):
         fs._op_terminal_start(request)
+    methods.append({"type": "terminal", "id": "terminal-login", "args": ["--login"]})
+    result = fs._op_terminal_start(request)
+    assert result["command"] == [executable, "acp", "--login"]
+    assert result["browser_mode"] == "manual"
     result = fs._op_terminal_start({**request, "agent_login": "google-local"})
     assert result["command"] == [executable, "acp", "--login"]
     assert result["browser_mode"] == "local_cli"

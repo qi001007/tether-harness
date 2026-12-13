@@ -175658,11 +175658,11 @@ function createSettingsPanel(React6) {
     updateRef.current = update;
     React6.useEffect(() => {
       if (!open || section !== "update") return void 0;
-      const refresh = () => {
+      const refresh = (reason) => {
         const handler = updateRef.current && updateRef.current.onRefresh;
-        if (typeof handler === "function") handler();
+        if (typeof handler === "function") handler(reason === "open" ? "open" : "refresh");
       };
-      refresh();
+      refresh("open");
       window.addEventListener("focus", refresh);
       return () => window.removeEventListener("focus", refresh);
     }, [open, section]);
@@ -186098,6 +186098,11 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
               const link2 = login.readLink(Uint8Array.from(atob(frame2.data || ""), (c) => c.charCodeAt(0)), frame2.reset);
               if (link2 || frame2.reset) login.link = link2;
               if (frame2.closed) login.link = "";
+              if (login.link && !login.openAttempted && window.tetherApp?.openExternal && current2() && logins.get(terminalId) === login) {
+                login.openAttempted = true;
+                void window.tetherApp.openExternal(login.link).catch(() => {
+                });
+              }
               data = { ...frame2, browserReady: !!login.link };
             } else data = frame2;
           }
@@ -205237,6 +205242,9 @@ function hasInstalledApp(capabilities = {}) {
   if (typeof capabilities.app_installed === "boolean") return capabilities.app_installed;
   return !!(capabilities.app_version || Array.isArray(capabilities.installed_products) && capabilities.installed_products.includes("app"));
 }
+function remoteAppReachable(caps = {}) {
+  return caps.app_update_owner !== "electron_updater" || caps.app_update_bridge_available === true;
+}
 function deviceUpdateOrigin(capabilities = {}) {
   if (hasInstalledApp(capabilities)) return "app";
   const installerOwnedNode = ["app_installer", "bundle_installer"].includes(capabilities.node_update_owner);
@@ -205261,7 +205269,7 @@ function remotePluginUpdateAvailable(device, owner, info) {
 function settingsRemoteDeviceUpdate(device, owner, infos, appCheckFailed = false) {
   if (!owner || device?.owner_id !== owner || !device.online) return { origin: "", pending: [] };
   const caps = device.capabilities || {};
-  const app = hasInstalledApp(caps) && !!caps.app_version && !appCheckFailed && !updatePayloadQuarantined("app", { ...infos.app, latest_version: infos.app?.device_latest_version ?? infos.app?.latest_version }) && (caps.app_update_owner !== "electron_updater" || caps.app_update_bridge_available === true);
+  const app = hasInstalledApp(caps) && !!caps.app_version && !appCheckFailed && !updatePayloadQuarantined("app", { ...infos.app, latest_version: infos.app?.device_latest_version ?? infos.app?.latest_version }) && remoteAppReachable(caps);
   const node = !!caps.node_version && !["app_installer", "bundle_installer"].includes(caps.node_update_owner);
   const nodeDirect = node && caps.node_self_update_enabled === true;
   const plugin = remotePluginUpdateAvailable(device, owner, infos.plugin);
@@ -211467,6 +211475,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     const [updateInfo, setUpdateInfo] = React6.useState(() => ({ app: null, localPlugin: localPluginVersionSeed(host), devices: {} }));
     const [updateBusy, setUpdateBusy] = React6.useState("");
     const updateRefreshRef = React6.useRef(null);
+    const [summaryRevision, setSummaryRevision] = React6.useState(0);
     const [updateRuns, setUpdateRuns] = React6.useState({});
     const updateDoneTimersRef = React6.useRef(/* @__PURE__ */ new Map());
     React6.useEffect(() => () => {
@@ -212210,7 +212219,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
             const scope = { deviceId: item.device_id, epoch: 0 };
             if (item.capabilities?.node_self_update_enabled !== false) checks.push(automaticUpdateCheck("node", scope, force));
             checks.push(automaticUpdateCheck("plugin", scope, force));
-            if ((!ownApp || item.device_id !== localId) && hasInstalledApp(item.capabilities || {})) {
+            if ((!ownApp || item.device_id !== localId) && hasInstalledApp(item.capabilities || {}) && remoteAppReachable(item.capabilities)) {
               checks.push(automaticUpdateCheck("app", scope, force));
             }
           });
@@ -216447,7 +216456,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         const caps = item && item.capabilities || {};
         const hasApp = hasInstalledApp(caps);
         const hasPlugin = !!caps.plugin_version && (local ? localProduct === "desktop" && appLocalDevice === item.device_id : localProduct === "desktop" || host.kind === "web");
-        const appUpdateUnavailable = !local && caps.app_update_owner === "electron_updater" && caps.app_update_bridge_available !== true;
+        const appUpdateUnavailable = !local && !remoteAppReachable(caps);
         const components = local ? product2 === "desktop" ? ["app", "node"] : ["plugin"] : [...hasApp ? ["app"] : [], ...caps.node_version ? ["node"] : [], ...hasPlugin ? ["plugin"] : []];
         if (local && hasPlugin) components.push("plugin");
         const updateOrigin = local ? "" : deviceUpdateOrigin(caps);
@@ -216501,7 +216510,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           C: C2,
           Glyph,
           originProduct: remoteOrigin,
-          refreshKey: updateRefreshing,
+          refreshKey: summaryRevision,
           deviceProgress,
           pluginOnly,
           allowNodeWithPlugin: pluginOnly && pending2.includes("node"),
@@ -216518,7 +216527,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           online: !!item.online,
           products,
           updateAction: updateAction2,
-          updateReason: local && !item.online ? "\u672C\u673A Node \u79BB\u7EBF\uFF0C\u4ECD\u53EF\u66F4\u65B0\u684C\u9762 APP" : pending2.length ? "" : appUpdateUnavailable ? "\u8BF7\u5148\u542F\u52A8\u76EE\u6807\u684C\u9762 APP \u540E\u518D\u66F4\u65B0" : !local && hasApp && appCheckFailed ? "\u672A\u80FD\u68C0\u67E5 APP \u65B0\u7248\u672C\uFF0C\u8BF7\u5237\u65B0\u91CD\u8BD5" : appQuarantined ? "APP 0.5.14 \u5DF2\u6682\u505C\u5206\u53D1\uFF0C\u7B49 0.5.15 \u4FEE\u590D\uFF1BNode \u53EF\u5355\u72EC\u66F4\u65B0" : !local && !hasApp && !updateOrigin ? "\u6B64\u8BBE\u5907\u5C1A\u672A\u62A5\u544A\u53EF\u7528\u7684 Node \u81EA\u66F4\u65B0\u80FD\u529B" : "",
+          updateReason: local && !item.online ? "\u672C\u673A Node \u79BB\u7EBF\uFF0C\u4ECD\u53EF\u66F4\u65B0\u684C\u9762 APP" : pending2.length ? "" : appUpdateUnavailable ? "\u8BF7\u5728\u76EE\u6807\u8BBE\u5907\u6253\u5F00\u5E76\u767B\u5F55 Tether\uFF0C\u7B49\u5F85 APP \u8FDE\u63A5" : !local && hasApp && appCheckFailed ? "\u672A\u80FD\u68C0\u67E5 APP \u65B0\u7248\u672C\uFF0C\u8BF7\u5237\u65B0\u91CD\u8BD5" : appQuarantined ? "APP 0.5.14 \u5DF2\u6682\u505C\u5206\u53D1\uFF0C\u7B49 0.5.15 \u4FEE\u590D\uFF1BNode \u53EF\u5355\u72EC\u66F4\u65B0" : !local && !hasApp && !updateOrigin ? "\u6B64\u8BBE\u5907\u5C1A\u672A\u62A5\u544A\u53EF\u7528\u7684 Node \u81EA\u66F4\u65B0\u80FD\u529B" : "",
           available: local && (product2 === "desktop" ? [appInfo, nodeInfo] : infos).some((info) => info && info.update_available === true && !isUpdateInfoStale(info)),
           running: run?.state === "running",
           progressText: local ? localPluginAction ? jobProgress : run?.state === "running" ? updateProgressLabel(infos, "\u6B63\u5728\u66F4\u65B0\u2026") : deviceUpdateJobProgress(localPluginRun?.job).label : [jobProgress, pendingProducts && pendingProducts + " \u5F85\u66F4\u65B0"].filter(Boolean).join(" \xB7 "),
@@ -216535,8 +216544,10 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           dismissUpdateNotesForSession(version);
           syncChannelRef.current?.postMessage({ type: "update-notes-read", version });
         },
-        onRefresh: () => {
-          void refreshUpdateCenter(true);
+        onRefresh: (reason) => {
+          if (updateRefreshRef.current) return updateRefreshRef.current;
+          if (reason !== "open") setSummaryRevision((value) => value + 1);
+          return refreshUpdateCenter(true);
         },
         onUpdate: (row) => {
           if (!row) return;

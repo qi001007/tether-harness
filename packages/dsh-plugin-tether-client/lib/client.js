@@ -36359,7 +36359,7 @@ monaco-editor/esm/vs/languages/definitions/swift/swift.js:
 
     const EditorRuntime = TetherMonacoRuntime
     const PANEL_ID = 'tether'
-    const PLUGIN_VERSION = "1.0.5"
+    const PLUGIN_VERSION = "1.0.6"
 const TAB_MOTION_EASE = /** @type {const} */ ([0.22, 1, 0.36, 1])
 const TAB_MOTION_MS = 150
 const TAB_MOTION_EASING = 'cubic-bezier(' + TAB_MOTION_EASE.join(', ') + ')'
@@ -43797,12 +43797,12 @@ function createSettingsPanel(React) {
     updateRef.current = update
     React.useEffect(() => {
       if (!open || section !== 'update') return undefined
-      const refresh = () => {
+      const refresh = (reason) => {
         const handler = updateRef.current && updateRef.current.onRefresh
-        if (typeof handler === 'function') handler()
+        if (typeof handler === 'function') handler(reason === 'open' ? 'open' : 'refresh')
       }
-      // Opening or returning to the update section checks immediately; no APP restart.
-      refresh()
+      // Buttons fetch their own summaries when the section mounts.
+      refresh('open')
       window.addEventListener('focus', refresh)
       return () => window.removeEventListener('focus', refresh)
     }, [open, section])
@@ -50471,6 +50471,12 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
               const link = login.readLink(Uint8Array.from(atob(frame.data || ''), c => c.charCodeAt(0)), frame.reset)
               if (link || frame.reset) login.link = link
               if (frame.closed) login.link = ''
+              if (login.link && !login.openAttempted && window.tetherApp?.openExternal
+                  && current() && logins.get(terminalId) === login) {
+                login.openAttempted = true
+                // Only the operator's desktop opens the verified URL. Keep the retry button if the OS declines.
+                void window.tetherApp.openExternal(login.link).catch(() => {})
+              }
               data = { ...frame, browserReady: !!login.link }
             } else data = frame
           }
@@ -52554,6 +52560,10 @@ function hasInstalledApp(capabilities = {}) {
     || (Array.isArray(capabilities.installed_products) && capabilities.installed_products.includes('app')))
 }
 
+function remoteAppReachable(caps = {}) {
+  return caps.app_update_owner !== 'electron_updater' || caps.app_update_bridge_available === true
+}
+
 function deviceUpdateOrigin(capabilities = {}) {
   if (hasInstalledApp(capabilities)) return 'app'
   const installerOwnedNode = ['app_installer', 'bundle_installer'].includes(capabilities.node_update_owner)
@@ -52590,7 +52600,7 @@ function settingsRemoteDeviceUpdate(device, owner, infos, appCheckFailed = false
   const caps = device.capabilities || {}
   const app = hasInstalledApp(caps) && !!caps.app_version && !appCheckFailed
     && !updatePayloadQuarantined('app', { ...infos.app, latest_version: infos.app?.device_latest_version ?? infos.app?.latest_version })
-    && (caps.app_update_owner !== 'electron_updater' || caps.app_update_bridge_available === true)
+    && remoteAppReachable(caps)
   const node = !!caps.node_version && !['app_installer', 'bundle_installer'].includes(caps.node_update_owner)
   const nodeDirect = node && caps.node_self_update_enabled === true
   const plugin = remotePluginUpdateAvailable(device, owner, infos.plugin)
@@ -57866,6 +57876,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       const [updateInfo, setUpdateInfo] = React.useState(() => ({ app: null, localPlugin: localPluginVersionSeed(host), devices: {} }))
       const [updateBusy, setUpdateBusy] = React.useState('')
       const updateRefreshRef = React.useRef(null)
+      const [summaryRevision, setSummaryRevision] = React.useState(0)
       const [updateRuns, setUpdateRuns] = React.useState({})
       const updateDoneTimersRef = React.useRef(new Map())
       React.useEffect(() => () => {
@@ -58522,7 +58533,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
               const scope = { deviceId: item.device_id, epoch: 0 }
               if (item.capabilities?.node_self_update_enabled !== false) checks.push(automaticUpdateCheck('node', scope, force))
               checks.push(automaticUpdateCheck('plugin', scope, force))
-              if ((!ownApp || item.device_id !== localId) && hasInstalledApp(item.capabilities || {})) {
+              if ((!ownApp || item.device_id !== localId) && hasInstalledApp(item.capabilities || {})
+                  && remoteAppReachable(item.capabilities)) {
                 checks.push(automaticUpdateCheck('app', scope, force))
               }
             })
@@ -62000,8 +62012,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             ? localProduct === 'desktop' && appLocalDevice === item.device_id
             : localProduct === 'desktop' || host.kind === 'web')
           // The local app uses its own updater. Only remote APP updates need the Node bridge.
-          const appUpdateUnavailable = !local && caps.app_update_owner === 'electron_updater'
-            && caps.app_update_bridge_available !== true
+          const appUpdateUnavailable = !local && !remoteAppReachable(caps)
           // Always show the Node version next to APP. An app-managed Node is still a
           // real component; hiding it behind a note reads as a regression.
           const components = local
@@ -62047,7 +62058,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
               key: remoteOrigin,
               React, h, api, post, deviceId: item.device_id, localDeviceId: localId,
               onRemoteDone: async () => { await loadState(true); await refreshUpdateCenter(true, !local) },
-              host, C, Glyph, originProduct: remoteOrigin, refreshKey: updateRefreshing,
+              host, C, Glyph, originProduct: remoteOrigin, refreshKey: summaryRevision,
               deviceProgress, pluginOnly, allowNodeWithPlugin: pluginOnly && pending.includes('node'),
               disabled: !item.online, busy: run?.state === 'running',
               onJobChange: (job) => trackDeviceUpdateJob(localPluginAction ? localPluginKey : key, job)
@@ -62061,7 +62072,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             updateAction,
             updateReason: local && !item.online ? '本机 Node 离线，仍可更新桌面 APP'
               : pending.length ? ''
-              : appUpdateUnavailable ? '请先启动目标桌面 APP 后再更新'
+              : appUpdateUnavailable ? '请在目标设备打开并登录 Tether，等待 APP 连接'
               : !local && hasApp && appCheckFailed ? '未能检查 APP 新版本，请刷新重试'
               : appQuarantined ? 'APP 0.5.14 已暂停分发，等 0.5.15 修复；Node 可单独更新'
                 : (!local && !hasApp && !updateOrigin ? '此设备尚未报告可用的 Node 自更新能力' : ''),
@@ -62087,7 +62098,12 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
             dismissUpdateNotesForSession(version)
             syncChannelRef.current?.postMessage({ type: 'update-notes-read', version })
           },
-          onRefresh: () => { void refreshUpdateCenter(true) },
+          onRefresh: (reason) => {
+            // Opening, returning focus and clicking refresh can all hit the same request.
+            if (updateRefreshRef.current) return updateRefreshRef.current
+            if (reason !== 'open') setSummaryRevision((value) => value + 1)
+            return refreshUpdateCenter(true)
+          },
           onUpdate: (row) => {
             if (!row) return
             if (row.local) { void runProductUpdate(row.product); return }

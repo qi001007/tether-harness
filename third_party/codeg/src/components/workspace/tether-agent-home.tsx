@@ -868,7 +868,7 @@ export function TetherAgentHome({
   const antigravityInstall = embeddedAntigravity ? antigravityNode?.antigravity : undefined
   const antigravityCliReady = Boolean(embeddedAntigravity && antigravityNode?.available && antigravityInstall?.cli_path)
   const cliInstalledLabel = isZh ? "CLI 已安装" : "CLI installed"
-  const cliOnlyHint = isZh ? "CLI 已安装 · 结构化会话未就绪" : "CLI installed · Structured sessions unavailable"
+  const terminalHint = isZh ? "终端可用 · 结构化会话未接通" : "Terminal available · Structured sessions unavailable"
   const herdrSupportsMode = Boolean(selected && herdrWorkModeAgents?.includes(selected.agent_type))
   const superControllerHint = isZh
     ? "分支派工和合并会话需要用结构化 Codex 或 DeepSeek 做主控。"
@@ -1545,8 +1545,8 @@ export function TetherAgentHome({
                   </span>
                   <span className="min-w-0 flex-1 truncate">{agent.name}</span>
                   {!agentIssue && cliOnly ? (
-                    <span className="shrink-0 text-xs text-muted-foreground" title={cliOnlyHint}>
-                      {isZh ? "仅 CLI" : "CLI only"}
+                    <span title={terminalHint} className="text-muted-foreground">
+                      <Terminal aria-hidden className="size-3.5" />
                     </span>
                   ) : !agentIssue ? (
                     <span
@@ -1584,7 +1584,14 @@ export function TetherAgentHome({
                   <Terminal aria-hidden className="size-5" />
                 </span>
                 <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">{isZh ? "仅 CLI" : "CLI only"}</span>
+                {entry.available ? (
+                  <span title={terminalHint} className="text-muted-foreground">
+                    <Terminal aria-hidden className="size-3.5" />
+                  </span>
+                ) : (
+                  <span aria-hidden title={isZh ? "目标设备未找到启动程序" : "Executable not found on target"}
+                    className="size-2 shrink-0 rounded-full bg-muted-foreground/35" />
+                )}
               </button>
             ))}
             {!list.length && !nodeCliAgents.length ? (
@@ -1965,7 +1972,7 @@ export function TetherAgentHome({
                             {structuredReady
                               ? (isZh ? "结构化可用" : "Structured mode available")
                               : antigravityInstall.cli_path
-                                ? (isZh ? "终端可用，结构化需兼容的 CodeG 运行时" : "Terminal available; structured mode needs a compatible CodeG runtime")
+                                ? (isZh ? "终端可用 · 当前工作台尚未接通结构化对话" : "Terminal available · Structured chat is unavailable in this workspace")
                                 : antigravityInstall.ide_path
                                   ? (isZh ? "已检测到 IDE；项目终端需安装 agy" : "IDE detected; project terminal requires agy")
                                   : (isZh ? "目标设备未检测到 agy" : "agy was not found on this target")}

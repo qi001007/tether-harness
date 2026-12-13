@@ -333,7 +333,7 @@ describe("TerminalView recovery", () => {
     fireEvent.click(toggle)
     const picker = screen.getByRole("dialog", { name: "Add agent" })
     fireEvent.click(within(picker).getByRole("button", { name: "GitHub Copilot CLI" }))
-    expect(within(picker).getByRole("status")).toHaveTextContent("CLI only · open from the project launch page")
+    expect(within(picker).getByRole("status")).toHaveTextContent("Open a terminal from the project launch page")
     expect(within(picker).getByRole("button", { name: "Start" })).toBeDisabled()
     expect(h.herdr).not.toHaveBeenCalledWith("start", expect.anything())
   })

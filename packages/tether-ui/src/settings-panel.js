@@ -347,12 +347,12 @@ export function createSettingsPanel(React) {
     updateRef.current = update
     React.useEffect(() => {
       if (!open || section !== 'update') return undefined
-      const refresh = () => {
+      const refresh = (reason) => {
         const handler = updateRef.current && updateRef.current.onRefresh
-        if (typeof handler === 'function') handler()
+        if (typeof handler === 'function') handler(reason === 'open' ? 'open' : 'refresh')
       }
-      // Opening or returning to the update section checks immediately; no APP restart.
-      refresh()
+      // Buttons fetch their own summaries when the section mounts.
+      refresh('open')
       window.addEventListener('focus', refresh)
       return () => window.removeEventListener('focus', refresh)
     }, [open, section])

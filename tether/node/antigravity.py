@@ -41,19 +41,28 @@ def antigravity_login_arguments(executable: str, env: dict[str, str], *, allow_l
         raise ValueError("无法检查目标 Antigravity CLI 的登录能力。") from None
     if help_result.returncode == 0 and re.search(r"(?m)^[ \t]*--no-browser(?:\s|$)", help_result.stdout + help_result.stderr):
         return ["login", "--no-browser"]
-    if allow_local_browser:
-        return ["acp", "--login"]
-    raise ValueError("请更新目标 Antigravity CLI 后再从本机网页登录。")
+    if not allow_local_browser:
+        reply = _acp_probe(executable, env)
+        result = reply.get("result")
+        methods = result.get("authMethods") if isinstance(result, dict) else None
+        if not isinstance(methods, list) or not any(
+            isinstance(method, dict) and method.get("id") == "terminal-login"
+            and method.get("type") == "terminal" and method.get("args") == ["--login"]
+            for method in methods
+        ):
+            raise ValueError("目标 Antigravity CLI 未提供终端验证码登录，请在目标设备登录或更新 CLI。")
+    return ["acp", "--login"]
 
 
-def antigravity_account_state(executable: str, cwd: Path, env: dict[str, str]) -> str:
-    """Check the CLI's cached session with a read-only ACP call."""
-    requests = (
+def _acp_probe(executable: str, env: dict[str, str], cwd: Path | None = None) -> dict:
+    """Query advertised login methods, or check cached auth without starting a chat."""
+    requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-         "params": {"protocolVersion": 1, "clientCapabilities": {},
+         "params": {"protocolVersion": 1, "clientCapabilities": {"terminal": True, "auth": {"terminal": True}},
                     "clientInfo": {"name": "Tether", "version": "1"}}},
-        {"jsonrpc": "2.0", "id": 2, "method": "session/list", "params": {"cwd": str(cwd)}},
-    )
+    ]
+    if cwd is not None:
+        requests.append({"jsonrpc": "2.0", "id": 2, "method": "session/list", "params": {"cwd": str(cwd)}})
     try:
         result = subprocess.run(
             [executable, "acp", "--disable-telemetry", "--log-file", os.devnull],
@@ -66,20 +75,24 @@ def antigravity_account_state(executable: str, cwd: Path, env: dict[str, str]) -
                 reply = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(reply, dict) or reply.get("id") != 2:
-                continue
-            error = reply.get("error")
-            if (isinstance(error, dict) and error.get("code") == -32000
-                    and "authentication required" in str(error.get("message", "")).casefold()):
-                return "logged_out"
-            response = reply.get("result")
-            if isinstance(response, dict) and isinstance(response.get("sessions"), list):
-                if env.get("GEMINI_API_KEY") or env.get("AGY_ADC_AUTH", "").lower() == "true":
-                    return "configured"
-                return "logged_in"
-            break
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+            if isinstance(reply, dict) and reply.get("id") == requests[-1]["id"]:
+                return reply
+    except (OSError, subprocess.TimeoutExpired):
         pass
+    return {}
+
+
+def antigravity_account_state(executable: str, cwd: Path, env: dict[str, str]) -> str:
+    reply = _acp_probe(executable, env, cwd)
+    error = reply.get("error")
+    if (isinstance(error, dict) and error.get("code") == -32000
+            and "authentication required" in str(error.get("message", "")).casefold()):
+        return "logged_out"
+    response = reply.get("result")
+    if isinstance(response, dict) and isinstance(response.get("sessions"), list):
+        if env.get("GEMINI_API_KEY") or env.get("AGY_ADC_AUTH", "").lower() == "true":
+            return "configured"
+        return "logged_in"
     return "unknown"
 
 

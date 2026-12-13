@@ -1291,6 +1291,7 @@ async function mountSettingsWindow(t, { state, policyFor, audit = { status: 200,
   const findPermission = (matches) => settingsElement(props.renderDevicePermissions(), matches)
   return {
     act, requests,
+    updates: () => props.update,
     tick: (ms) => act(() => t.mock.timers.tick(ms)),
     updateTarget: (deviceId) => act(() => onWindowUpdate({ kind: 'settings', deviceId })),
     target: () => props.permissionsDevicePicker?.props.value,
@@ -1304,6 +1305,30 @@ async function mountSettingsWindow(t, { state, policyFor, audit = { status: 200,
     policiesRead: () => requests.filter(({ method, path }) => method === 'GET' && path.endsWith('/policy')).map(({ path }) => path)
   }
 }
+
+test('opening updates coalesces focus events and skips an unreachable remote desktop', async (t) => {
+  const state = deviceState('LOCAL', 'REMOTE')
+  state.edges = [{ from: 'LOCAL', to: 'REMOTE' }]
+  Object.assign(state.devices[1], { owner_id: 'tester', capabilities: {
+    node_version: '1.0.2', node_self_update_enabled: true, plugin_version: '1.0.2',
+    app_installed: true, app_version: '1.0.4', app_update_owner: 'electron_updater', app_update_bridge_available: false
+  } })
+  const ui = await mountSettingsWindow(t, { state: () => state, policyFor: () => ({ mode: 'default' }) })
+  const reads = () => ui.requests.filter(r => r.path.startsWith('/api/devices/REMOTE/updates?'))
+    .map(r => new URL(r.path, settingsHub).searchParams.get('component')).sort()
+  const key = () => ui.updates().devices.find(row => row.id === 'REMOTE').updateAction.props.refreshKey
+  const initial = key()
+  ui.requests.length = 0
+  await ui.act(() => {
+    ui.updates().onRefresh('open')
+    ui.updates().onRefresh()
+    ui.updates().onRefresh()
+  })
+  assert.deepEqual(reads(), ['node', 'plugin'])
+  assert.equal(key(), initial)
+  await ui.act(() => ui.updates().onRefresh())
+  assert.equal(key(), initial + 1)
+})
 
 test('the first state response keeps the settings URL target ahead of saved and local devices', async (t) => {
   const firstState = Promise.withResolvers()

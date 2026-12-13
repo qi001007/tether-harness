@@ -1844,7 +1844,7 @@ class FsService:
                 args["env"] = launch_env
         session = self._terminal_dispatch("start", args)
         if agent_login:
-            return {**session, "browser_mode": "manual" if terminal_args[0] == "login" else "local_cli"}
+            return {**session, "browser_mode": "local_cli" if args["agent_login"] == "google-local" and terminal_args[0] == "acp" else "manual"}
         return session
 
     def _terminal_node_env(self) -> dict[str, str]:

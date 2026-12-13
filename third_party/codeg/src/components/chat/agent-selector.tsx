@@ -351,8 +351,8 @@ export function AgentSelector({
 
   const optionIssue = (option: PickerOption) => {
     if (option.cli) {
-      return option.cli.available ? (zh ? "仅 CLI" : "CLI only")
-        : (zh ? "仅 CLI · 目标不可用" : "CLI only · unavailable on target")
+      return option.cli.available ? (zh ? "打开项目终端" : "Open project terminal")
+        : (zh ? "目标设备未找到启动程序" : "Executable not found on target")
     }
     return getAgentIssue ? getAgentIssue(option.acp)
       : (!option.acp.installed_version ? t("notInstalled") : undefined)
