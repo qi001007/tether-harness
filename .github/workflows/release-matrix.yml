@@ -23,8 +23,13 @@ on:
         required: true
         default: false
         type: boolean
+      include_macos:
+        description: Also build and publish the Intel and Apple Silicon desktop packages
+        required: false
+        default: false
+        type: boolean
       reuse_run_id:
-        description: Optional completed matrix run to resume after an assembly failure
+        description: Optional failed or cancelled run with all selected packages already verified
         required: false
         type: string
 
@@ -41,10 +46,13 @@ env:
   TAG: ${{ inputs.channel == 'stable' && format('v{0}', inputs.version) || format('v{0}-preview.1', inputs.version) }}
   TETHER_RELEASE_CHANNEL: ${{ inputs.channel }}
   SIGN: ${{ inputs.sign && '1' || '0' }}
+  INCLUDE_MACOS: ${{ inputs.include_macos && '1' || '0' }}
 
 jobs:
   preflight:
     name: Version alignment
+    outputs:
+      targets: ${{ steps.select.outputs.targets }}
     permissions:
       actions: read
       contents: read
@@ -62,6 +70,15 @@ jobs:
         run: |
           test -f scripts/release_pipeline.py || { echo "Select the versioned product branch as the workflow ref"; exit 1; }
           python scripts/release_pipeline.py status --expect "$VERSION"
+      - name: Select release platforms
+        id: select
+        run: |
+          python - <<'PY'
+          import json, os
+          from scripts.release_pipeline import package_matrix
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('targets=' + json.dumps(package_matrix(os.environ['INCLUDE_MACOS'] == '1')), file=output)
+          PY
       - name: Check the tag shape
         shell: bash
         run: |
@@ -82,6 +99,7 @@ jobs:
         if: inputs.reuse_run_id != ''
         env:
           SOURCE_RUN: ${{ inputs.reuse_run_id }}
+          TARGETS: ${{ steps.select.outputs.targets }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
@@ -97,19 +115,22 @@ jobs:
                   return json.load(response)
           run = api('')
           if (run['path'] != '.github/workflows/release-matrix.yml' or run['event'] != 'workflow_dispatch'
-                  or run['head_branch'] != env['GITHUB_REF_NAME'] or run['conclusion'] != 'failure'
+                  or run['head_branch'] != env['GITHUB_REF_NAME'] or run['conclusion'] not in ('failure', 'cancelled')
                   or run['head_repository']['full_name'] != env['GITHUB_REPOSITORY']
                   or run['display_title'] != f"Tether {env['VERSION']} {env['CHANNEL']}"):
-              raise SystemExit('Not a failed release matrix for this branch, version and channel')
+              raise SystemExit('Not a resumable release matrix for this branch, version and channel')
           passed = {job['name'] for job in api('/jobs')['jobs'] if job['conclusion'] == 'success'}
-          required = {'Version alignment', 'Build pinned Codeg web runtime', 'package-windows-x64',
-                      'package-macos-arm64', 'package-macos-x64', 'package-linux-x64', 'package-linux-arm64'}
+          required = {'Version alignment', 'Build pinned Codeg web runtime'}
+          required.update('package-' + row['target'] for row in json.loads(env['TARGETS']))
           if not required <= passed:
               raise SystemExit('Cannot resume a partial or untested build')
           sha = run['head_sha']
           subprocess.run(['git', 'merge-base', '--is-ancestor', sha, 'HEAD'], check=True)
           subprocess.run(['git', 'diff', '--quiet', sha, 'HEAD', '--', '.',
                           ':(exclude).github/workflows/release-matrix.yml', ':(exclude).github/workflows/backlog.md',
+                          ':(exclude)scripts/assemble_release_manifest.py', ':(exclude)scripts/release_pipeline.py',
+                          ':(exclude)scripts/backlog.md', ':(exclude)docs/RELEASE_PIPELINE.md',
+                          ':(exclude)tests/test_release_manifest_assembly.py', ':(exclude)tests/test_release_pipeline_run.py',
                           ':(exclude)tests/test_release_workflow_validation.py', ':(exclude)tests/backlog.md'], check=True)
           print(f'Reusing verified packages from run {source}, commit {sha}')
           PY
@@ -151,12 +172,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: windows-x64, runner: windows-latest, platform: windows, arch: x64 }
-          - { target: linux-arm64, runner: ubuntu-22.04-arm, platform: linux, arch: arm64 }
-          - { target: linux-x64, runner: ubuntu-22.04, platform: linux, arch: x64 }
-          - { target: macos-arm64, runner: macos-15, platform: macos, arch: arm64 }
-          - { target: macos-x64, runner: macos-15-intel, platform: macos, arch: x64 }
+        include: ${{ fromJSON(needs.preflight.outputs.targets) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -497,18 +513,26 @@ jobs:
           python -c "import tether.updates, yaml"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: tether-${{ env.VERSION }}-*
+          pattern: tether-${{ env.VERSION }}-${{ inputs.include_macos && '*' || '[wl]*' }}
           path: .release-inputs
           github-token: ${{ github.token }}
           run-id: ${{ inputs.reuse_run_id || github.run_id }}
       - name: Confirm installer signing mode before assembly
+        env:
+          TARGETS: ${{ needs.preflight.outputs.targets }}
         run: |
           python - <<'PY'
           import json, os
           from pathlib import Path
-          records = list(Path('.release-inputs').rglob('signing-status.json'))
-          if len(records) != 5 or any(json.loads(p.read_text())['sign_requested'] != (os.environ['SIGN'] == '1') for p in records):
-              raise SystemExit('Incomplete packages or mismatched signing mode')
+          for row in json.loads(os.environ['TARGETS']):
+              target = row['target']
+              root = Path('.release-inputs') / f"tether-{os.environ['VERSION']}-{target}"
+              records = list(root.rglob('signing-status.json'))
+              if len(records) != 1:
+                  raise SystemExit(f'Missing or duplicate signing record for {target}')
+              status = json.loads(records[0].read_text())
+              if status['target'] != target or status['sign_requested'] != (os.environ['SIGN'] == '1'):
+                  raise SystemExit(f'Mismatched target or signing mode for {target}')
           PY
       - name: Download and verify pinned nFPM
         shell: bash
@@ -558,7 +582,7 @@ jobs:
             mv "$RUNNER_TEMP/component-zips/tether-$component-$VERSION.zip" release-assets/
           done
           mv "$RUNNER_TEMP/component-zips"/{*.sh,tether-update.json} release-assets/
-          python scripts/assemble_release_manifest.py matrix --inputs .release-inputs --dist release-assets \
+          python scripts/assemble_release_manifest.py matrix ${{ inputs.include_macos && '--include-macos' || '' }} --inputs .release-inputs --dist release-assets \
             --notes "docs/release-pipeline/$VERSION.md" \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" --version "$VERSION" --channel "$CHANNEL"
       - name: Upload the draft release (never publishes)
