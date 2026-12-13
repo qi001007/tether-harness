@@ -70,15 +70,22 @@ def test_release_matrix_workflow_is_manual_draft_only_and_tests_every_platform()
     triggers = workflow.get("on", workflow.get(True))
     assert list(triggers) == ["workflow_dispatch"]
     inputs = triggers["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"version", "channel", "sign", "reuse_run_id"}
+    assert set(inputs) == {"version", "channel", "sign", "reuse_run_id", "include_macos"}
+    assert inputs["include_macos"]["default"] is False
     assert inputs["reuse_run_id"]["required"] is False
     assert inputs["sign"]["default"] is False
     assert inputs["channel"]["default"] == "stable"
     assert workflow["env"]["TETHER_RELEASE_CHANNEL"] == "${{ inputs.channel }}"
 
     assert "concurrency:\n  group: release-matrix-${{ inputs.version }}\n  cancel-in-progress: false" in raw
-    targets = {item["target"]: item["runner"] for item in workflow["jobs"]["package"]["strategy"]["matrix"]["include"]}
-    assert targets == {
+    from scripts.release_pipeline import package_matrix
+
+    assert workflow["jobs"]["package"]["strategy"]["matrix"]["include"] == "${{ fromJSON(needs.preflight.outputs.targets) }}"
+    assert {row["target"] for row in package_matrix()} == {"windows-x64", "linux-x64", "linux-arm64"}
+    assert "run['conclusion'] not in ('failure', 'cancelled')" in raw
+    assert "package_matrix(os.environ['INCLUDE_MACOS'] == '1')" in raw
+    assert "${{ inputs.include_macos && '--include-macos' || '' }}" in raw
+    assert {row["target"]: row["runner"] for row in package_matrix(True)} == {
         "windows-x64": "windows-latest",
         "linux-x64": "ubuntu-22.04",
         "linux-arm64": "ubuntu-22.04-arm",

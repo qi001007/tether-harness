@@ -198,7 +198,8 @@ def mirror_capacity(manifest: dict) -> list[str]:
     return notes
 
 
-def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_url: str, notes: str) -> dict:
+def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_url: str, notes: str,
+                   *, include_macos: bool = False) -> dict:
     """Collect native installers and both Node architectures beside the component ZIPs."""
     import shutil
     import yaml
@@ -209,10 +210,12 @@ def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_
         raise ValueError("release notes must contain 1 to 8192 characters")
     seed["release_notes"] = notes
     plugin_version = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))["components"]["plugin"]
-    mac_feeds = []
+    mac_targets = ("macos-arm64", "macos-x64") if include_macos else ()
+    mac_feeds = {}
     feed = "latest" if channel == "stable" else channel
     platforms = {"app": {}, "node": {}}
-    for target in ("windows-x64", "linux-x64", "linux-arm64", "macos-arm64", "macos-x64"):
+    app_targets = ("windows-x64", "linux-x64", *mac_targets)
+    for target in ("windows-x64", "linux-x64", "linux-arm64", *mac_targets):
         directory = inputs / f"tether-{version}-{target}"
         for path in sorted(directory.rglob("*")):
             if not path.is_file():
@@ -224,7 +227,9 @@ def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_
                 if (not target.startswith("macos-") or str(metadata["version"]) != version
                         or not any(item["url"].endswith(f"-{arch}.zip") for item in metadata["files"])):
                     raise ValueError(f"missing architecture-specific macOS ZIP in {target} feed")
-                mac_feeds.append(metadata)
+                if target in mac_feeds:
+                    raise ValueError(f"multiple update feeds for {target}")
+                mac_feeds[target] = metadata
                 continue
             if name in {"SHA256SUMS", "SHA256SUMS.json", "signing-status.json"}:
                 name = f"{path.stem}-{target}{path.suffix}"
@@ -244,18 +249,21 @@ def collect_matrix(inputs: Path, output: Path, version: str, channel: str, base_
                     raise ValueError(f"multiple {kind} installers for {target}")
                 platforms[kind][target] = {"url": f"{base_url}/{name}", "size": destination.stat().st_size,
                                            "sha256": digest(destination), "format": fmt}
-    if set(platforms["app"]) != {"windows-x64", "linux-x64", "macos-x64", "macos-arm64"}:
+    if set(platforms["app"]) != set(app_targets):
         raise ValueError("matrix is missing a desktop installer")
     if set(platforms["node"]) != {"linux-x64", "linux-arm64"}:
         raise ValueError("matrix is missing a Linux Node archive")
-    if len(mac_feeds) != 2:
-        raise ValueError("both macOS update feeds are required")
-    merged = mac_feeds[0].copy()
-    for obsolete in ("path", "sha512", "sha2"):
-        merged.pop(obsolete, None)
-    merged["files"] = [file for metadata in mac_feeds for file in metadata["files"]]
-    (output / f"{feed}-mac.yml").write_text(yaml.safe_dump(merged, sort_keys=False), encoding="utf-8")
-    for suffix in ("", "-linux", "-mac"):
+    feed_suffixes = ("", "-linux")
+    if include_macos:
+        if set(mac_feeds) != set(mac_targets):
+            raise ValueError("both macOS update feeds are required")
+        merged = mac_feeds["macos-arm64"].copy()
+        for obsolete in ("path", "sha512", "sha2"):
+            merged.pop(obsolete, None)
+        merged["files"] = [file for metadata in mac_feeds.values() for file in metadata["files"]]
+        (output / f"{feed}-mac.yml").write_text(yaml.safe_dump(merged, sort_keys=False), encoding="utf-8")
+        feed_suffixes += ("-mac",)
+    for suffix in feed_suffixes:
         metadata = yaml.safe_load((output / f"{feed}{suffix}.yml").read_text(encoding="utf-8"))
         if (str(metadata["version"]) != version or not metadata.get("files") or not all(
                 Path(file["url"]).name == file["url"] and file.get("sha512")
@@ -309,6 +317,7 @@ def main() -> int:
     matrix.add_argument("--base-url", required=True)
     matrix.add_argument("--version", required=True)
     matrix.add_argument("--channel", choices=("stable", "preview"), required=True)
+    matrix.add_argument("--include-macos", action="store_true", help="include both macOS installers and update feeds")
     check = sub.add_parser("validate", help="只校验一份现成清单")
     check.add_argument("--manifest", required=True)
     args = parser.parse_args()
@@ -318,7 +327,7 @@ def main() -> int:
         from tether.updates import UpdateManager
 
         manifest = collect_matrix(args.inputs, args.dist, args.version, args.channel, args.base_url,
-                                  args.notes.read_text(encoding="utf-8-sig").strip())
+                                  args.notes.read_text(encoding="utf-8-sig").strip(), include_macos=args.include_macos)
         key = release_private_key()
         if key is None:
             raise SystemExit("TETHER_RELEASE_PRIVATE_KEY is required")

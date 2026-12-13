@@ -130,10 +130,9 @@ def test_unknown_deb_architecture_is_rejected(tmp_path: Path) -> None:
 
     assert any("rpi-32" in item for item in module.validate(manifest))
 
-@pytest.mark.parametrize(("channel", "feed"), [("stable", "latest"), ("preview", "preview")])
-def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, monkeypatch, channel, feed):
+
+def _matrix_draft(tmp_path, monkeypatch, channel, feed, has_macos_inputs):
     import base64
-    import sys
     import yaml
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -160,6 +159,8 @@ def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, mon
         ("windows-x64", ".exe", ""), ("linux-x64", ".AppImage", "-linux"),
         ("linux-arm64", None, None), ("macos-x64", ".dmg", "-mac"), ("macos-arm64", ".dmg", "-mac"),
     ]:
+        if target.startswith("macos-") and not has_macos_inputs:
+            continue
         directory = inputs / f"tether-{version}-{target}" / target
         directory.mkdir(parents=True)
         if target.startswith("linux-"):
@@ -175,16 +176,33 @@ def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, mon
             files = [{"url": name, "size": len(target), "sha512": checksum}]
             (directory / f"{feed}{suffix}.yml").write_text(yaml.safe_dump({"version": version, "files": files}))
 
+    return version, base, dist, inputs, seed
+
+
+@pytest.mark.parametrize(("channel", "feed"), [("stable", "latest"), ("preview", "preview")])
+@pytest.mark.parametrize(("include_macos", "has_macos_inputs"), [(False, False), (False, True), (True, True)])
+def test_signed_matrix_feed_can_update_selected_architectures(
+    tmp_path, monkeypatch, channel, feed, include_macos, has_macos_inputs,
+):
+    import sys
+    import yaml
+    from tether import release
+
+    version, base, dist, inputs, seed = _matrix_draft(tmp_path, monkeypatch, channel, feed, has_macos_inputs)
     notes = tmp_path / "notes.md"
     notes.write_text("跨设备更新说明\n", encoding="utf-8")
-    monkeypatch.setattr(sys, "argv", ["assemble_release_manifest", "matrix", "--inputs", str(inputs), "--notes", str(notes),
-                                     "--dist", str(dist), "--version", version, "--channel", channel, "--base-url", base])
+    argv = ["assemble_release_manifest", "matrix", "--inputs", str(inputs), "--notes", str(notes),
+            "--dist", str(dist), "--version", version, "--channel", channel, "--base-url", base]
+    if include_macos:
+        argv.append("--include-macos")
+    monkeypatch.setattr(sys, "argv", argv)
     assert module.main() == 0
     manifest = json.loads((dist / "tether-update.json").read_bytes())
     release.verify_signature(manifest)
     assert manifest["release_notes"] == "跨设备更新说明"
     assert manifest["artifact_sources"] == ["explicit_mirror", "origin", "hub_mirror"]
-    for suffix in ("", "-linux", "-mac"):
+    feed_suffixes = ("", "-linux", "-mac") if include_macos else ("", "-linux")
+    for suffix in feed_suffixes:
         assert yaml.safe_load((dist / f"{feed}{suffix}.yml").read_bytes())["releaseNotes"] == manifest["release_notes"]
     assert module.validate(manifest) == []
     assert manifest["components"]["plugin"] == seed["components"]["plugin"]
@@ -198,14 +216,44 @@ def test_signed_matrix_feed_can_update_all_supported_architectures(tmp_path, mon
         for entry in manifest["components"]["node"][slot].values():
             path = dist / entry["url"].split("/")[-1]
             assert entry["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
-    assert len(manifest["components"]["app"]["installers"]) == 4
+    expected_app_targets = {"windows-x64", "linux-x64"}
+    if include_macos:
+        expected_app_targets.update(("macos-x64", "macos-arm64"))
+    assert set(manifest["components"]["app"]["installers"]) == expected_app_targets
     from tether.updater_core.manifest import resolve_component_artifact
     for component in ("app", "node"):
         item = manifest["components"][component]
         assert "platforms" not in item
         for platform in item["installers"]:
             assert resolve_component_artifact(item, platform_key=platform)["url"] == item["url"]
-    mac_feed = yaml.safe_load((dist / f"{feed}-mac.yml").read_bytes())
-    assert {entry["url"] for entry in mac_feed["files"]} == {
-        f"Tether-{version}-macos-x64.zip", f"Tether-{version}-macos-arm64.zip"}
-    assert f"{module.digest(dist / 'tether-update.json')}  tether-update.json" in (dist / "SHA256SUMS").read_text()
+    checksum_inventory = (dist / "SHA256SUMS").read_text()
+    mac_feed_path = dist / f"{feed}-mac.yml"
+    if include_macos:
+        mac_feed = yaml.safe_load(mac_feed_path.read_bytes())
+        assert {entry["url"] for entry in mac_feed["files"]} == {
+            f"Tether-{version}-macos-x64.zip", f"Tether-{version}-macos-arm64.zip"}
+    else:
+        assert not mac_feed_path.exists()
+        assert not list(dist.glob(f"Tether-{version}-macos-*"))
+        assert "macos-" not in checksum_inventory
+    assert f"{module.digest(dist / 'tether-update.json')}  tether-update.json" in checksum_inventory
+
+
+@pytest.mark.parametrize(("include_macos", "target", "asset", "replacement", "error"), [
+    (False, "linux-arm64", "Tether-node-runtime-{version}-{target}.deb", None, "missing a Linux Node DEB"),
+    (False, "windows-x64", "Tether-{version}-{target}.exe", b"bad", "feed does not match installer"),
+    (True, "macos-x64", "latest-mac.yml", None, "both macOS update feeds are required"),
+    (True, "macos-arm64", "Tether-{version}-{target}.zip", b"bad", "feed does not match installer"),
+])
+def test_matrix_rejects_missing_or_invalid_platform_assets(
+    tmp_path, monkeypatch, include_macos, target, asset, replacement, error,
+):
+    version, base, dist, inputs, _ = _matrix_draft(tmp_path, monkeypatch, "stable", "latest", include_macos)
+    path = inputs / f"tether-{version}-{target}" / target / asset.format(version=version, target=target)
+    if replacement is None:
+        path.unlink()
+    else:
+        path.write_bytes(replacement)
+
+    with pytest.raises(ValueError, match=error):
+        module.collect_matrix(inputs, dist, version, "stable", base, "Release notes", include_macos=include_macos)

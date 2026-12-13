@@ -37,7 +37,7 @@ def calls(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=COMMIT))
     monkeypatch.setattr(pipeline, "bump", lambda root, version, write: 0)
     monkeypatch.setattr(pipeline, "stage_build",
-                        lambda version, channel, ref, sign, poll, timeout, approve=True:
+                        lambda version, channel, ref, sign, poll, timeout, approve=True, **kwargs:
                         log.append(("build", "ran" if approve else "refused")) or (0 if approve else 2))
     monkeypatch.setattr(pipeline, "stage_test",
                         lambda *a, **k: log.append(("test",)) or 0)
@@ -230,6 +230,7 @@ def test_build_polls_only_its_own_dispatch(calls, monkeypatch, run_id) -> None:
             return 200, []
         if method == "POST":
             assert body["return_run_details"] is True
+            assert body["inputs"]["include_macos"] == "false"
             return (200, {"workflow_run_id": run_id}) if run_id else (204, None)
         assert path == "/repos/o/r/actions/runs/17"
         observed.append(path)

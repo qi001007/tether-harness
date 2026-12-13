@@ -128,7 +128,15 @@ def status(expect: str | None) -> int:
     return 0
 
 
-def plan(version: str, channel: str) -> int:
+def package_matrix(include_macos: bool = False) -> list[dict[str, str]]:
+    return [
+        {"target": target, "runner": runner, "platform": target.split("-")[0], "arch": target.split("-")[1]}
+        for target, (runner, desktop, node, _) in MATRIX.items()
+        if (desktop or node) and (include_macos or not target.startswith("macos-"))
+    ]
+
+
+def plan(version: str, channel: str, include_macos: bool = False) -> int:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         print(f"invalid version: {version}", file=sys.stderr)
         return 2
@@ -136,22 +144,25 @@ def plan(version: str, channel: str) -> int:
     print(f"tag      {tag}")
     print(f"channel  {channel}")
     print("\nmatrix")
-    for target, (runner, electron, node_only, note) in MATRIX.items():
+    for row in package_matrix(include_macos):
+        target = row["target"]
+        runner, electron, node_only, note = MATRIX[target]
         kinds = "/".join(kind for kind, enabled in (("app", electron), ("node", node_only)) if enabled) or "-"
         print(f"  {target:14} {runner:16} {kinds:9} {note}")
     print("\nartifacts")
     print(f"  Tether-{version}-win-x64.exe")
-    for arch in ("x64", "arm64"):
-        print(f"  Tether-{version}-mac-{arch}.dmg|.zip")
+    if include_macos:
+        for arch in ("x64", "arm64"):
+            print(f"  Tether-{version}-mac-{arch}.dmg|.zip")
     print(f"  Tether-{version}-linux-x64.AppImage|.deb")
     feed = "latest" if channel == "stable" else "preview"
-    print(f"  {feed}.yml | {feed}-mac.yml | {feed}-linux.yml")
+    print(f"  {feed}.yml | {feed}-linux.yml" + (f" | {feed}-mac.yml" if include_macos else ""))
     print(f"  tether-node-{version}.zip (legacy universal x64)")
     print(f"  tether-plugin-{version}.zip")
     print(f"  tether-node-{version}-linux-arm64.tar.gz|.deb (Node-only, P1)")
     print(f"  tether-update.json (Ed25519 signature)")
     print("\nrequired secrets: TETHER_RELEASE_PRIVATE_KEY")
-    print("optional: Windows Authenticode cert, Apple Developer ID + notary credentials")
+    print("optional: Windows Authenticode cert" + (", Apple Developer ID + notary credentials" if include_macos else ""))
     return 0
 
 
@@ -354,7 +365,7 @@ def _record(version: str, stage: str, status: str, **extra) -> None:
 
 
 def stage_build(version: str, channel: str, ref: str, sign: bool, poll: float, timeout: float,
-                approve: bool = True) -> int:
+                approve: bool = True, include_macos: bool = False, reuse_run_id: str = "") -> int:
     """Reuse an existing release, or dispatch the matrix workflow when asked."""
     tag = _tag(version, channel)
     # A dispatch burns CI minutes and creates a draft release, so a bare `run`
@@ -375,7 +386,8 @@ def stage_build(version: str, channel: str, ref: str, sign: bool, poll: float, t
     status, payload = _github("POST", f"/repos/{repo}/actions/workflows/release-matrix.yml/dispatches",
                               {"ref": ref, "return_run_details": True,
                                "inputs": {"version": version, "channel": channel,
-                                                      "sign": "true" if sign else "false"}})
+                                          "sign": str(sign).lower(), "include_macos": str(include_macos).lower(),
+                                          "reuse_run_id": reuse_run_id}})
     if status not in (200, 204):
         _record(version, "build", "failed", http=status, detail=str(payload)[:200])
         return 1
@@ -555,7 +567,7 @@ def stage_pin(version: str, channel: str, approve: bool, *, commit: str = "") ->
 
 
 def run_chain(version: str, channel: str, until: str, approve: set[str], ref: str,
-              sign: bool, write: bool) -> int:
+              sign: bool, write: bool, include_macos: bool = False, reuse_run_id: str = "") -> int:
     if version not in STAGES and not re.fullmatch(r"\d+\.\d+\.\d+", version):
         print(f"invalid version: {version}", file=sys.stderr)
         return 2
@@ -576,7 +588,7 @@ def run_chain(version: str, channel: str, until: str, approve: set[str], ref: st
             _record(version, "bump", "success" if write else "dry-run", write=write)
         elif stage == "build":
             code = stage_build(version, channel, ref, sign, 20.0, 3 * 3600.0,
-                               approve="build" in approve)
+                               approve="build" in approve, include_macos=include_macos, reuse_run_id=reuse_run_id)
         elif stage == "test":
             code = stage_test(version, commit)
         elif stage == "gate":
@@ -638,6 +650,9 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--approve", default="",
                             help="comma list of stages that may leave this machine: build,publish,pin")
     run_parser.add_argument("--ref", default=None, help="branch/tag the workflow dispatches on")
+    for command in (plan_parser, run_parser):
+        command.add_argument("--include-macos", action="store_true", help="also build both macOS desktop targets")
+    run_parser.add_argument("--reuse-run-id", default="", help="resume with verified packages from a failed or cancelled run")
     run_parser.add_argument("--sign", action="store_true", help="ask CI to sign (needs certs)")
     run_parser.add_argument("--write", action="store_true", help="let the bump stage rewrite files")
     for name in ("build", "promote"):
@@ -648,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "status":
         return status(args.expect)
     if args.command == "plan":
-        return plan(args.version, args.channel)
+        return plan(args.version, args.channel, args.include_macos)
     if args.command == "bump":
         return bump(ROOT, args.version, args.write)
     if args.command == "run":
@@ -656,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
                                          capture_output=True, text=True).stdout.strip()
         return run_chain(args.version, args.channel, args.until,
                          {item.strip() for item in args.approve.split(",") if item.strip()},
-                         ref, args.sign, args.write)
+                         ref, args.sign, args.write, args.include_macos, args.reuse_run_id)
     return refuse(args.command, args.version, args.channel)
 
 

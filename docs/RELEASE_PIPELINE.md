@@ -2,7 +2,9 @@
 
 ## 阶段 1B 发布约定
 
-矩阵生成四个桌面目标及 Linux x64、arm64 两种 Node tar.gz 和 DEB。装配任务生成 APP、Node 的更新 ZIP，沿用已验签插件的独立版本与下载地址，将平台制品与两种 DEB 的 SHA-256 写入同一份 Ed25519 签名清单。stable 的 Electron 清单使用 latest 前缀，preview 使用 preview 前缀，两个 macOS 架构共用一份频道清单。
+日常发布默认生成 Windows x64 和 Linux x64 桌面包，以及 Linux x64、arm64 的 Node 压缩包和 DEB。Windows 和 Linux 更新清单必须和安装文件匹配。稳定版要覆盖 Mac 时，在 Actions 勾选 include_macos，或给 plan 和 run 加 --include-macos。此时要求 Intel 和 Apple Silicon 两份安装包及合并更新清单全部齐备。
+
+汇总中断或缩减平台范围时，可以用 run --reuse-run-id 指定已失败或已取消的同分支、同版本、同渠道任务。所选平台及公共界面必须已通过测试和上传，且产品源码、版本和发布说明不能变化。仅复用合格的制品，重新生成签名清单和草稿。
 
 批准 pin 后，已缓存的版本直接切换。Hub 尚未识别版本时先刷新索引，缺制品时调用 prepare，成功后重试 pin。保留五项本地发布检查。
 
