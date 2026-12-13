@@ -1203,6 +1203,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       renderHome("en")
       expect(await screen.findByText(path)).toBeInTheDocument()
       expect(screen.getByText("CLI installed")).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Select agy executable" })).toBeEnabled()
       expect(screen.queryByRole("button", { name: /^Install$/ })).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole("button", { name: /^Terminal$/ }))
       expect(calls).toHaveBeenCalledWith("open", {
@@ -1315,7 +1316,8 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       expect(screen.getByText("D:/tools/codex.cmd")).toHaveAttribute("title", "D:/tools/codex.cmd")
       fireEvent.click(entry)
       expect(screen.getByRole("button", { name: "Project CLI terminal" })).toBeDisabled()
-      expect(screen.getByRole("button", { name: "Select CLI" })).toBeEnabled()
+      expect(screen.getByRole("button", { name: "Select CLI executable" })).toBeEnabled()
+      expect(screen.getByText("Runs in the project terminal. Structured chat is not connected in Tether.")).toBeInTheDocument()
       expect(screen.getByRole("link", { name: "Install guide" })).toHaveAttribute("href", expect.stringContaining("docs.github.com/"))
       expect(screen.queryByRole("button", { name: "Structured" })).not.toBeInTheDocument()
       const help = screen.getByText("Find the CLI").closest("details")
@@ -1330,7 +1332,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       expect(help).not.toHaveTextContent("where.exe")
       const embedded = window as Window & { __tetherEmbeddedHost?: boolean }
       embedded.__tetherEmbeddedHost = true
-      const chooseCli = screen.getByRole("button", { name: "Select CLI" })
+      const chooseCli = screen.getByRole("button", { name: "Select CLI executable" })
       const pickerRequest = () => new URLSearchParams(window.location.hash.slice(1))
       const cancelPicker = () => window.dispatchEvent(new MessageEvent("message", {
         data: { type: "tether:pick-folder-result", id: pickerRequest().get("request_id"), cancelled: true },

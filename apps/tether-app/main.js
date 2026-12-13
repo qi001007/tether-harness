@@ -277,6 +277,17 @@ const supervisor = new Supervisor({ repoRoot, dataDir, env, managedNode,
   fetchImpl: fetchSupervisorState, preserveManagedNodeOnExit: packaged })
 const updates = new UpdateService({ repoRoot, dataDir, python: supervisor.childPython, env, app,
   deviceId: supervisor.device,
+  readDistribution: async () => {
+    const url = new URL('/api/client/bootstrap', trustedControllerOrigin())
+    url.searchParams.set('app', 'tether')
+    url.searchParams.set('channel', 'stable')
+    url.searchParams.set('device_id', supervisor.device)
+    const response = await hubNetwork.fetch(url.href, {
+      cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000)
+    })
+    if (!response.ok) throw new Error('无法确认当前分发版本')
+    return response.json()
+  },
   stopManagedNode: () => packaged ? supervisor.stopManagedNode() : Promise.resolve({ stopped: false }) })
 const oidcAuth = createOidcAuth({
   issuer: env.TETHER_OIDC_ISSUER || DEFAULT_OIDC_ISSUER,

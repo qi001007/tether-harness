@@ -1047,6 +1047,9 @@ class UpdateManager:
                     content_range = _content_range(response.headers.get("Content-Range"))
                     if offset >= size or content_range != (offset, size - 1, size):
                         raise UpdateError("download_resume_mismatch")
+                    content_length = response.headers.get("Content-Length")
+                    if content_length is not None and content_length.strip().lstrip("0") != str(size - offset):
+                        raise UpdateError("download_resume_mismatch")
                 elif offset:
                     offset = 0
                     digest = hashlib.sha256()
@@ -1058,7 +1061,11 @@ class UpdateManager:
                         while True:
                             if self._cancel.is_set():
                                 raise UpdateError("cancelled")
-                            chunk = response.read(DOWNLOAD_BLOCK_BYTES)
+                            try:
+                                chunk = response.read(DOWNLOAD_BLOCK_BYTES)
+                            except (OSError, http.client.IncompleteRead):
+                                keep_append = total < size
+                                raise
                             if not chunk:
                                 break
                             total += len(chunk)
@@ -1080,6 +1087,7 @@ class UpdateManager:
                                         keep_append = True
                                         raise UpdateError("slow_download")
                         if partial and total != size:
+                            keep_append = True
                             raise UpdateError("download_failed")
                         keep_append = True
                     finally:
@@ -3263,6 +3271,15 @@ class UpdateManager:
                 transaction["min_alive_s"] = min_alive_s
                 transaction["health_port"] = health_port
                 if self._enable_sentinel and _HAS_UPDATER_CORE and spawn_detached_sentinel is not None:
+                    is_node_process = "tether.node" in sys.modules
+                    restart_cmd = None
+                    if is_node_process:
+                        original = getattr(sys, "orig_argv", None)
+                        # The frozen dispatcher accepts -m explicitly, even though it rewrites sys.argv.
+                        if not getattr(sys, "frozen", False) and original and len(original) > 1:
+                            restart_cmd = [sys.executable, *original[1:]]
+                        else:
+                            restart_cmd = [sys.executable, "-m", "tether.node.agent", *sys.argv[1:]]
                     sentinel_pid = spawn_detached_sentinel(
                         repo_tether_dir=Path(__file__).resolve().parent,
                         state_dir=self.state_dir,
@@ -3271,8 +3288,8 @@ class UpdateManager:
                         deadline_s=deadline_s,
                         min_alive_s=min_alive_s,
                         health_port=health_port,
-                        node_pid=os.getpid() if "tether.node" in sys.modules else None,
-                        restart_cmd=[sys.executable, *sys.argv] if "tether.node" in sys.modules else None,
+                        node_pid=os.getpid() if is_node_process else None,
+                        restart_cmd=restart_cmd,
                     )
                     if sentinel_pid is not None:
                         transaction["sentinel_pid"] = sentinel_pid

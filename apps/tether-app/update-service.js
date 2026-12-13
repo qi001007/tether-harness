@@ -11,6 +11,7 @@ const { promisify } = require('node:util')
 const execFileAsync = promisify(execFile)
 
 const UPDATER_RUNTIME_FILES = ['updates.py', 'updates_cli.py', 'release.py', 'ed25519.py']
+const WINDOWS_APP_RECEIPT_FILE = 'windows-app-receipt.json'
 
 function projectedRealPath(directory) {
   try { return fs.realpathSync.native(directory) } catch (error) {
@@ -595,7 +596,7 @@ function stageUpdaterRuntime(repoRoot, stagingPackage) {
 }
 
 class UpdateService {
-  constructor({ repoRoot, dataDir, python, env, app, updaterSession, updaterDirectSession, deviceId = '', stopManagedNode = async () => {}, exec = execFileAsync, spawnChild = spawn }) {
+  constructor({ repoRoot, dataDir, python, env, app, updaterSession, updaterDirectSession, readDistribution, deviceId = '', stopManagedNode = async () => {}, exec = execFileAsync, spawnChild = spawn }) {
     this.repoRoot = repoRoot
     this.dataDir = dataDir
     this.python = python
@@ -648,6 +649,15 @@ class UpdateService {
       }
       autoUpdater.allowPrerelease = channel === 'preview' || channel === 'beta'
       autoUpdater.channel = autoUpdater.allowPrerelease ? channel : 'latest'
+      if (readDistribution && !autoUpdater.allowPrerelease) {
+        this.readDistribution = readDistribution
+        autoUpdater.autoInstallOnAppQuit = false
+        const supported = autoUpdater.isUpdateSupported
+        autoUpdater.isUpdateSupported = (info) => {
+          if (info.version !== this.distributionVersion) throw new Error('安装包和当前分发版本不一致')
+          return supported.call(autoUpdater, info)
+        }
+      }
       autoUpdater.allowDowngrade = false // Setting channel enables downgrades in electron-updater.
       autoUpdater.on('update-available', (info) => {
         if (windows) return
@@ -669,7 +679,8 @@ class UpdateService {
         if (windows) return
         if (info.version !== this.electronUpdateInfo?.version) return
         this.electronDownloaded = true
-        autoUpdater.autoInstallOnAppQuit = true
+        // Managed releases must pass a fresh policy check in apply(), even after predownload.
+        autoUpdater.autoInstallOnAppQuit = !this.readDistribution
         if (!this.preparedIds.size) this.preparedIds.add(crypto.randomBytes(16).toString('hex'))
       })
       if (windows) {
@@ -800,12 +811,39 @@ class UpdateService {
     }
     return result
   }
+  async selectDistribution() {
+    if (!this.readDistribution) return true
+    const result = await this.readDistribution()
+    const meta = result.release_meta
+    const version = result.release_blocked ? '' : meta?.latest_version
+    if (!result.release_blocked && (meta?.channel !== 'stable' || meta?.component !== 'app'
+        || typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version))) {
+      throw new Error('暂时无法确认正式版，稍后再试')
+    }
+    if (this.distributionVersion !== version) {
+      this.electronUpdater.autoInstallOnAppQuit = false
+      this.electronUpdateInfo = null
+      this.electronDownloaded = false
+      this.preparedIds.clear()
+      this.windowsTarget = null
+      this.distributionVersion = version
+    }
+    if (!version || version === this.app.getVersion()) return false
+    // Only the version comes from the Hub. Keep installer and delta requests on our GitHub release.
+    const base = 'https://github.com/qi001007/tether-harness/releases/download/v' + version + '/'
+    if (this.distributionBase !== base) {
+      this.electronUpdater.setFeedURL({ provider: 'generic', url: base, useMultipleRangeRequest: false })
+      this.distributionBase = base
+    }
+    return true
+  }
+
   async check() {
     if (!this.electronUpdater) return this.run('check', undefined, true)
     const current = this.app.getVersion()
     if (this.windowsNetworkMode) {
       if (!this.windowsInstalling) await this.windowsUpdateTaskFor(true).checked
-    } else if (!this.electronDownloadPromise) {
+    } else if (!this.electronDownloadPromise && await this.selectDistribution()) {
       const checked = await this.electronUpdater.checkForUpdates()
       const download = checked?.downloadPromise
       if (download) {
@@ -837,6 +875,7 @@ class UpdateService {
 
   async selectWindowsUpdate(refresh) {
     const updater = this.electronUpdater
+    if (!await this.selectDistribution()) return
     const session = this.updaterSession()
     let mode = this.windowsNetworkMode
     const location = await this.windowsUpdateLocation()
@@ -857,8 +896,9 @@ class UpdateService {
           if (mode !== 'system' || !RETRYABLE_WINDOWS_TRANSPORT.has(code)) throw error
           const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider')
           const feed = await updater.clientPromise
-          if (!(feed instanceof GitHubProvider) || feed.baseUrl?.origin !== 'https://github.com'
-              || feed.baseApiUrl?.origin !== 'https://api.github.com') throw error
+          const pinned = this.distributionBase && feed?.baseUrl?.href === this.distributionBase
+          if (!pinned && (!(feed instanceof GitHubProvider) || feed.baseUrl?.origin !== 'https://github.com'
+              || feed.baseApiUrl?.origin !== 'https://api.github.com')) throw error
           recordFailure(code)
           mode = 'direct'
           started = performance.now()
@@ -888,8 +928,9 @@ class UpdateService {
     } catch (error) {
       const code = windowsUpdateErrorCode(error)
       recordFailure(code)
+      // A failed feed check has no installer target, so preserve the previous install receipt.
       this.saveWindowsReceipt({ started_at: new Date().toISOString(), from_version: this.app.getVersion(), target_version: null,
-        attempts }, 'failed', code)
+        attempts }, 'failed', code, 'windows-app-check-failure.json')
       throw Object.assign(new Error(`APP 更新检查失败（${code}）`), { code })
     }
     if (this.windowsInstalling || (this.electronDownloaded && this.windowsPreparedFile === this.stagedWindowsInstaller())) return
@@ -916,7 +957,9 @@ class UpdateService {
     const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider')
     const { CancellationError } = require('builder-util-runtime')
     // Only the public HTTPS GitHub installer may switch routes.
-    const publicInstaller = target?.provider instanceof GitHubProvider && !target.webInstaller
+    const pinned = this.distributionBase && target?.provider?.baseUrl?.href === this.distributionBase
+      && target.url.startsWith(this.distributionBase)
+    const publicInstaller = (pinned || target?.provider instanceof GitHubProvider) && !target.webInstaller
       && (validSha512(target.sha512) || /^[a-f0-9]{128}$/i.test(target.sha512 || ''))
       && /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/releases\/download\/[^?#]+\.exe$/i.test(target.url)
     const executor = updater.httpExecutor
@@ -995,8 +1038,8 @@ class UpdateService {
       this.windowsPreparedFile = stagedFile
       this.preparedIds.add(crypto.randomBytes(16).toString('hex'))
       this.electronDownloaded = true
-      updater.autoInstallOnAppQuit = true
-      updater.addQuitHandler()
+      updater.autoInstallOnAppQuit = !this.readDistribution
+      if (updater.autoInstallOnAppQuit) updater.addQuitHandler()
       this.finishWindowsAttempt()
       this.windowsReceipt = this.saveWindowsReceipt(this.windowsReceipt, 'prepared')
     } catch (error) {
@@ -1074,9 +1117,9 @@ class UpdateService {
     if (bytes != null) this.windowsAttempt.payload_bytes = bytes - (this.windowsAttempt.resumed_from_bytes || 0)
   }
 
-  saveWindowsReceipt(receipt, status, errorCode) {
+  saveWindowsReceipt(receipt, status, errorCode, filename = WINDOWS_APP_RECEIPT_FILE) {
     const directory = path.join(this.dataDir, 'updates')
-    const file = path.join(directory, 'windows-app-receipt.json')
+    const file = path.join(directory, filename)
     const temporary = file + '.tmp'
     const attempt = receipt.attempts?.at(-1)
     const payloadBytes = attempt?.payload_bytes == null ? attempt?.payload_bytes : attempt.payload_bytes + (attempt.resumed_from_bytes || 0)
@@ -1098,7 +1141,7 @@ class UpdateService {
   finishWindowsReceipt() {
     if (process.platform !== 'win32') return
     try {
-      const file = path.join(this.dataDir, 'updates', 'windows-app-receipt.json')
+      const file = path.join(this.dataDir, 'updates', WINDOWS_APP_RECEIPT_FILE)
       const receipt = JSON.parse(fs.readFileSync(file, 'utf8'))
       if (receipt.status !== 'installing') return
       const current = this.app.getVersion()
@@ -1193,6 +1236,9 @@ class UpdateService {
       let installing = null
       try {
         await this.activity()
+        if (!await this.selectDistribution() || !this.electronUpdateInfo) {
+          throw Object.assign(new Error('当前分发版本已变化，请重新检查更新'), { code: 'update_not_available' })
+        }
         this.assertElectronPrepared(preparedId)
         const windowsLocation = windows ? await this.windowsUpdateLocation() : null
         installing = { ok: true, component: 'app', status: 'installing', restart_required: true,
@@ -1240,7 +1286,7 @@ class UpdateService {
       } catch (error) {
         if (windows && !this.electronUpdater.quitAndInstallCalled) {
           this.windowsInstalling = false
-          this.electronUpdater.autoInstallOnAppQuit = this.windowsPreparedFile === this.stagedWindowsInstaller()
+          this.electronUpdater.autoInstallOnAppQuit = !this.readDistribution && this.windowsPreparedFile === this.stagedWindowsInstaller()
         }
         this.recordElectronApplyFailure(error, (installing && installing.latest_version)
           || (this.electronUpdateInfo && this.electronUpdateInfo.version))

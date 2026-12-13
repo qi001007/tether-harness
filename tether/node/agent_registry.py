@@ -465,11 +465,13 @@ class AgentRegistry:
         if spec is None or agent_id == "dsh":
             raise ValueError("This agent does not have a selectable CLI")
         if agent_id == "antigravity":
-            known = is_antigravity_cli(str(path))
+            if not is_antigravity_cli(str(path)) or not executable_file(path):
+                name = "agy.exe" if os.name == "nt" else "agy"
+                raise ValueError(f"Select the Google Antigravity executable {name} on the target")
         else:
             known = matches_cli_name(path, spec["commands"]) and not self._same_path(str(path), detect_ide(agent_id))
-        if not known or not executable_file(path):
-            raise ValueError(f"Select an installed {spec['name']} executable on the target")
+            if not known or not executable_file(path):
+                raise ValueError(f"Select an installed {spec['name']} executable on the target")
         with self.lock:
             configured = self._load()
             record = configured.get(agent_id)

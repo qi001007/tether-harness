@@ -26,6 +26,12 @@ test('settings keeps matching release notes after install and excludes stale or 
   assert.equal(settingsReleaseNotes({ ...app, channel: 'beta' }, meta), null)
   assert.equal(settingsReleaseNotes(app, { ...meta, latest_version: '1.0.2' }), null)
   assert.deepEqual(settingsReleaseNotes({ ...app, release_notes: '安装包说明' }, null), { version: '1.0.1', notes: '安装包说明' })
+  assert.deepEqual(settingsReleaseNotes({ ...app, release_notes: '安装包旧说明' }, {
+    ...meta, release_notes: '管理台新说明', updated_at: '2026-12-13T10:00:00Z'
+  }), { version: '1.0.1', notes: '管理台新说明' })
+  assert.deepEqual(settingsReleaseNotes({ ...app, release_notes: '安装包说明' }, {
+    ...meta, channel: 'preview', release_notes: '其它渠道说明', updated_at: '2026-12-13T10:00:00Z'
+  }), { version: '1.0.1', notes: '安装包说明' })
 })
 
 test('compareClientVersions orders releases and prereleases accurately', () => {
@@ -164,7 +170,7 @@ test('resolveUpdateNotesModalState degrades an app required update when no insta
       currentVersion,
       hostKind: 'app',
     })
-    assert.equal(state.visible, true, item.name)
+    assert.equal(state.visible, item.name !== 'channel mismatch', item.name)
     assert.equal(state.canSkip, true, item.name)
     assert.equal(state.canDismiss, true, item.name)
   }
@@ -185,7 +191,10 @@ test('resolveUpdateNotesModalState only locks an app required update when the in
 test('the installed release does not notify, and opening the next release in settings dismisses the same automatic reminder', () => {
   const base = { currentVersion: '1.0.1', hostKind: 'app' }
   const releaseMeta = { latest_version: '1.0.2', channel: 'stable', release_notes: '修复更新提示' }
-  const installed = { ...releaseMeta, latest_version: '1.0.1' }
+  const installed = {
+    ...releaseMeta, latest_version: '1.0.1', updated_at: '2026-12-13T10:00:00Z',
+    severity: 'required', min_supported_version: '2.0.0'
+  }
   assert.equal(resolveUpdateNotesModalState({ ...base, releaseMeta: installed }).visible, false)
   assert.equal(resolveUpdateNotesModalState({ ...base, releaseMeta }).visible, true)
   assert.equal(resolveUpdateNotesModalState({ ...base, releaseMeta, sessionDismissedVersions: ['1.0.2', '1.0.1'] }).visible, false)
@@ -207,6 +216,47 @@ test('the notification displays the announced version and only offers the matchi
   assert.equal(confirmed.releaseNotes, '1.0.2 说明')
   assert.equal(confirmed.appAvailable, true)
   assert.equal(confirmed.downloadUrl, '')
+})
+
+test('a same-version same-channel management override wins without changing installability', () => {
+  const state = resolveUpdateNotesModalState({
+    updateInfo: { app: {
+      current_version: '1.0.1', latest_version: '1.0.2', update_available: true,
+      channel: 'stable', release_notes: '安装器旧说明', severity: 'required',
+      min_supported_version: '1.0.2', highlights: ['旧策略']
+    } },
+    releaseMeta: {
+      latest_version: '1.0.2', channel: 'stable', updated_at: '2026-12-13T10:00:00Z',
+      release_notes: '管理台正式说明', severity: 'recommended',
+      min_supported_version: '', highlights: ['新策略']
+    },
+    currentVersion: '1.0.1', hostKind: 'app'
+  })
+  assert.equal(state.visible, true)
+  assert.equal(state.releaseNotes, '管理台正式说明')
+  assert.deepEqual(state.highlights, ['新策略'])
+  assert.equal(state.severity, 'recommended')
+  assert.equal(state.appAvailable, true)
+  assert.equal(state.canSkip, true)
+})
+
+test('cross-channel management metadata cannot replace notes or force an update', () => {
+  const state = resolveUpdateNotesModalState({
+    updateInfo: { app: {
+      current_version: '1.0.1', latest_version: '1.0.2', update_available: true,
+      channel: 'stable', release_notes: '稳定版安装说明', severity: 'recommended'
+    } },
+    releaseMeta: {
+      latest_version: '1.0.2', channel: 'preview', updated_at: '2026-12-13T10:00:00Z',
+      release_notes: '预览版说明', severity: 'required', min_supported_version: '9.0.0'
+    },
+    currentVersion: '1.0.1', hostKind: 'app'
+  })
+  assert.equal(state.visible, true)
+  assert.equal(state.releaseNotes, '稳定版安装说明')
+  assert.equal(state.severity, 'recommended')
+  assert.equal(state.canSkip, true)
+  assert.equal(state.appAvailable, true)
 })
 
 function collectButtons(vnode, out = []) {

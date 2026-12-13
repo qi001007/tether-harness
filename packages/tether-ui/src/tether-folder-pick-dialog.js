@@ -270,14 +270,14 @@ export function TetherFolderPickDialog({
       : (canConfirm ? [path] : [])
   const canPick = chosen.length > 0 && !busy && !closing
   const confirmLabel = fileMode
-    ? (chosen.length > 1 ? '选择文件（' + chosen.length + '）' : '选择文件')
+    ? (canPasteCliPath ? '使用此程序' : chosen.length > 1 ? '选择文件（' + chosen.length + '）' : '选择文件')
     : multiple
       ? (chosen.length > 1 ? '选择文件夹（' + chosen.length + '）' : '选择文件夹')
       : '选择此文件夹'
   const chosenEntries = () => (Array.isArray(entries)
     ? entries.filter((entry) => entry && chosen.includes(entry.path))
     : [])
-  const dialogTitle = title || (fileMode ? '选择文件' : '选择工作区文件夹')
+  const dialogTitle = title || (canPasteCliPath ? '选择 CLI 程序' : fileMode ? '选择文件' : '选择工作区文件夹')
   const mutedButton = {
     height: 28, padding: '0 12px', border: '1px solid ' + C.line, borderRadius: 6,
     background: C.bg, color: C.sub, fontSize: 12, cursor: 'pointer'
@@ -342,8 +342,8 @@ export function TetherFolderPickDialog({
         onRoot: (next) => { void enter(next) },
         onPath: (next) => { void enter(next) },
         editablePath: canPasteCliPath,
-        pathLabel: canPasteCliPath ? '目标 CLI 文件或目录路径' : undefined,
-        addressPlaceholder: canPasteCliPath ? '粘贴目标绝对路径' : undefined,
+        pathLabel: canPasteCliPath ? '目标设备绝对路径' : undefined,
+        addressPlaceholder: canPasteCliPath ? '粘贴程序或安装目录的绝对路径' : undefined,
         onAddress: canPasteCliPath ? (address) => { void pasteCliPath(address) } : undefined,
         selectionMode: multiple ? 'multiple' : 'single',
         selectedPath,
@@ -369,6 +369,9 @@ export function TetherFolderPickDialog({
       h('div', {
         style: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, padding: '10px 18px', borderTop: '1px solid ' + C.line, flex: '0 0 auto' }
       },
+        canPasteCliPath && !chosen.length ? h('span', {
+          style: { flex: '1 1 auto', color: C.sub, fontSize: 12 }
+        }, '打开安装目录，再选择 CLI 程序文件。') : null,
         h('button', { type: 'button', onClick: cancel, style: mutedButton }, '取消'),
         h('button', {
           type: 'button', disabled: !canPick, onClick: () => finish(chosen, chosenEntries()),

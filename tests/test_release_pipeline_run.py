@@ -43,13 +43,16 @@ def calls(monkeypatch, tmp_path):
                         lambda *a, **k: log.append(("test",)) or 0)
     monkeypatch.setattr(pipeline, "stage_gate",
                         lambda *a, **k: log.append(("gate",)) or 0)
+    published = False
 
     def fake_github(method, path, body=None):
+        nonlocal published
         log.append(("github", method, path))
         if method == "GET" and path == "/repos/o/r/releases?per_page=100":
-            return 200, [{"id": 6, "tag_name": "v0.5.16"}, dict(RELEASE)]
+            return 200, [{"id": 6, "tag_name": "v0.5.16"}, dict(RELEASE, draft=not published)]
         if method == "PATCH" and path == "/repos/o/r/releases/7":
             assert body == {"draft": False, "tag_name": TAG, "target_commitish": COMMIT, "make_latest": "false"}
+            published = True
             return 200, RELEASE | body
         pytest.fail(f"unexpected GitHub request {method} {path}")
 
@@ -59,7 +62,8 @@ def calls(monkeypatch, tmp_path):
 
     monkeypatch.setattr(pipeline, "_github", fake_github)
     monkeypatch.setattr(pipeline, "_hub", fake_hub)
-    monkeypatch.setattr(pipeline, "check_public_feed", lambda version: log.append(("public", version)))
+    monkeypatch.setattr(pipeline, "check_public_feed",
+                        lambda version, channel: log.append(("public", version, channel)))
     return log
 
 
@@ -159,7 +163,7 @@ def test_approved_chain_publishes_then_pins(calls) -> None:
     assert _run(calls, until="pin", approve={"build", "publish", "pin"}) == 0
     assert ("github", "PATCH", "/repos/o/r/releases/7") in calls
     assert ("hub", "POST", "/api/releases/pin", {"version": "0.5.16"}) in calls
-    assert calls[-1] == ("public", "0.5.16")
+    assert calls[-1] == ("public", "0.5.16", "preview")
     state = json.loads((Path(pipeline.ROOT) / ".scratch/release-run/0.5.16/state.json")
                        .read_text(encoding="utf-8"))
     assert state["stages"]["pin"]["status"] == "success"
@@ -186,6 +190,20 @@ def test_an_already_public_release_is_not_republished(calls, monkeypatch) -> Non
                        .read_text(encoding="utf-8"))
     assert state["stages"]["publish"]["status"] == "already-public"
     assert pipeline.stage_publish("0.5.16", "preview", True, commit="b" * 40) == 1
+
+
+def test_pin_rejects_a_draft_after_publish_was_not_approved(calls, monkeypatch) -> None:
+    monkeypatch.setattr(pipeline, "_github", lambda *a, **k: (200, [dict(RELEASE)]))
+    assert _run(calls, until="pin", approve={"build", "pin"}) == 1
+    assert not [entry for entry in calls if entry[0] == "hub"]
+
+
+def test_pin_allows_backfill_for_public_release_on_the_gated_commit(calls, monkeypatch) -> None:
+    monkeypatch.setattr(pipeline, "_github", lambda *a, **k: (200, [dict(RELEASE, draft=False)]))
+    monkeypatch.setattr(pipeline, "check_public_feed", lambda version, channel: None)
+    assert _run(calls, until="pin", approve={"build", "pin"}) == 0
+    assert not [entry for entry in calls if entry[:2] == ("github", "PATCH")]
+    assert ("hub", "POST", "/api/releases/pin", {"version": "0.5.16"}) in calls
 
 
 @pytest.mark.parametrize("override", [{"target_commitish": "b" * 40}, {"id": None}])
@@ -268,7 +286,8 @@ def test_pin_recovers_only_from_actionable_cache_errors(calls, monkeypatch, repl
         return status, {"detail": {"code": code}} if code else {}
 
     monkeypatch.setattr(pipeline, "_hub", request)
-    assert pipeline.stage_pin("0.5.16", "preview", True) == result
+    monkeypatch.setattr(pipeline, "_github", lambda *a, **k: (200, [dict(RELEASE, draft=False)]))
+    assert pipeline.stage_pin("0.5.16", "preview", True, commit=COMMIT) == result
     assert seen == paths
 
 
@@ -282,11 +301,66 @@ def test_pin_waits_for_latest_and_rejects_an_inconsistent_public_feed(calls, mon
         seen.append(path.rsplit("/", 1)[-1])
         return next(replies)
 
-    def inconsistent(version):
+    def inconsistent(version, channel):
         raise ValueError("Old notification version")
 
     monkeypatch.setattr(pipeline, "_hub", request)
+    monkeypatch.setattr(pipeline, "_github", lambda *a, **k: (200, [dict(RELEASE, tag_name="v0.5.16", draft=False)]))
     monkeypatch.setattr(pipeline, "check_public_feed", inconsistent)
     monkeypatch.setattr(pipeline.time, "sleep", lambda _: None)
-    assert pipeline.stage_pin("0.5.16", "stable", True) == 1
+    assert pipeline.stage_pin("0.5.16", "stable", True, commit=COMMIT) == 1
     assert seen == ["pin", "refresh", "refresh", "pin"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda manifest, bootstrap, headers: manifest.update(channel="stable"),
+    lambda manifest, bootstrap, headers: manifest["components"].update(plugin={"version": "0.5.15"}),
+    lambda manifest, bootstrap, headers: bootstrap["release_meta"].update(channel="stable"),
+    lambda manifest, bootstrap, headers: bootstrap["release_meta"].update(release_notes="", highlights=[]),
+    lambda manifest, bootstrap, headers: bootstrap["flags"].update(update_notes_modal_enabled=False),
+    lambda manifest, bootstrap, headers: headers.update({"X-Tether-Manifest-Pinned": "0.5.15"}),
+])
+def test_public_feed_rejects_unannounced_or_misdirected_release(monkeypatch, change):
+    manifest = {"channel": "preview", "release_notes": "Long signed notes",
+                "components": {name: {"version": "0.5.16"} for name in ("app", "node", "plugin")}}
+    bootstrap = {"flags": {"update_notes_modal_enabled": True}, "release_meta": {
+        "component": "app", "latest_version": "0.5.16", "channel": "preview",
+        "release_notes": "Short operator override", "highlights": []}}
+    headers = {"X-Tether-Manifest-Pinned": "0.5.16", "X-Tether-Manifest-Stale": "0"}
+    change(manifest, bootstrap, headers)
+
+    class Response:
+        def __init__(self, payload):
+            self.headers = headers
+            self.payload = payload
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self): return json.dumps(self.payload).encode()
+
+    replies = iter((Response(manifest), Response(bootstrap)))
+    monkeypatch.setenv("TETHER_HUB_URL", "https://hub.invalid")
+    monkeypatch.setattr(pipeline.urllib.request, "urlopen", lambda *a, **k: next(replies))
+    monkeypatch.setattr("tether.release.verify_signature", lambda value: None)
+    with pytest.raises(ValueError):
+        pipeline.check_public_feed("0.5.16", "preview")
+
+
+def test_public_feed_accepts_operator_override_without_exact_note_match(monkeypatch):
+    manifest = {"channel": "preview", "release_notes": "Detailed signed release notes",
+                "components": {name: {"version": "0.5.16"} for name in ("app", "node", "plugin")}}
+    bootstrap = {"flags": {"update_notes_modal_enabled": True}, "release_meta": {
+        "component": "app", "latest_version": "0.5.16", "channel": "preview",
+        "release_notes": "Short operator override", "highlights": []}}
+    headers = {"X-Tether-Manifest-Pinned": "0.5.16", "X-Tether-Manifest-Stale": "0"}
+
+    class Response:
+        def __init__(self, payload): self.headers, self.payload = headers, payload
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self): return json.dumps(self.payload).encode()
+
+    replies = iter((Response(manifest), Response(bootstrap)))
+    monkeypatch.setenv("TETHER_HUB_URL", "https://hub.invalid")
+    monkeypatch.setattr(pipeline.urllib.request, "urlopen", lambda *a, **k: next(replies))
+    monkeypatch.setattr("tether.release.verify_signature", lambda value: None)
+    pipeline.check_public_feed("0.5.16", "preview")

@@ -37734,12 +37734,13 @@ function safeNoticeActionUrl(value) {
   return ''
 }
 
-function buildClientBootstrapPath({ app = 'tether', version = '', channel = '', platform = '' } = {}) {
+function buildClientBootstrapPath({ app = 'tether', version = '', channel = '', platform = '', deviceId = '' } = {}) {
   const query = new URLSearchParams()
   query.set('app', String(app || 'tether'))
   if (version) query.set('version', String(version))
   if (channel) query.set('channel', String(channel))
   if (platform) query.set('platform', String(platform))
+  if (deviceId) query.set('device_id', String(deviceId))
   return `/api/client/bootstrap?${query.toString()}`
 }
 
@@ -37816,8 +37817,9 @@ function settingsReleaseNotes(app, meta, installedVersion) {
   if (!version) return null
   const sameChannel = !app?.channel || !meta?.channel || app.channel === meta.channel
   const matching = sameChannel && version === String(meta?.latest_version || meta?.version || '').trim()
-  const notes = (confirmed && app.latest_version === version && String(app.release_notes || '').trim())
-    || (matching && String(meta.release_notes || '').trim())
+  const installerNotes = confirmed && app.latest_version === version ? String(app.release_notes || '').trim() : ''
+  const metaNotes = matching ? String(meta?.release_notes || '').trim() : ''
+  const notes = matching && meta?.updated_at ? (metaNotes || installerNotes) : (installerNotes || metaNotes)
   return notes ? { version, notes } : null
 }
 
@@ -37851,21 +37853,30 @@ function resolveUpdateNotesModalState({
   const activeVersion = String(currentVersion || appUpdate?.current_version || '').trim()
   const appVersion = String(appUpdate?.latest_version || '').trim()
   const metaVersion = String(releaseMeta?.latest_version || releaseMeta?.version || '').trim()
+  const metaChannelMatches = !appUpdate?.channel || !releaseMeta?.channel || appUpdate.channel === releaseMeta.channel
   const installerConfirmed = appUpdate?.update_available === true && !checkFailed && !appUpdate.stale
     && !appUpdate.from_cache && !!appVersion && (!activeVersion || compareClientVersions(appVersion, activeVersion) > 0)
-  const metaNewer = !!(metaVersion && activeVersion && compareClientVersions(metaVersion, activeVersion) > 0)
+  const metaNewer = !!(metaChannelMatches && metaVersion && activeVersion && compareClientVersions(metaVersion, activeVersion) > 0)
   if (!installerConfirmed && !metaNewer) return hidden()
   const candidateVersion = metaNewer ? metaVersion : appVersion
-  const metaDetails = metaVersion === candidateVersion ? releaseMeta : null
-  const channelMismatch = appUpdate?.channel && metaDetails?.channel && appUpdate.channel !== metaDetails.channel
-  const appAvailable = !!(installerConfirmed && appVersion === candidateVersion && !channelMismatch)
+  const metaDetails = metaChannelMatches && metaVersion === candidateVersion ? releaseMeta : null
+  const appAvailable = !!(installerConfirmed && appVersion === candidateVersion)
   const installerDetails = appAvailable ? appUpdate : null
-  const severityRaw = installerDetails?.severity || metaDetails?.severity || 'recommended'
-  const minSupported = installerDetails?.min_supported_version || metaDetails?.min_supported_version || ''
+  const officialOverride = !!metaDetails?.updated_at
+  const severityRaw = officialOverride
+    ? (metaDetails.severity || 'recommended')
+    : (installerDetails?.severity || metaDetails?.severity || 'recommended')
+  const minSupported = officialOverride
+    ? (metaDetails.min_supported_version || '')
+    : (installerDetails?.min_supported_version || metaDetails?.min_supported_version || '')
   const belowMinSupported = !!(minSupported && activeVersion && compareClientVersions(activeVersion, minSupported) < 0)
   const severity = (severityRaw === 'required' || belowMinSupported) ? 'required' : 'recommended'
-  const releaseNotes = String(installerDetails?.release_notes || '').trim() || String(metaDetails?.release_notes || '').trim()
-  const highlightsRaw = installerDetails?.highlights?.length ? installerDetails.highlights : metaDetails?.highlights
+  const releaseNotes = officialOverride
+    ? String(metaDetails.release_notes || '').trim()
+    : (String(installerDetails?.release_notes || '').trim() || String(metaDetails?.release_notes || '').trim())
+  const highlightsRaw = officialOverride
+    ? metaDetails.highlights
+    : (installerDetails?.highlights?.length ? installerDetails.highlights : metaDetails?.highlights)
   const highlights = Array.isArray(highlightsRaw) ? highlightsRaw.map((x) => String(x || '').trim()).filter(Boolean) : []
   if (!releaseNotes && highlights.length === 0 && severity !== 'required') {
     return hidden({ version: candidateVersion, severity, appAvailable })
@@ -41297,14 +41308,14 @@ function TetherFolderPickDialog({
       : (canConfirm ? [path] : [])
   const canPick = chosen.length > 0 && !busy && !closing
   const confirmLabel = fileMode
-    ? (chosen.length > 1 ? '选择文件（' + chosen.length + '）' : '选择文件')
+    ? (canPasteCliPath ? '使用此程序' : chosen.length > 1 ? '选择文件（' + chosen.length + '）' : '选择文件')
     : multiple
       ? (chosen.length > 1 ? '选择文件夹（' + chosen.length + '）' : '选择文件夹')
       : '选择此文件夹'
   const chosenEntries = () => (Array.isArray(entries)
     ? entries.filter((entry) => entry && chosen.includes(entry.path))
     : [])
-  const dialogTitle = title || (fileMode ? '选择文件' : '选择工作区文件夹')
+  const dialogTitle = title || (canPasteCliPath ? '选择 CLI 程序' : fileMode ? '选择文件' : '选择工作区文件夹')
   const mutedButton = {
     height: 28, padding: '0 12px', border: '1px solid ' + C.line, borderRadius: 6,
     background: C.bg, color: C.sub, fontSize: 12, cursor: 'pointer'
@@ -41369,8 +41380,8 @@ function TetherFolderPickDialog({
         onRoot: (next) => { void enter(next) },
         onPath: (next) => { void enter(next) },
         editablePath: canPasteCliPath,
-        pathLabel: canPasteCliPath ? '目标 CLI 文件或目录路径' : undefined,
-        addressPlaceholder: canPasteCliPath ? '粘贴目标绝对路径' : undefined,
+        pathLabel: canPasteCliPath ? '目标设备绝对路径' : undefined,
+        addressPlaceholder: canPasteCliPath ? '粘贴程序或安装目录的绝对路径' : undefined,
         onAddress: canPasteCliPath ? (address) => { void pasteCliPath(address) } : undefined,
         selectionMode: multiple ? 'multiple' : 'single',
         selectedPath,
@@ -41396,6 +41407,9 @@ function TetherFolderPickDialog({
       h('div', {
         style: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, padding: '10px 18px', borderTop: '1px solid ' + C.line, flex: '0 0 auto' }
       },
+        canPasteCliPath && !chosen.length ? h('span', {
+          style: { flex: '1 1 auto', color: C.sub, fontSize: 12 }
+        }, '打开安装目录，再选择 CLI 程序文件。') : null,
         h('button', { type: 'button', onClick: cancel, style: mutedButton }, '取消'),
         h('button', {
           type: 'button', disabled: !canPick, onClick: () => finish(chosen, chosenEntries()),
@@ -57785,7 +57799,8 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const pullBootstrap = async () => {
           const currentVer = desktopAppVersion || updateInfo?.app?.current_version || ''
           const channel = (updateInfo?.app?.channel || '').trim()
-          const params = { app: 'tether', version: currentVer, channel, platform: desktopPlatform || '' }
+          const params = { app: 'tether', version: currentVer, channel, platform: desktopPlatform || '',
+            deviceId: host?.kind === 'app' ? appLocalDevice : '' }
           const bootstrapPath = buildClientBootstrapPath(params)
           if (host && host.kind === 'app' && !EXPLICIT_AUTHORITY && typeof host.hubRequest === 'function') {
             try {
@@ -57815,7 +57830,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           clearTimeout(bootTimer)
           clearInterval(intervalTimer)
         }
-      }, [host, standaloneWindowKind, readingUpdateNotes, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.latest_version, updateInfo?.app?.channel])
+      }, [host, standaloneWindowKind, readingUpdateNotes, appLocalDevice, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.latest_version, updateInfo?.app?.channel])
       const deviceSnapshot = state || hubUnavailableLocalState(state, appLocalDevice, desktopPlatform, localRequiresHub)
       const [localDsh, setLocalDsh] = React.useState(null)
       const [dshBusy, setDshBusy] = React.useState('')

@@ -182302,9 +182302,9 @@ function TetherFolderPickDialog({
     return dirs.length ? dirs : canConfirm ? [path] : [];
   })() : canConfirm ? [path] : [];
   const canPick = chosen.length > 0 && !busy && !closing;
-  const confirmLabel = fileMode ? chosen.length > 1 ? "\u9009\u62E9\u6587\u4EF6\uFF08" + chosen.length + "\uFF09" : "\u9009\u62E9\u6587\u4EF6" : multiple ? chosen.length > 1 ? "\u9009\u62E9\u6587\u4EF6\u5939\uFF08" + chosen.length + "\uFF09" : "\u9009\u62E9\u6587\u4EF6\u5939" : "\u9009\u62E9\u6B64\u6587\u4EF6\u5939";
+  const confirmLabel = fileMode ? canPasteCliPath ? "\u4F7F\u7528\u6B64\u7A0B\u5E8F" : chosen.length > 1 ? "\u9009\u62E9\u6587\u4EF6\uFF08" + chosen.length + "\uFF09" : "\u9009\u62E9\u6587\u4EF6" : multiple ? chosen.length > 1 ? "\u9009\u62E9\u6587\u4EF6\u5939\uFF08" + chosen.length + "\uFF09" : "\u9009\u62E9\u6587\u4EF6\u5939" : "\u9009\u62E9\u6B64\u6587\u4EF6\u5939";
   const chosenEntries = () => Array.isArray(entries2) ? entries2.filter((entry) => entry && chosen.includes(entry.path)) : [];
-  const dialogTitle = title || (fileMode ? "\u9009\u62E9\u6587\u4EF6" : "\u9009\u62E9\u5DE5\u4F5C\u533A\u6587\u4EF6\u5939");
+  const dialogTitle = title || (canPasteCliPath ? "\u9009\u62E9 CLI \u7A0B\u5E8F" : fileMode ? "\u9009\u62E9\u6587\u4EF6" : "\u9009\u62E9\u5DE5\u4F5C\u533A\u6587\u4EF6\u5939");
   const mutedButton = {
     height: 28,
     padding: "0 12px",
@@ -182414,8 +182414,8 @@ function TetherFolderPickDialog({
           void enter(next2);
         },
         editablePath: canPasteCliPath,
-        pathLabel: canPasteCliPath ? "\u76EE\u6807 CLI \u6587\u4EF6\u6216\u76EE\u5F55\u8DEF\u5F84" : void 0,
-        addressPlaceholder: canPasteCliPath ? "\u7C98\u8D34\u76EE\u6807\u7EDD\u5BF9\u8DEF\u5F84" : void 0,
+        pathLabel: canPasteCliPath ? "\u76EE\u6807\u8BBE\u5907\u7EDD\u5BF9\u8DEF\u5F84" : void 0,
+        addressPlaceholder: canPasteCliPath ? "\u7C98\u8D34\u7A0B\u5E8F\u6216\u5B89\u88C5\u76EE\u5F55\u7684\u7EDD\u5BF9\u8DEF\u5F84" : void 0,
         onAddress: canPasteCliPath ? (address) => {
           void pasteCliPath(address);
         } : void 0,
@@ -182450,6 +182450,9 @@ function TetherFolderPickDialog({
         {
           style: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, padding: "10px 18px", borderTop: "1px solid " + C2.line, flex: "0 0 auto" }
         },
+        canPasteCliPath && !chosen.length ? h3("span", {
+          style: { flex: "1 1 auto", color: C2.sub, fontSize: 12 }
+        }, "\u6253\u5F00\u5B89\u88C5\u76EE\u5F55\uFF0C\u518D\u9009\u62E9 CLI \u7A0B\u5E8F\u6587\u4EF6\u3002") : null,
         h3("button", { type: "button", onClick: cancel, style: mutedButton }, "\u53D6\u6D88"),
         h3("button", {
           type: "button",
@@ -189299,12 +189302,13 @@ function safeNoticeActionUrl(value) {
   }
   return "";
 }
-function buildClientBootstrapPath({ app = "tether", version = "", channel = "", platform: platform3 = "" } = {}) {
+function buildClientBootstrapPath({ app = "tether", version = "", channel = "", platform: platform3 = "", deviceId = "" } = {}) {
   const query = new URLSearchParams();
   query.set("app", String(app || "tether"));
   if (version) query.set("version", String(version));
   if (channel) query.set("channel", String(channel));
   if (platform3) query.set("platform", String(platform3));
+  if (deviceId) query.set("device_id", String(deviceId));
   return `/api/client/bootstrap?${query.toString()}`;
 }
 function buildClientBootstrapUrl(baseUrl, opts = {}) {
@@ -189370,7 +189374,9 @@ function settingsReleaseNotes(app, meta, installedVersion) {
   if (!version) return null;
   const sameChannel = !app?.channel || !meta?.channel || app.channel === meta.channel;
   const matching = sameChannel && version === String(meta?.latest_version || meta?.version || "").trim();
-  const notes = confirmed && app.latest_version === version && String(app.release_notes || "").trim() || matching && String(meta.release_notes || "").trim();
+  const installerNotes = confirmed && app.latest_version === version ? String(app.release_notes || "").trim() : "";
+  const metaNotes = matching ? String(meta?.release_notes || "").trim() : "";
+  const notes = matching && meta?.updated_at ? metaNotes || installerNotes : installerNotes || metaNotes;
   return notes ? { version, notes } : null;
 }
 function resolveUpdateNotesModalState({
@@ -189403,20 +189409,21 @@ function resolveUpdateNotesModalState({
   const activeVersion = String(currentVersion || appUpdate?.current_version || "").trim();
   const appVersion = String(appUpdate?.latest_version || "").trim();
   const metaVersion = String(releaseMeta?.latest_version || releaseMeta?.version || "").trim();
+  const metaChannelMatches = !appUpdate?.channel || !releaseMeta?.channel || appUpdate.channel === releaseMeta.channel;
   const installerConfirmed = appUpdate?.update_available === true && !checkFailed && !appUpdate.stale && !appUpdate.from_cache && !!appVersion && (!activeVersion || compareClientVersions(appVersion, activeVersion) > 0);
-  const metaNewer = !!(metaVersion && activeVersion && compareClientVersions(metaVersion, activeVersion) > 0);
+  const metaNewer = !!(metaChannelMatches && metaVersion && activeVersion && compareClientVersions(metaVersion, activeVersion) > 0);
   if (!installerConfirmed && !metaNewer) return hidden();
   const candidateVersion = metaNewer ? metaVersion : appVersion;
-  const metaDetails = metaVersion === candidateVersion ? releaseMeta : null;
-  const channelMismatch = appUpdate?.channel && metaDetails?.channel && appUpdate.channel !== metaDetails.channel;
-  const appAvailable = !!(installerConfirmed && appVersion === candidateVersion && !channelMismatch);
+  const metaDetails = metaChannelMatches && metaVersion === candidateVersion ? releaseMeta : null;
+  const appAvailable = !!(installerConfirmed && appVersion === candidateVersion);
   const installerDetails = appAvailable ? appUpdate : null;
-  const severityRaw = installerDetails?.severity || metaDetails?.severity || "recommended";
-  const minSupported = installerDetails?.min_supported_version || metaDetails?.min_supported_version || "";
+  const officialOverride = !!metaDetails?.updated_at;
+  const severityRaw = officialOverride ? metaDetails.severity || "recommended" : installerDetails?.severity || metaDetails?.severity || "recommended";
+  const minSupported = officialOverride ? metaDetails.min_supported_version || "" : installerDetails?.min_supported_version || metaDetails?.min_supported_version || "";
   const belowMinSupported = !!(minSupported && activeVersion && compareClientVersions(activeVersion, minSupported) < 0);
   const severity = severityRaw === "required" || belowMinSupported ? "required" : "recommended";
-  const releaseNotes = String(installerDetails?.release_notes || "").trim() || String(metaDetails?.release_notes || "").trim();
-  const highlightsRaw = installerDetails?.highlights?.length ? installerDetails.highlights : metaDetails?.highlights;
+  const releaseNotes = officialOverride ? String(metaDetails.release_notes || "").trim() : String(installerDetails?.release_notes || "").trim() || String(metaDetails?.release_notes || "").trim();
+  const highlightsRaw = officialOverride ? metaDetails.highlights : installerDetails?.highlights?.length ? installerDetails.highlights : metaDetails?.highlights;
   const highlights = Array.isArray(highlightsRaw) ? highlightsRaw.map((x) => String(x || "").trim()).filter(Boolean) : [];
   if (!releaseNotes && highlights.length === 0 && severity !== "required") {
     return hidden({ version: candidateVersion, severity, appAvailable });
@@ -211408,7 +211415,13 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
       const pullBootstrap = async () => {
         const currentVer = desktopAppVersion || updateInfo?.app?.current_version || "";
         const channel = (updateInfo?.app?.channel || "").trim();
-        const params = { app: "tether", version: currentVer, channel, platform: desktopPlatform || "" };
+        const params = {
+          app: "tether",
+          version: currentVer,
+          channel,
+          platform: desktopPlatform || "",
+          deviceId: host?.kind === "app" ? appLocalDevice : ""
+        };
         const bootstrapPath = buildClientBootstrapPath(params);
         if (host && host.kind === "app" && !EXPLICIT_AUTHORITY && typeof host.hubRequest === "function") {
           try {
@@ -211442,7 +211455,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         clearTimeout(bootTimer);
         clearInterval(intervalTimer);
       };
-    }, [host, standaloneWindowKind, readingUpdateNotes, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.latest_version, updateInfo?.app?.channel]);
+    }, [host, standaloneWindowKind, readingUpdateNotes, appLocalDevice, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.latest_version, updateInfo?.app?.channel]);
     const deviceSnapshot = state || hubUnavailableLocalState(state, appLocalDevice, desktopPlatform, localRequiresHub);
     const [localDsh, setLocalDsh] = React6.useState(null);
     const [dshBusy, setDshBusy] = React6.useState("");

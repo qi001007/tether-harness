@@ -61,12 +61,13 @@ export function safeNoticeActionUrl(value) {
   return ''
 }
 
-export function buildClientBootstrapPath({ app = 'tether', version = '', channel = '', platform = '' } = {}) {
+export function buildClientBootstrapPath({ app = 'tether', version = '', channel = '', platform = '', deviceId = '' } = {}) {
   const query = new URLSearchParams()
   query.set('app', String(app || 'tether'))
   if (version) query.set('version', String(version))
   if (channel) query.set('channel', String(channel))
   if (platform) query.set('platform', String(platform))
+  if (deviceId) query.set('device_id', String(deviceId))
   return `/api/client/bootstrap?${query.toString()}`
 }
 
@@ -143,8 +144,9 @@ export function settingsReleaseNotes(app, meta, installedVersion) {
   if (!version) return null
   const sameChannel = !app?.channel || !meta?.channel || app.channel === meta.channel
   const matching = sameChannel && version === String(meta?.latest_version || meta?.version || '').trim()
-  const notes = (confirmed && app.latest_version === version && String(app.release_notes || '').trim())
-    || (matching && String(meta.release_notes || '').trim())
+  const installerNotes = confirmed && app.latest_version === version ? String(app.release_notes || '').trim() : ''
+  const metaNotes = matching ? String(meta?.release_notes || '').trim() : ''
+  const notes = matching && meta?.updated_at ? (metaNotes || installerNotes) : (installerNotes || metaNotes)
   return notes ? { version, notes } : null
 }
 
@@ -178,21 +180,30 @@ export function resolveUpdateNotesModalState({
   const activeVersion = String(currentVersion || appUpdate?.current_version || '').trim()
   const appVersion = String(appUpdate?.latest_version || '').trim()
   const metaVersion = String(releaseMeta?.latest_version || releaseMeta?.version || '').trim()
+  const metaChannelMatches = !appUpdate?.channel || !releaseMeta?.channel || appUpdate.channel === releaseMeta.channel
   const installerConfirmed = appUpdate?.update_available === true && !checkFailed && !appUpdate.stale
     && !appUpdate.from_cache && !!appVersion && (!activeVersion || compareClientVersions(appVersion, activeVersion) > 0)
-  const metaNewer = !!(metaVersion && activeVersion && compareClientVersions(metaVersion, activeVersion) > 0)
+  const metaNewer = !!(metaChannelMatches && metaVersion && activeVersion && compareClientVersions(metaVersion, activeVersion) > 0)
   if (!installerConfirmed && !metaNewer) return hidden()
   const candidateVersion = metaNewer ? metaVersion : appVersion
-  const metaDetails = metaVersion === candidateVersion ? releaseMeta : null
-  const channelMismatch = appUpdate?.channel && metaDetails?.channel && appUpdate.channel !== metaDetails.channel
-  const appAvailable = !!(installerConfirmed && appVersion === candidateVersion && !channelMismatch)
+  const metaDetails = metaChannelMatches && metaVersion === candidateVersion ? releaseMeta : null
+  const appAvailable = !!(installerConfirmed && appVersion === candidateVersion)
   const installerDetails = appAvailable ? appUpdate : null
-  const severityRaw = installerDetails?.severity || metaDetails?.severity || 'recommended'
-  const minSupported = installerDetails?.min_supported_version || metaDetails?.min_supported_version || ''
+  const officialOverride = !!metaDetails?.updated_at
+  const severityRaw = officialOverride
+    ? (metaDetails.severity || 'recommended')
+    : (installerDetails?.severity || metaDetails?.severity || 'recommended')
+  const minSupported = officialOverride
+    ? (metaDetails.min_supported_version || '')
+    : (installerDetails?.min_supported_version || metaDetails?.min_supported_version || '')
   const belowMinSupported = !!(minSupported && activeVersion && compareClientVersions(activeVersion, minSupported) < 0)
   const severity = (severityRaw === 'required' || belowMinSupported) ? 'required' : 'recommended'
-  const releaseNotes = String(installerDetails?.release_notes || '').trim() || String(metaDetails?.release_notes || '').trim()
-  const highlightsRaw = installerDetails?.highlights?.length ? installerDetails.highlights : metaDetails?.highlights
+  const releaseNotes = officialOverride
+    ? String(metaDetails.release_notes || '').trim()
+    : (String(installerDetails?.release_notes || '').trim() || String(metaDetails?.release_notes || '').trim())
+  const highlightsRaw = officialOverride
+    ? metaDetails.highlights
+    : (installerDetails?.highlights?.length ? installerDetails.highlights : metaDetails?.highlights)
   const highlights = Array.isArray(highlightsRaw) ? highlightsRaw.map((x) => String(x || '').trim()).filter(Boolean) : []
   if (!releaseNotes && highlights.length === 0 && severity !== 'required') {
     return hidden({ version: candidateVersion, severity, appAvailable })

@@ -432,7 +432,7 @@ test('logout clears only OIDC storage and the in-memory session', async (t) => {
     response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id_token: 'id', access_token: 'access', refresh_token: 'refresh', expires_in: 3600 }))
   })
   t.after(() => closeServer(fixture.server))
-  const storageDir = mkdtempSync(join(tmpdir(), 'tether-oidc-'))
+  const storageDir = mkdtempSync(join(tmpdir(), 'tether-账号-'))
   t.after(() => rmSync(storageDir, { recursive: true, force: true }))
   const storageFile = join(storageDir, 'session.bin')
   const unrelated = join(storageDir, 'hub.json')

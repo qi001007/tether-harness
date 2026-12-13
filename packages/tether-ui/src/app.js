@@ -6306,7 +6306,8 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
         const pullBootstrap = async () => {
           const currentVer = desktopAppVersion || updateInfo?.app?.current_version || ''
           const channel = (updateInfo?.app?.channel || '').trim()
-          const params = { app: 'tether', version: currentVer, channel, platform: desktopPlatform || '' }
+          const params = { app: 'tether', version: currentVer, channel, platform: desktopPlatform || '',
+            deviceId: host?.kind === 'app' ? appLocalDevice : '' }
           const bootstrapPath = buildClientBootstrapPath(params)
           if (host && host.kind === 'app' && !EXPLICIT_AUTHORITY && typeof host.hubRequest === 'function') {
             try {
@@ -6336,7 +6337,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           clearTimeout(bootTimer)
           clearInterval(intervalTimer)
         }
-      }, [host, standaloneWindowKind, readingUpdateNotes, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.latest_version, updateInfo?.app?.channel])
+      }, [host, standaloneWindowKind, readingUpdateNotes, appLocalDevice, desktopAppVersion, desktopPlatform, desktopControllerUrl, updateInfo?.app?.current_version, updateInfo?.app?.latest_version, updateInfo?.app?.channel])
       const deviceSnapshot = state || hubUnavailableLocalState(state, appLocalDevice, desktopPlatform, localRequiresHub)
       const [localDsh, setLocalDsh] = React.useState(null)
       const [dshBusy, setDshBusy] = React.useState('')

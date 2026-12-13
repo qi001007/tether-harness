@@ -58,7 +58,7 @@ def test_invalid_agents_are_rejected(tmp_path) -> None:
 
 def test_antigravity_distinguishes_ide_legacy_acp_and_native_cli(tmp_path, monkeypatch) -> None:
     local = tmp_path / "AppData"
-    ide = local / "Programs" / "Antigravity" / "Antigravity.exe"
+    ide = local / "Programs" / "Antigravity IDE" / "Antigravity IDE.exe"
     cli = local / "agy" / "bin" / "agy.exe"
     legacy = tmp_path / "agy_acp_server.exe"
     monkeypatch.setenv("LOCALAPPDATA", str(local))
@@ -94,7 +94,7 @@ def test_antigravity_distinguishes_ide_legacy_acp_and_native_cli(tmp_path, monke
     custom.touch(mode=0o700)
     registry.bind_antigravity_cli(custom)
     assert AgentRegistry(registry.path.parent).get("antigravity")["command"] == str(custom)
-    with pytest.raises(ValueError, match="Google Antigravity executable"):
+    with pytest.raises(ValueError, match="Google Antigravity executable agy"):
         registry.bind_antigravity_cli(ide)
 
 

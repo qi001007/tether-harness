@@ -7,6 +7,7 @@ import shutil
 
 
 INSTALL_GUIDE = "https://antigravity.google/docs/cli/tutorial/"
+WINDOWS_IDE_NAMES = (("Antigravity", "Antigravity.exe"), ("Antigravity IDE", "Antigravity IDE.exe"))
 
 
 def _executable(path: str | Path | None) -> str:
@@ -31,10 +32,11 @@ def detect_antigravity(selected: str = "", legacy_acp: str = "") -> dict[str, st
         local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
         cli_dir = local / "agy" / "bin"
         cli_default = cli_dir / "agy.exe"
-        ide_candidates = [local / "Programs" / "Antigravity" / "Antigravity.exe"]
-        for key in ("ProgramFiles", "ProgramFiles(x86)"):
-            if os.environ.get(key):
-                ide_candidates.append(Path(os.environ[key]) / "Antigravity" / "Antigravity.exe")
+        ide_roots = [local / "Programs"]
+        ide_roots.extend(Path(value) for key in ("ProgramFiles", "ProgramFiles(x86)")
+                         if (value := os.environ.get(key)))
+        ide_candidates = [root / folder / program for root in ide_roots
+                          for folder, program in WINDOWS_IDE_NAMES]
     else:
         cli_dir = home / ".local" / "bin"
         cli_default = cli_dir / "agy"

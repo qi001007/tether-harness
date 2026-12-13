@@ -263,6 +263,46 @@ try {
   if (process.platform === 'win32') {
     const appRequire = createRequire(path.join(projectRoot, 'apps', 'tether-app', 'update-service.js'))
     const { BaseUpdater } = appRequire('electron-updater/out/BaseUpdater')
+    for (const [platform, feed] of [['win32', 'latest.yml'], ['darwin', 'latest-mac.yml'], ['linux', 'latest-linux.yml']]) {
+      const { AppUpdater } = appRequire('electron-updater/out/AppUpdater')
+      const native = new AppUpdater(null, { version: '1.0.4', isPackaged: true })
+      native._testOnlyOptions = { platform }
+      native.logger = null
+      let requested
+      native.httpExecutor = { request: async (opts) => {
+        requested = opts
+        return JSON.stringify({ version: '1.0.5', files: [{ url: 'Tether.exe', sha512: 'fixture' }] })
+      } }
+      const meta = { component: 'app', latest_version: '1.0.4', channel: 'stable' }
+      let distribution = { release_meta: meta }
+      const load = Module._load
+      let pinned
+      try {
+        Module._load = (id, ...args) => id === 'electron-updater' ? { autoUpdater: native } : load.call(Module, id, ...args)
+        pinned = new UpdateService({ repoRoot, dataDir, env: { TETHER_UPDATE_CHANNEL: 'stable' },
+          app: { getVersion: () => '1.0.4', isPackaged: true }, readDistribution: async () => distribution })
+      } finally { Module._load = load }
+      assert.equal((await pinned.check()).update_available, false)
+      assert.equal(requested, undefined, 'matching Hub version skips all GitHub requests')
+      meta.latest_version = '1.0.5'
+      assert.equal(await pinned.selectDistribution(), true)
+      const provider = await native.clientPromise
+      const selected = await provider.getLatestVersion()
+      assert.equal(requested.hostname, 'github.com')
+      assert.equal(requested.path.split('?')[0], '/qi001007/tether-harness/releases/download/v1.0.5/' + feed)
+      assert.equal(await native.isUpdateSupported(selected), true)
+      assert.throws(() => native.isUpdateSupported({ version: '1.0.6' }), /版本不一致/)
+      assert.equal(provider.resolveFiles(selected)[0].url.pathname, '/qi001007/tether-harness/releases/download/v1.0.5/Tether.exe')
+      pinned.electronUpdateInfo = selected
+      pinned.preparedIds.add('pending')
+      distribution = { release_blocked: 'release_withdrawn' }
+      assert.equal(await pinned.selectDistribution(), false)
+      assert.equal(pinned.preparedIds.size, 0)
+      assert.equal(native.autoInstallOnAppQuit, false)
+      assert.equal(pinned.electronUpdateInfo, null)
+      distribution = { release_meta: { ...meta, latest_version: '../other' } }
+      await assert.rejects(pinned.selectDistribution(), /正式版/)
+    }
     const executableAlias = 'D:\\Apps\\Tether\\Tether.exe'
     let physicalExecutable = 'E:\\Project\\Runtime\\Apps\\Tether\\Tether.exe'
     let installerTemp
@@ -561,6 +601,7 @@ try {
       await packagedService.startAppUpdateBridge()
       assert.equal(readReceipt().status, 'completed')
       assert.equal(readReceipt().target_version, updateInfo.version)
+      const completedReceipt = fs.readFileSync(receiptFile, 'utf8')
       await packagedService.closeAppUpdateBridge()
       packagedService.app.getVersion = () => '0.5.5'
       assert.equal(mkdirPath, installerTemp)
@@ -841,13 +882,20 @@ try {
         assert.deepEqual(readReceipt().attempts.map(({ network_mode }) => network_mode), ['direct'])
         select('feed')
         packagedService.windowsNetworkMode = 'system'
-        await assert.rejects(packagedService.check(), { code: 'ERR_CONNECTION_CLOSED' })
-        assert.deepEqual(readReceipt().attempts.map(({ stage, network_mode }) => [stage, network_mode]), [['check', 'system']])
-        select('feed-recovery')
-        const beforeRecovery = feeds
         publicProvider.baseUrl = new URL('https://github.com')
         publicProvider.baseApiUrl = new URL('https://api.github.com')
         updater.clientPromise = Promise.resolve(publicProvider)
+        fs.writeFileSync(receiptFile, completedReceipt)
+        await assert.rejects(packagedService.check(), { code: 'ERR_CONNECTION_CLOSED', message: /APP 更新检查失败/ })
+        assert.equal(fs.readFileSync(receiptFile, 'utf8'), completedReceipt)
+        const failedCheck = JSON.parse(fs.readFileSync(path.join(path.dirname(receiptFile), 'windows-app-check-failure.json'), 'utf8'))
+        assert.equal(failedCheck.status, 'failed')
+        assert.equal(failedCheck.target_version, null)
+        assert.equal(failedCheck.error_code, 'ERR_CONNECTION_CLOSED')
+        assert.deepEqual(failedCheck.attempts.map(({ stage, network_mode }) => [stage, network_mode]),
+          [['check', 'system'], ['check', 'direct']])
+        select('feed-recovery')
+        const beforeRecovery = feeds
         await Promise.all([packagedService.check(), packagedService.prepare()])
         assert.equal(feeds - beforeRecovery, 2)
         assert.equal(mode, 'system')

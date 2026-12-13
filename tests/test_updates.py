@@ -849,6 +849,34 @@ def test_node_update_waits_for_acceptance_then_commits(
     assert not backup.exists() and not prepared_dir.exists() and not transaction.exists()
 
 
+@pytest.mark.parametrize(("frozen", "original", "expected_flags"), [
+    (False, ["-X", "utf8", "-m", "tether.node.agent"], ["-X", "utf8"]),
+    (False, None, []),
+    (True, ["frozen-dispatcher"], []),
+], ids=["module-invocation", "no-orig-argv", "frozen-dispatcher"])
+def test_node_watchdog_uses_a_module_command(artifact_server, tmp_path, monkeypatch, frozen, original,
+                                            expected_flags):
+    from tether import node, updates
+
+    root = tmp_path / "install"
+    seed_version(root)
+    url = install_manifest(artifact_server, "node", make_zip("node"))
+    manager = UpdateManager(root, "node", manifest_url=url, state_dir=tmp_path / "state", enable_sentinel=True)
+    prepared = manager.prepare()
+    assert prepared["ok"] is True, prepared
+    args = ["--device", "test-node"]
+    monkeypatch.setattr(sys, "argv", [str(root / "tether/node/agent.py"), *args])
+    monkeypatch.setattr(sys, "orig_argv", [sys.executable, *original, *args] if original else None, raising=False)
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    commands = []
+    monkeypatch.setattr(updates, "spawn_detached_sentinel", lambda **kwargs: commands.append(kwargs["restart_cmd"]))
+
+    applied = manager.apply(prepared["prepared_id"])
+
+    assert applied["ok"] is True, applied
+    assert commands == [[sys.executable, *expected_flags, "-m", f"{node.__name__}.agent", *args]]
+
+
 def test_deep_update_state_keeps_long_assets_through_restart_and_rollback(artifact_server, tmp_path):
     root = tmp_path / "node"
     seed_version(root)
@@ -2438,10 +2466,33 @@ def test_download_resumes_after_a_cut_connection(flaky_server, tmp_path: Path) -
     assert any(header.startswith("bytes=") for header in flaky_server.range_headers)
 
 
+def test_download_keeps_bytes_when_a_resumed_connection_is_cut(flaky_server, tmp_path: Path, monkeypatch) -> None:
+    from tether import updates
+    from tether.updater_core import downloader
+
+    monkeypatch.delenv("TETHER_UPDATE_ARTIFACT_MIRROR", raising=False)
+    monkeypatch.setattr(downloader, "DOWNLOAD_BACKOFF_SECONDS", (0,))
+    block_size = updates.DOWNLOAD_BLOCK_BYTES
+    archive = make_zip("node", extra={"tether/big.bin": os.urandom(3 * block_size)})
+    url = _signed_manifest(flaky_server, "node", archive)
+    manager = UpdateManager(tmp_path / "install", "node", manifest_url=url, state_dir=tmp_path / "state")
+    item = json.loads(flaky_server.files["/manifest.json"])["components"]["node"]
+    cache = manager._download_dir()
+    cache.mkdir(parents=True)
+    offset = 4096
+    (cache / (item["sha256"] + ".part")).write_bytes(archive[:offset])
+    flaky_server.cut_after = block_size
+
+    result = manager._download_artifact(item, limit=len(archive))
+
+    assert flaky_server.range_headers == [f"bytes={offset}-", f"bytes={offset + block_size}-"]
+    assert result["path"].read_bytes() == archive
+
+
 @pytest.mark.parametrize(("end_delta", "size_delta", "body_delta", "error_code"), [
     (-1, 0, 0, "download_resume_mismatch"),
     (0, 1, 0, "download_resume_mismatch"),
-    (0, 0, -1, "download_waiting_recovery"),
+    (0, 0, -1, "download_resume_mismatch"),
     (0, 0, 1, "download_resume_mismatch"),
 ], ids=["wrong-end", "wrong-total", "short-body", "long-body"])
 def test_invalid_206_cannot_replace_partial_download(
@@ -2513,7 +2564,7 @@ def test_download_backoff_preserves_partial_and_skips_404_origin(
     assert result["error_code"] == "download_waiting_recovery"
     assert "等待恢复" in result["error"]
     part = manager._download_dir() / (hashlib.sha256(archive).hexdigest() + ".part")
-    assert part.read_bytes() == archive[:4096]
+    assert part.read_bytes() == archive[:4096 * (len(waits) + 1)]
 
 
 def test_verified_artifact_is_reused_without_a_second_download(flaky_server, tmp_path: Path) -> None:

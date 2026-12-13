@@ -124,7 +124,10 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
     sessionGeneration += 1
     session = null
     resetRefreshBackoff()
-    try { fs.rmSync(storageFile, { force: true }) } catch (error) { log('oidc-storage-clear-failed', error) }
+    // Use the single-file API. Windows rmSync(force) can silently leave a session under a Unicode path.
+    try { fs.unlinkSync(storageFile) } catch (error) {
+      if (error.code !== 'ENOENT') log('oidc-storage-clear-failed', error)
+    }
   }
 
   function validateSession(value) {
@@ -145,7 +148,7 @@ function createOidcAuth({ issuer, clientId, redirectUri, storageFile, safeStorag
       fs.renameSync(temporaryFile, storageFile)
       fs.chmodSync(storageFile, 0o600)
     } catch (error) {
-      try { fs.rmSync(temporaryFile, { force: true }) } catch {}
+      try { fs.unlinkSync(temporaryFile) } catch {}
       throw error
     }
   }

@@ -464,7 +464,7 @@ def stage_publish(version: str, channel: str, approve: bool, *, commit: str = ""
     return 0 if ok else 1
 
 
-def check_public_feed(version: str) -> None:
+def check_public_feed(version: str, channel: str) -> None:
     """Read both public endpoints without the owner's credentials."""
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
@@ -477,23 +477,38 @@ def check_public_feed(version: str) -> None:
             raise ValueError("Unexpected distribution")
         manifest = json.load(response)
     verify_signature(manifest)
+    components = manifest.get("components") or {}
+    if (manifest.get("channel") != channel
+            or any(not isinstance(components.get(name), dict)
+                   or components[name].get("version") != version
+                   for name in ("app", "node", "plugin"))):
+        raise ValueError("Unexpected component versions or channel")
     with urllib.request.urlopen(base + "/api/client/bootstrap", timeout=30) as response:
         bootstrap = json.load(response)
     meta = bootstrap.get("release_meta") or {}
-    if (any(manifest["components"][name]["version"] != version for name in ("app", "node"))
-            or meta.get("latest_version") != version):
+    if (meta.get("component", "app") != "app" or meta.get("latest_version") != version
+            or meta.get("channel") != channel):
         raise ValueError("Unexpected client version")
-    if manifest.get("release_notes") and (
-            not (meta.get("release_notes") or meta.get("highlights"))
-            or bootstrap["flags"].get("update_notes_modal_enabled") is False):
+    if (not (str(meta.get("release_notes") or "").strip()
+             or any(str(item).strip() for item in (meta.get("highlights") or [])))
+            or (bootstrap.get("flags") or {}).get("update_notes_modal_enabled") is False):
         raise ValueError("Missing update notification")
 
 
-def stage_pin(version: str, channel: str, approve: bool) -> int:
+def stage_pin(version: str, channel: str, approve: bool, *, commit: str = "") -> int:
     if not approve:
         _record(version, "pin", "refused", target=version,
                 reason="pass --approve pin; this points every device feed at this version")
         return 2
+    if not commit or not re.fullmatch(r"[a-f0-9]{40}", commit):
+        _record(version, "pin", "failed", target=version, reason="missing gated commit")
+        return 1
+    status, release = _find_release_by_tag(_repo(), _tag(version, channel))
+    if (status != 200 or not isinstance(release, dict) or release.get("draft") is not False
+            or release.get("target_commitish") != commit):
+        _record(version, "pin", "failed", target=version,
+                reason="target must be an already-public release for the gated commit")
+        return 1
     body = {"version": version}
 
     def reason(payload):
@@ -524,7 +539,7 @@ def stage_pin(version: str, channel: str, approve: bool) -> int:
         _record(version, "pin", "failed", http=status, reason=reason(payload))
         return 1
     try:
-        check_public_feed(version)
+        check_public_feed(version, channel)
     except Exception as exc:
         _record(version, "pin", "failed", http=status, reason="Pin accepted but public feed not verified",
                 error=type(exc).__name__)
@@ -565,7 +580,11 @@ def run_chain(version: str, channel: str, until: str, approve: set[str], ref: st
         elif stage == "publish":
             code = stage_publish(version, channel, "publish" in approve, commit=commit)
         elif stage == "pin":
-            code = stage_pin(version, channel, "pin" in approve)
+            code = stage_pin(version, channel, "pin" in approve, commit=commit)
+            if code == 0 and "publish" in refused:
+                # Pin-only backfill is valid after stage_pin confirms this exact
+                # gated commit is already public; no publish action was skipped.
+                refused.remove("publish")
         else:
             code = 0
         # A failure (1) stops the chain. A refusal (2) means "I did not do this
