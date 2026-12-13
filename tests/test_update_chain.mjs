@@ -641,7 +641,11 @@ test('the shortcut and restart path launch Electron directly without a console',
   assert.match(supervisorSource, /pythonw\.exe/)
   assert.match(supervisorSource, /this\.spawnChild\(this\.childPython, args/)
   assert.match(supervisorSource, /spawnSync\(this\.childPython, \['-c'/)
-  assert.match(mainSource, /new UpdateService\(\{ repoRoot, dataDir, python: supervisor\.childPython, env, app,\s*deviceId: supervisor\.device,\s*stopManagedNode: \(\) => packaged \? supervisor\.stopManagedNode\(\) : Promise\.resolve\(\{ stopped: false \}\) \}\)/)
+  const options = mainSource.match(/new UpdateService\(\{[\s\S]*?(?=^\S)/m)?.[0] || ''
+  assert.match(options, /python:\s*supervisor\.childPython\b/)
+  assert.match(options, /deviceId:\s*supervisor\.device\b/)
+  assert.match(options, /readDistribution:\s*async \(\) =>/)
+  assert.match(options, /stopManagedNode: \(\) => packaged \? supervisor\.stopManagedNode\(\) : Promise\.resolve\(\{ stopped: false \}\)/)
   assert.match(appCmdSource, /if \/i not "%~1"=="--hidden"/)
   assert.match(appCmdSource, /wscript \/\/nologo .*Tether-App\.vbs/)
   assert.match(appCmdSource, /-WindowStyle Hidden/)

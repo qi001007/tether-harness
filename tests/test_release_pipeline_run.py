@@ -234,12 +234,14 @@ def test_build_polls_only_its_own_dispatch(calls, monkeypatch, run_id) -> None:
         assert path == "/repos/o/r/actions/runs/17"
         observed.append(path)
         if len(observed) == 1:
+            raise ConnectionResetError("poll interrupted")
+        if len(observed) == 2:
             return 200, {"id": 18, "status": "completed", "conclusion": "success"}
         return 200, {"id": 17, "status": "completed", "conclusion": "cancelled"}
 
     monkeypatch.setattr(pipeline, "_github", request)
     assert STAGE_BUILD("0.5.16", "preview", "main", False, 0, 2) == 1
-    assert len(observed) == (2 if run_id else 0)
+    assert len(observed) == (3 if run_id else 0)
 
 
 def test_state_file_flags_anomalies_only(calls) -> None:

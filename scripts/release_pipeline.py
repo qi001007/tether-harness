@@ -24,6 +24,7 @@ poll one file and only surface anomalies. See docs/RELEASE_PIPELINE.md.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -387,7 +388,12 @@ def stage_build(version: str, channel: str, ref: str, sign: bool, poll: float, t
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         time.sleep(poll)
-        status, run = _github("GET", f"/repos/{repo}/actions/runs/{run_id}")
+        try:
+            status, run = _github("GET", f"/repos/{repo}/actions/runs/{run_id}")
+        except (OSError, http.client.IncompleteRead) as exc:
+            # Repeat only the read. The dispatch has already succeeded.
+            print(f"  run {run_id} poll interrupted ({type(exc).__name__}); retrying")
+            continue
         if status != 200 or not isinstance(run, dict) or run.get("id") != run_id:
             continue
         print(f"  run {run['id']} status={run.get('status')} "
