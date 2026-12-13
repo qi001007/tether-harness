@@ -30,6 +30,7 @@ export interface TetherAccountProfile {
   email?: string
   plan?: string
   current?: boolean
+  pendingActivation?: boolean
   active?: boolean
   created?: number
   updated?: number
@@ -104,7 +105,7 @@ export interface TetherAgentAccountsParams {
 export interface TargetAgentAccountStatus {
   state: "logged_in" | "logged_out" | "configured" | "unknown" | "not_installed"
   installed: boolean
-  login_mode: "codex" | "qoder" | "dsh" | "provider_settings" | "vendor"
+  login_mode: "codex" | "qoder" | "dsh" | "antigravity" | "provider_settings" | "vendor"
   codeg_agent_type: string | null
 }
 

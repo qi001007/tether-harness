@@ -21,7 +21,9 @@ from urllib.parse import quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from .agent_installation import cli_launch_environment, install_bin_dirs
+from .agent_registry import AgentRegistry
 from .codeg_folder_merge import merge_duplicate_codeg_folders
+from .codex_accounts import CodexCliMissing, codex_command_override, resolve_codex_command
 from .delegation_wakeup import DelegationWakeupWatcher
 from .extensions_inventory import extensions_overview
 from .magpie_gateway import magpie_status
@@ -635,11 +637,10 @@ class AgentsRuntime:
 
     def _write_state(self) -> None:
         try:
-            self.data_dir.mkdir(parents=True, exist_ok=True)
-            self._state_path().write_text(
-                json.dumps({"pid": self.process.pid if self.process else self.external_pid,
-                            "port": self.port, "token": self.token}) + "\n",
-                encoding="utf-8")
+            self._atomic_write_text(self._state_path(), json.dumps({
+                "pid": self.process.pid if self.process else self.external_pid,
+                "port": self.port, "token": self.token,
+            }) + "\n")
         except OSError:
             pass
 
@@ -682,7 +683,7 @@ class AgentsRuntime:
     def _is_running(self) -> bool:
         if self.process is not None and self.process.poll() is None:
             return True
-        return bool(self.external_pid) and self._pid_matches(self.external_pid) and self._port_open(self.port)
+        return bool(self.external_pid) and self._pid_matches(self.external_pid)
 
     def _adopt(self) -> None:
         if self.process is not None and self.process.poll() is None:
@@ -691,7 +692,9 @@ class AgentsRuntime:
         pid = int(state.get("pid") or 0)
         port = int(state.get("port") or 0)
         token = str(state.get("token") or "")
-        if pid and port and token and self._pid_matches(pid) and self._port_open(port):
+        # A busy server can miss a TCP probe while still owning the database.
+        # Keep process ownership separate from authenticated route readiness.
+        if pid and port and token and self._pid_matches(pid):
             self.external_pid, self.port, self.token = pid, port, token
             return
         self.external_pid = 0
@@ -1243,6 +1246,17 @@ class AgentsRuntime:
                 pass
             return
 
+    def _configure_codex_cli(self, env: dict[str, str]) -> None:
+        if env.get("CODEX_PATH"):
+            return
+        record = AgentRegistry(self.data_dir.parent).get("codex") or {}
+        try:
+            command, = resolve_codex_command(codex_command_override(record))
+        except CodexCliMissing:
+            return
+        env["CODEX_PATH"] = command
+        env.update(cli_launch_environment(command, env, {}))
+
     def _configure_qoder_cli(self, env: dict[str, str]) -> None:
         selection = env.get("TETHER_CODEG_QODER_CLI", "").strip()
         if not selection:
@@ -1374,6 +1388,7 @@ class AgentsRuntime:
                 inherited = env.get("PATH", os.defpath).split(os.pathsep)
                 discovered = [str(path) for path in install_bin_dirs() if path.is_dir()]
                 env["PATH"] = os.pathsep.join(dict.fromkeys(filter(None, inherited + discovered)))
+            self._configure_codex_cli(env)
             self._configure_qoder_cli(env)
             _refresh_codeg_https_proxy(env)
             kwargs: dict[str, Any] = {
@@ -1401,11 +1416,11 @@ class AgentsRuntime:
                     pass
                 self.process, self.port, self.token = None, 0, ""
                 raise ValueError("Agents runtime did not start")
+            self._write_state()
             self._register(port)
             self._bootstrap_new_runtime_delegation(is_new_state)
             self._normalize_deepseek_base_url()
             self._ensure_wakeup_watcher()
-            self._write_state()
             self._seed_workspace(agent or "codex")
             status = self.status(connection_only=connection_only)
         if home is not None:

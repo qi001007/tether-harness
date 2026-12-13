@@ -27,7 +27,7 @@ const NATIVE_DSH_REPLY = 'tether:native-dsh-reply'
 const NODE_CLI_REQUEST = 'tether:node-cli-catalog'
 const NODE_CLI_REPLY = 'tether:node-cli-catalog-reply'
 const NODE_CLI_FIELDS = { list: ['fresh'], open: ['agentId', 'cwd', 'folderId'], reopen: ['terminalId', 'folderId'],
-  bind_antigravity: ['path'], bind_cli: ['agentId', 'path'] }
+  bind_antigravity: ['path'], bind_cli: ['agentId', 'path'], antigravity_login: [] }
 function isTargetExecutablePath(path) {
   return typeof path === 'string' && path.length <= 4096 && !path.includes('\0')
     && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path)
@@ -1026,6 +1026,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
 
   const closePane = (key) => {
     if (key === 'codeg:home') return
+    panes.find((pane) => pane.key === key)?.onClosed?.()
     setPanes((current) => {
       const next = current.filter((item) => item.key !== key)
       setActivePane((active) => active === key ? ((next[next.length - 1] || {}).key || '') : active)
@@ -1034,11 +1035,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     })
   }
 
-  const openTerminal = (agent, cwd, terminalId) => {
+  const openTerminal = (agent, cwd, terminalId, onClosed, antigravityBrowserLogin) => {
     const project = (cwd || '').replace(/\\/g, '/').replace(/\/+$/, '')
     addPane({ key: terminalId ? 'node-pty:' + device + ':' + terminalId : 'term:' + device + ':' + agent.id + ':' + project,
       kind: 'terminal', agentId: terminalId ? '' : agent.id, targetId: device, cwd, terminalId,
-      title: agent.name, icon: agent.icon, color: agent.color, dark: true })
+      title: agent.name, icon: agent.icon, color: agent.color, dark: true, onClosed, antigravityBrowserLogin })
   }
 
   const openHerdr = () => {
@@ -1371,35 +1372,48 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
           await postToTarget(base + 'agents_antigravity_cli_path', { path }, pinnedBase)
           if (!current()) return
           data = { saved: true }
-        } else if (nodeCli && command === 'open') {
+        } else if (nodeCli && (command === 'open' || command === 'antigravity_login')) {
+          const login = command === 'antigravity_login'
+          const agentId = login ? 'antigravity' : safeArgs.agentId
           const agent = cliProjectionRevision === revision && cliProjectionBase === pinnedBase
-            ? cliProjection.get(safeArgs.agentId) : undefined
+            ? cliProjection.get(agentId) : undefined
           const { cwd, folderId } = safeArgs
-          if (!agent?.available || typeof cwd !== 'string' || !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(cwd)
-              || cwd.length > 4096 || cwd.includes('\0') || !Number.isSafeInteger(folderId) || folderId <= 0) {
-            throw new Error('目标 CLI 不可用，或未选定项目。')
+          if (!agent?.available || (login && !agent.antigravity?.cli_path)) {
+            throw new Error('目标 CLI 不可用。')
+          }
+          if (!login && (!isTargetExecutablePath(cwd) || !Number.isSafeInteger(folderId) || folderId <= 0)) {
+            throw new Error('请先选择目标项目。')
           }
           const capabilities = await postToTarget(base + 'terminal_shells', {}, pinnedBase)
           if (!current()) return
-          if (capabilities?.project_terminal_node_pty !== 1) {
-            throw new Error('请更新目标 Node，或从原生 CLI 目录打开。')
+          if (login ? capabilities?.antigravity_terminal_login !== 1 : capabilities?.project_terminal_node_pty !== 1) {
+            throw new Error(login ? '请更新目标 Node 后重新打开登录。' : '请更新目标 Node，或从原生 CLI 目录打开。')
           }
-          const session = await postToTarget(base + 'terminal_start', { agent: agent.id, cwd, cols: 100, rows: 30 }, pinnedBase)
+          const desktopLocal = host?.kind === 'app' && device === localDevice
+          const session = await postToTarget(base + 'terminal_start', {
+            agent: agent.id, cols: 100, rows: 30,
+            ...(login ? { agent_login: desktopLocal ? 'google-local' : 'google' } : { cwd })
+          }, pinnedBase)
           const terminalId = session?.session_id
           if (typeof terminalId !== 'string' || !/^[0-9a-f]{24}$/.test(terminalId)) {
             throw new Error('目标 Node 未返回有效的 CLI 会话。')
           }
+          const stop = () => postToTarget(base + 'terminal_stop', { session_id: terminalId }, pinnedBase).catch(() => {})
           try {
-            if (!current() || session.pty !== true) throw new Error('目标 CLI 未提供项目交互终端。')
-            await postToTarget(base + 'terminal_project_index', {
-              action: 'put', terminal_id: terminalId, folder_id: folderId, title: agent.name, kind: 'node-pty'
-            }, pinnedBase)
+            if (!current() || session.pty !== true) throw new Error('目标 CLI 未提供交互终端。')
+            if (!login) {
+              await postToTarget(base + 'terminal_project_index', {
+                action: 'put', terminal_id: terminalId, folder_id: folderId, title: agent.name, kind: 'node-pty'
+              }, pinnedBase)
+            }
           } catch (error) {
-            await postToTarget(base + 'terminal_stop', { session_id: terminalId }, pinnedBase).catch(() => {})
+            await stop()
             throw error
           }
           if (!current()) return
-          openTerminal(agent, cwd, terminalId)
+          if (login) {
+            openTerminal({ ...agent, name: 'Antigravity 登录' }, '', terminalId, () => void stop(), session.browser_mode)
+          } else openTerminal(agent, cwd, terminalId)
           data = { terminalId }
         } else if (nodeCli) {
           const { terminalId, folderId } = safeArgs
@@ -1516,7 +1530,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       element.removeEventListener(navigationEvent, onNavigation)
       sender.removeEventListener(messageEvent, onMessage)
     }
-  }, [codegEndpoint, codegOpenRevisionValue, codegPane, device, host, isCurrentTarget])
+  }, [codegEndpoint, codegOpenRevisionValue, codegPane, device, host, isCurrentTarget, localDevice])
 
   const getAgentsRuntime = (target, allowRetry = false, statusOnly = false) => {
     const requestKey = target + (statusOnly ? ':status' : ':init')
@@ -2381,6 +2395,8 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       key: pane.key, React, Glyph, post, C, device: pane.targetId || device, cwd: pane.cwd || '',
       initialAgent: pane.agentId || '', initialShell: pane.shell || '', initialHerdrProject: pane.herdrProject || false,
       initialSessionId: pane.terminalId || '',
+      antigravityBrowserLogin: pane.antigravityBrowserLogin,
+      active: isActive && isCurrentTarget && workspaceOpen && activePane === pane.key,
       initialHerdrAgentType: pane.herdrAgentType || '',
       initialRuntimeAgentType: pane.runtimeAgentType || '',
       initialCommand: pane.initialCommand || '', initialArgv: pane.initialArgv || null, label: pane.title,

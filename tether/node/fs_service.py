@@ -41,11 +41,12 @@ from .dsh_plugin import DshPluginError, install as install_dsh_plugin
 from .agent_installation import cli_launch_environment
 from .agent_registry import AgentRegistry
 from .agent_accounts import AgentAccounts, CodexCallbackPortBusy
+from .antigravity import antigravity_login_arguments
 from .qoder_login import QoderLogin
 from .web_apps import OpenCodeWeb
 from .agents_runtime import AgentsRuntime, HerdrAgentCliUnavailable
 from .project_terminals import project_terminal_index
-from .codex_accounts import CodexCliMissing, resolve_codex_command
+from .codex_accounts import CodexCliMissing, codex_command_override, resolve_codex_command
 from .terminal import (RUNTIME_AGENT_CLI_ALIASES, runtime_agent_command_path,
                        runtime_agent_environment)
 from .transfer_jobs import RcloneJobs, TransferJobError
@@ -1729,6 +1730,11 @@ class FsService:
             raise FsError(str(exc), "terminal_error") from None
 
     def _op_terminal_start(self, args: dict[str, Any]) -> Any:
+        agent_login = "agent_login" in args
+        if agent_login and (args["agent_login"] not in ("google", "google-local")
+                            or args.get("agent") != "antigravity"
+                            or set(args) - {"agent_login", "agent", "cols", "rows"}):
+            raise FsError("invalid Antigravity CLI login request", "bad_args")
         if "herdr_agent_type" in args or "herdr_codeg" in args:
             if set(args) - {"herdr_codeg", "herdr_agent_type", "herdr_session_id", "pending_pane_id",
                            "cwd", "cols", "rows", "herdr_theme", "herdr_work_mode"}:
@@ -1818,15 +1824,28 @@ class FsService:
             installation = record.get("installation")
             if installation is not None and not installation.get("cli_path"):
                 raise FsError("The target has no Agent CLI for a project terminal.", "agent_unavailable")
+            executable = str(record["command"])
+            node_env = self._terminal_node_env()
+            launch_env = cli_launch_environment(executable, node_env, record.get("env") or {})
             terminal_args = record.get("terminal_args", record.get("args")) or []
-            command = [str(record["command"])] + [str(item) for item in terminal_args]
+            if agent_login:
+                try:
+                    terminal_args = antigravity_login_arguments(
+                        executable, {**node_env, **launch_env},
+                        allow_local_browser=args["agent_login"] == "google-local",
+                    )
+                except ValueError as exc:
+                    raise FsError(str(exc), "agent_login_unavailable") from None
+            command = [executable] + [str(item) for item in terminal_args]
             args = {**args, "command": command, "shell": "agent"}
-            if record.get("cwd"):
+            if not agent_login and record.get("cwd"):
                 args["cwd"] = record["cwd"]
-            launch_env = cli_launch_environment(command[0], self._terminal_node_env(), record.get("env") or {})
             if launch_env:
                 args["env"] = launch_env
-        return self._terminal_dispatch("start", args)
+        session = self._terminal_dispatch("start", args)
+        if agent_login:
+            return {**session, "browser_mode": "manual" if terminal_args[0] == "login" else "local_cli"}
+        return session
 
     def _terminal_node_env(self) -> dict[str, str]:
         env = getattr(self.terminal, "env", None)
@@ -1839,7 +1858,7 @@ class FsService:
 
     def _op_terminal_shells(self, args: dict[str, Any]) -> Any:
         return {**self._terminal_dispatch("shells", args),
-                "project_terminal_index": 1, "project_terminal_node_pty": 1}
+                "project_terminal_index": 1, "project_terminal_node_pty": 1, "antigravity_terminal_login": 1}
 
     def _op_terminal_project_index(self, args: dict[str, Any]) -> Any:
         try:
@@ -2107,7 +2126,7 @@ class FsService:
             if agent_id == "codex":
                 record = self.agents.get(agent_id) or {}
                 try:
-                    resolve_codex_command(str(record.get("command") or ""))
+                    resolve_codex_command(codex_command_override(record))
                     result["loginAvailable"] = True
                 except CodexCliMissing:
                     result["loginAvailable"] = False
@@ -2159,8 +2178,9 @@ class FsService:
         try:
             agent_id = str(args.get("id") or "")
             record = self.agents.get(agent_id) or {}
+            executable = codex_command_override(record) if agent_id == "codex" else str(record.get("command") or "")
             result = self.accounts.login_start(agent_id, str(args.get("profile") or ""),
-                                               str(record.get("command") or ""), loopback=args.get("mode") == "loopback")
+                                               executable, loopback=args.get("mode") == "loopback")
         except CodexCallbackPortBusy:
             raise FsError("目标 Codex 回调端口正在使用", "codex_callback_busy") from None
         except CodexCliMissing:

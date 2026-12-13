@@ -198,11 +198,18 @@ class AgentAccounts:
     def _copy_codex_profile_to_live(self, home: Path) -> None:
         target = self.codex_home
         _secure_dir(target)
-        for name in ("auth.json", "config.toml"):
-            src = home / name
-            if src.is_file() and src.stat().st_size <= MAX_FILE:
-                shutil.copy2(src, target / name)
-                _secure_file(target / name)
+        # Model and MCP settings belong to this node and may be newer than the profile.
+        auth = home / "auth.json"
+        if not auth.is_file() or auth.stat().st_size > MAX_FILE:
+            raise ValueError("saved Codex sign-in is unavailable")
+        with tempfile.NamedTemporaryFile(dir=target, delete=False) as staged:
+            staged_path = Path(staged.name)
+        try:
+            shutil.copyfile(auth, staged_path)
+            _secure_file(staged_path)
+            os.replace(staged_path, target / "auth.json")
+        finally:
+            staged_path.unlink(missing_ok=True)
 
     def _import_live_codex(self, data: dict[str, Any]) -> None:
         if data["profiles"]:
@@ -276,7 +283,10 @@ class AgentAccounts:
             current = bool(info.get("account_id")) and info.get("account_id") == live_info.get("account_id")
             if not current and not info.get("account_id"):
                 current = bool(email) and email == live_info.get("email")
-        if not current and stored and live_fp:
+        if agent == "codex":
+            exact = bool(stored.get(".codex/auth.json")) and stored[".codex/auth.json"] == live_fp.get(".codex/auth.json")
+            current = exact or (current and not item.get("pendingActivation"))
+        elif stored and live_fp:
             current = all(live_fp.get(rel) == sha for rel, sha in stored.items())
         return {
             "id": profile_id, "name": item.get("name") or email or profile_id,
@@ -284,6 +294,7 @@ class AgentAccounts:
             "created": item.get("created"), "updated": item.get("updated"),
             "files": len(stored), "usage": usage if agent == "codex" else {},
             "active": profile_id == active,
+            "pendingActivation": bool(item.get("pendingActivation") and not current),
         }
 
     def list(self, agent: str, fresh: bool = False) -> dict[str, Any]:
@@ -358,27 +369,34 @@ class AgentAccounts:
             else:
                 label = "默认账号"
         with self.lock:
-            present = self._present(agent)
-            if not present:
-                raise ValueError("no account files found on this node")
             data = self._load(agent)
             data["profiles"] = [item for item in data["profiles"] if isinstance(item, dict)]
             if agent == "codex":
                 info = codex_accounts.identity(self.codex_home)
-                duplicate = any(info.get("account_id") and item.get("email") == info.get("email")
-                                for item in data["profiles"])
-                if not duplicate:
-                    profile_id, home = self._make_profile("codex", label or info.get("email") or "默认账号")
-                    entries = self._copy_codex_live_to(home)
-                    data["profiles"].append({
-                        "id": profile_id, "name": label or info.get("email") or "默认账号",
-                        "email": info.get("email", ""), "plan": info.get("plan", ""),
-                        "created": time.time(), "updated": time.time(), "files": entries, "usage": {},
-                    })
-                    data["active"] = profile_id
-                    data["imported"] = True
-                    self._save(agent, data)
+                auth = self.codex_home / "auth.json"
+                if not auth.is_file() or auth.stat().st_size > MAX_FILE:
+                    raise ValueError("no account files found on this node")
+                account_id = info.get("account_id")
+                existing = next((entry for entry in data["profiles"] if account_id and
+                                 codex_accounts.identity(self._profile_home(self.root, agent, entry["id"])).get("account_id")
+                                 == account_id), None)
+                if existing is None:
+                    profile_id, home = self._make_profile("codex", label)
+                    existing = {"id": profile_id, "created": time.time()}
+                    data["profiles"].append(existing)
+                else:
+                    profile_id = existing["id"]
+                    home = self._profile_home(self.root, agent, profile_id)
+                entries = self._copy_codex_live_to(home)
+                existing.update(name=label, email=info.get("email", ""), plan=info.get("plan", ""),
+                                updated=time.time(), files=entries, usage={}, pendingActivation=False)
+                self.usages.pop(str(home), None)
+                data.update(active=profile_id, imported=True)
+                self._save(agent, data)
             else:
+                present = self._present(agent)
+                if not present:
+                    raise ValueError("no account files found on this node")
                 live = self._fingerprint(agent)
                 duplicate = any(self._stored_map(item) and self._stored_map(item) == live for item in data["profiles"])
                 if not duplicate:
@@ -412,6 +430,7 @@ class AgentAccounts:
             if agent == "codex":
                 home = self._profile_home(self.root, agent, profile_id)
                 self._copy_codex_profile_to_live(home)
+                profile.pop("pendingActivation", None)
             else:
                 folder = self.root / agent / profile_id / "files"
                 for entry in profile.get("files") or []:
@@ -492,8 +511,7 @@ class AgentAccounts:
                 raise ValueError("account profile not found")
             if target is None:
                 profile_id, _ = self._make_profile("codex", "新账号")
-            profile_home = self._profile_home(self.root, agent, profile_id)
-            config = profile_home / "config.toml" if target else self.codex_home / "config.toml"
+            config = self.codex_home / "config.toml"
         _secure_dir(self.root / "codex")
         home = Path(tempfile.mkdtemp(prefix=".login-", dir=self.root / "codex"))
         server = None
@@ -593,13 +611,12 @@ class AgentAccounts:
                     name = Path(entry["rel"]).name
                     os.replace(home / name, profile_home / name)
                 if item is None:
-                    data["profiles"].append({
-                        "id": profile_id, "name": email or "新账号", "email": email, "plan": plan,
-                        "created": time.time(), "updated": time.time(), "files": entries, "usage": usage,
-                    })
-                else:
-                    item.update({"name": email or item.get("name") or "新账号", "email": email,
-                                 "plan": plan, "updated": time.time(), "files": entries, "usage": usage})
+                    item = {"id": profile_id, "created": time.time()}
+                    data["profiles"].append(item)
+                item.update({"name": email or item.get("name") or "新账号", "email": email,
+                             "plan": plan, "updated": time.time(), "files": entries, "usage": usage,
+                             "pendingActivation": True})
+                self.usages.pop(str(profile_home), None)
                 self._save("codex", data)
                 session.update(status="success", email=email, plan=plan)
         except Exception:

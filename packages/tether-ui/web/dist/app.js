@@ -181200,6 +181200,35 @@ function terminalBytes(data) {
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
   return bytes;
 }
+var ANTIGRAVITY_LOGIN_PROMPT = "Open this link in a browser to log in with Google:";
+var ANTIGRAVITY_REDIRECT = "https://antigravity.google/oauth-callback";
+function antigravityLoginLinkReader() {
+  const decoder = new TextDecoder();
+  let tail2 = "";
+  return (chunk, reset2 = false) => {
+    if (reset2) {
+      decoder.decode();
+      tail2 = "";
+    }
+    const lines = (tail2 + decoder.decode(chunk, { stream: true })).split("\n");
+    tail2 = lines.pop() || "";
+    if (tail2.length > 8192) tail2 = "";
+    let link2 = "";
+    for (const line of lines) {
+      let candidate = line.replace(/\x1b\[[0-9;]*m/g, "").trim();
+      if (candidate.startsWith(ANTIGRAVITY_LOGIN_PROMPT)) {
+        candidate = candidate.slice(ANTIGRAVITY_LOGIN_PROMPT.length).trim();
+      }
+      if (candidate.length > 8192 || !/^https:\/\/accounts\.google\.com\/[^\s\x00-\x1f\x7f]+$/.test(candidate)) continue;
+      try {
+        const url = new URL(candidate);
+        if (url.origin === "https://accounts.google.com" && ["/o/oauth2/auth", "/o/oauth2/v2/auth"].includes(url.pathname) && !url.username && !url.password && !url.hash && url.searchParams.getAll("redirect_uri").length === 1 && url.searchParams.get("redirect_uri") === ANTIGRAVITY_REDIRECT && url.searchParams.getAll("state").length === 1 && url.searchParams.get("state") && url.searchParams.getAll("scope").length === 1 && url.searchParams.get("scope") && url.searchParams.getAll("response_type").length === 1 && url.searchParams.get("response_type") === "code" && url.searchParams.getAll("client_id").length === 1 && /^[\w-]+\.apps\.googleusercontent\.com$/.test(url.searchParams.get("client_id") || "")) link2 = url.href;
+      } catch (_2) {
+      }
+    }
+    return link2;
+  };
+}
 var TERM_FONT = '"Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace';
 var LIGHT_THEME = {
   background: "#ffffff",
@@ -181254,7 +181283,7 @@ function requireManagedHerdr(catalog) {
   error.code = "upgrade_required";
   throw error;
 }
-function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cwd2, height = 240, initialShell = "", initialAgent = "", initialHerdrProject = false, initialHerdrAgentType = "", initialRuntimeAgentType = "", initialSessionId = "", initialCommand = "", initialArgv = null, label = "", themeMode = "auto", fill = false, onHeight, onClose }) {
+function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cwd2, height = 240, initialShell = "", initialAgent = "", initialHerdrProject = false, initialHerdrAgentType = "", initialRuntimeAgentType = "", initialSessionId = "", initialCommand = "", initialArgv = null, label = "", themeMode = "auto", fill = false, antigravityBrowserLogin, active: active2 = true, onHeight, onClose }) {
   const h3 = React6.createElement;
   const { TetherMenu } = React6.useMemo(() => createUiOverlays(React6, {
     createPortal: typeof globalThis !== "undefined" && typeof globalThis.__tetherCreatePortal === "function" ? globalThis.__tetherCreatePortal : typeof globalThis !== "undefined" && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === "function" ? globalThis.ReactDOM.createPortal : null
@@ -181271,6 +181300,7 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
   const [splittingHerdr, setSplittingHerdr] = React6.useState(false);
   const [legacyOutput, setLegacyOutput] = React6.useState("");
   const [legacyInput, setLegacyInput] = React6.useState("");
+  const [antigravityLink, setAntigravityLink] = React6.useState("");
   const [dark, setDark] = React6.useState(isDarkTheme);
   const useDark = themeMode === "dark" || dark;
   const hostRef = React6.useRef(null);
@@ -181281,6 +181311,8 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
   const ptyRef = React6.useRef(true);
   const deviceRef = React6.useRef(device);
   const postRef = React6.useRef(post);
+  const authPaneActive = React6.useRef(false);
+  authPaneActive.current = !!antigravityBrowserLogin && active2;
   const actionsRef = React6.useRef({ restart: () => {
   }, changeShell: () => {
   }, splitHerdr: () => {
@@ -181301,6 +181333,9 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
     if (termRef.current) termRef.current.options.theme = useDark ? DARK_THEME : LIGHT_THEME;
   }, [dark]);
   React6.useEffect(() => {
+    if (!active2) setAntigravityLink("");
+  }, [active2]);
+  React6.useEffect(() => {
     if (!runtime || !hostRef.current) {
       setStatus("error");
       setError("\u5F53\u524D\u5BBF\u4E3B\u4E0D\u652F\u6301\u4EA4\u4E92\u7EC8\u7AEF");
@@ -181316,6 +181351,7 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
     let resizeTimer = null;
     let timer = null;
     const decoder = new TextDecoder();
+    const readAuthLink = antigravityBrowserLogin ? antigravityLoginLinkReader() : null;
     const term = new runtime.Terminal({
       cursorBlink: true,
       cursorStyle: "bar",
@@ -181459,10 +181495,14 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
       inFlight = true;
       try {
         const result = await postRef.current(url("terminal_poll"), { session_id: current2, since });
-        if (disposed || !result) return;
+        if (disposed || !result || sessionRef.current !== current2) return;
         failures = 0;
         since = Number(result.next) || since;
         const chunk = terminalBytes(result.data);
+        if (readAuthLink) {
+          const link2 = authPaneActive.current && !result.closed ? readAuthLink(chunk, result.reset) : readAuthLink(void 0, true);
+          if (link2 || result.reset || result.closed) setAntigravityLink(link2);
+        }
         if (chunk.length) {
           if (ptyRef.current) term.write(chunk);
           else setLegacyOutput((text2) => (result.reset ? "" : text2) + decoder.decode(chunk, { stream: true }));
@@ -181478,6 +181518,7 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
         failures += 1;
         if (failures >= 3 && !disposed) {
           sessionRef.current = "";
+          if (readAuthLink) setAntigravityLink("");
           setStatus("error");
           setError(String(cause && (cause.message || cause.code) || "\u7EC8\u7AEF\u8F93\u51FA\u8BFB\u53D6\u5931\u8D25"));
         }
@@ -181677,6 +181718,15 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
       }
     };
   }, [device, cwd2, initialSessionId]);
+  const openAntigravityLink = async () => {
+    if (!authPaneActive.current || !sessionRef.current || !antigravityLink) return;
+    try {
+      if (typeof window.tetherApp?.openExternal === "function") await window.tetherApp.openExternal(antigravityLink);
+      else window.open(antigravityLink, "_blank", "noopener,noreferrer");
+    } catch (_2) {
+      setError("\u65E0\u6CD5\u6253\u5F00\u7F51\u9875\uFF0C\u8BF7\u4ECE\u7EC8\u7AEF\u590D\u5236\u767B\u5F55\u94FE\u63A5\u3002");
+    }
+  };
   const sendLegacy = async (event) => {
     event.preventDefault();
     const current2 = sessionRef.current;
@@ -181832,6 +181882,12 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
         title: cwd2,
         style: { flex: "1 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 11, color: palette.mute }
       }, cwd2 || ""),
+      active2 && status2 === "ready" && antigravityLink ? h3("button", {
+        type: "button",
+        className: "tether-hover",
+        onClick: () => void openAntigravityLink(),
+        style: { ...iconButton, width: "auto", padding: "0 8px", color: palette.ink, fontSize: 11.5 }
+      }, antigravityBrowserLogin === "local_cli" ? "\u91CD\u65B0\u6253\u5F00\u9A8C\u8BC1\u7F51\u9875" : "\u6253\u5F00\u9A8C\u8BC1\u7F51\u9875") : null,
       h3("span", { title: statusLabel, "aria-label": statusLabel, style: { width: 6, height: 6, borderRadius: 99, background: dot, flex: "0 0 auto" } }),
       initialHerdrAgentType ? h3("button", {
         type: "button",
@@ -184456,7 +184512,8 @@ var NODE_CLI_FIELDS = {
   open: ["agentId", "cwd", "folderId"],
   reopen: ["terminalId", "folderId"],
   bind_antigravity: ["path"],
-  bind_cli: ["agentId", "path"]
+  bind_cli: ["agentId", "path"],
+  antigravity_login: []
 };
 function isTargetExecutablePath(path) {
   return typeof path === "string" && path.length <= 4096 && !path.includes("\0") && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path);
@@ -185494,6 +185551,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
   };
   const closePane = (key) => {
     if (key === "codeg:home") return;
+    panes.find((pane) => pane.key === key)?.onClosed?.();
     setPanes((current2) => {
       const next2 = current2.filter((item) => item.key !== key);
       setActivePane((active2) => active2 === key ? (next2[next2.length - 1] || {}).key || "" : active2);
@@ -185501,7 +185559,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       return next2;
     });
   };
-  const openTerminal = (agent2, cwd3, terminalId) => {
+  const openTerminal = (agent2, cwd3, terminalId, onClosed, antigravityBrowserLogin) => {
     const project = (cwd3 || "").replace(/\\/g, "/").replace(/\/+$/, "");
     addPane({
       key: terminalId ? "node-pty:" + device + ":" + terminalId : "term:" + device + ":" + agent2.id + ":" + project,
@@ -185513,7 +185571,9 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       title: agent2.name,
       icon: agent2.icon,
       color: agent2.color,
-      dark: true
+      dark: true,
+      onClosed,
+      antigravityBrowserLogin
     });
   };
   const openHerdr = () => {
@@ -185858,38 +185918,54 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
           await postToTarget(base + "agents_antigravity_cli_path", { path }, pinnedBase);
           if (!current2()) return;
           data = { saved: true };
-        } else if (nodeCli && command === "open") {
-          const agent2 = cliProjectionRevision === revision && cliProjectionBase === pinnedBase ? cliProjection.get(safeArgs.agentId) : void 0;
+        } else if (nodeCli && (command === "open" || command === "antigravity_login")) {
+          const login = command === "antigravity_login";
+          const agentId = login ? "antigravity" : safeArgs.agentId;
+          const agent2 = cliProjectionRevision === revision && cliProjectionBase === pinnedBase ? cliProjection.get(agentId) : void 0;
           const { cwd: cwd3, folderId } = safeArgs;
-          if (!agent2?.available || typeof cwd3 !== "string" || !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(cwd3) || cwd3.length > 4096 || cwd3.includes("\0") || !Number.isSafeInteger(folderId) || folderId <= 0) {
-            throw new Error("\u76EE\u6807 CLI \u4E0D\u53EF\u7528\uFF0C\u6216\u672A\u9009\u5B9A\u9879\u76EE\u3002");
+          if (!agent2?.available || login && !agent2.antigravity?.cli_path) {
+            throw new Error("\u76EE\u6807 CLI \u4E0D\u53EF\u7528\u3002");
+          }
+          if (!login && (!isTargetExecutablePath(cwd3) || !Number.isSafeInteger(folderId) || folderId <= 0)) {
+            throw new Error("\u8BF7\u5148\u9009\u62E9\u76EE\u6807\u9879\u76EE\u3002");
           }
           const capabilities2 = await postToTarget(base + "terminal_shells", {}, pinnedBase);
           if (!current2()) return;
-          if (capabilities2?.project_terminal_node_pty !== 1) {
-            throw new Error("\u8BF7\u66F4\u65B0\u76EE\u6807 Node\uFF0C\u6216\u4ECE\u539F\u751F CLI \u76EE\u5F55\u6253\u5F00\u3002");
+          if (login ? capabilities2?.antigravity_terminal_login !== 1 : capabilities2?.project_terminal_node_pty !== 1) {
+            throw new Error(login ? "\u8BF7\u66F4\u65B0\u76EE\u6807 Node \u540E\u91CD\u65B0\u6253\u5F00\u767B\u5F55\u3002" : "\u8BF7\u66F4\u65B0\u76EE\u6807 Node\uFF0C\u6216\u4ECE\u539F\u751F CLI \u76EE\u5F55\u6253\u5F00\u3002");
           }
-          const session2 = await postToTarget(base + "terminal_start", { agent: agent2.id, cwd: cwd3, cols: 100, rows: 30 }, pinnedBase);
+          const desktopLocal = host?.kind === "app" && device === localDevice;
+          const session2 = await postToTarget(base + "terminal_start", {
+            agent: agent2.id,
+            cols: 100,
+            rows: 30,
+            ...login ? { agent_login: desktopLocal ? "google-local" : "google" } : { cwd: cwd3 }
+          }, pinnedBase);
           const terminalId = session2?.session_id;
           if (typeof terminalId !== "string" || !/^[0-9a-f]{24}$/.test(terminalId)) {
             throw new Error("\u76EE\u6807 Node \u672A\u8FD4\u56DE\u6709\u6548\u7684 CLI \u4F1A\u8BDD\u3002");
           }
+          const stop2 = () => postToTarget(base + "terminal_stop", { session_id: terminalId }, pinnedBase).catch(() => {
+          });
           try {
-            if (!current2() || session2.pty !== true) throw new Error("\u76EE\u6807 CLI \u672A\u63D0\u4F9B\u9879\u76EE\u4EA4\u4E92\u7EC8\u7AEF\u3002");
-            await postToTarget(base + "terminal_project_index", {
-              action: "put",
-              terminal_id: terminalId,
-              folder_id: folderId,
-              title: agent2.name,
-              kind: "node-pty"
-            }, pinnedBase);
+            if (!current2() || session2.pty !== true) throw new Error("\u76EE\u6807 CLI \u672A\u63D0\u4F9B\u4EA4\u4E92\u7EC8\u7AEF\u3002");
+            if (!login) {
+              await postToTarget(base + "terminal_project_index", {
+                action: "put",
+                terminal_id: terminalId,
+                folder_id: folderId,
+                title: agent2.name,
+                kind: "node-pty"
+              }, pinnedBase);
+            }
           } catch (error) {
-            await postToTarget(base + "terminal_stop", { session_id: terminalId }, pinnedBase).catch(() => {
-            });
+            await stop2();
             throw error;
           }
           if (!current2()) return;
-          openTerminal(agent2, cwd3, terminalId);
+          if (login) {
+            openTerminal({ ...agent2, name: "Antigravity \u767B\u5F55" }, "", terminalId, () => void stop2(), session2.browser_mode);
+          } else openTerminal(agent2, cwd3, terminalId);
           data = { terminalId };
         } else if (nodeCli) {
           const { terminalId, folderId } = safeArgs;
@@ -186011,7 +186087,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       element.removeEventListener(navigationEvent, onNavigation);
       sender.removeEventListener(messageEvent, onMessage);
     };
-  }, [codegEndpoint, codegOpenRevisionValue, codegPane, device, host, isCurrentTarget]);
+  }, [codegEndpoint, codegOpenRevisionValue, codegPane, device, host, isCurrentTarget, localDevice]);
   const getAgentsRuntime = (target, allowRetry = false, statusOnly = false) => {
     const requestKey = target + (statusOnly ? ":status" : ":init");
     if (runtimeRequests.current.has(requestKey)) return runtimeRequests.current.get(requestKey);
@@ -186919,6 +186995,8 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     initialShell: pane.shell || "",
     initialHerdrProject: pane.herdrProject || false,
     initialSessionId: pane.terminalId || "",
+    antigravityBrowserLogin: pane.antigravityBrowserLogin,
+    active: isActive && isCurrentTarget && workspaceOpen && activePane === pane.key,
     initialHerdrAgentType: pane.herdrAgentType || "",
     initialRuntimeAgentType: pane.runtimeAgentType || "",
     initialCommand: pane.initialCommand || "",

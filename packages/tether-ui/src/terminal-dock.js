@@ -14,6 +14,45 @@ function terminalBytes(data) {
   return bytes
 }
 
+const ANTIGRAVITY_LOGIN_PROMPT = 'Open this link in a browser to log in with Google:'
+const ANTIGRAVITY_REDIRECT = 'https://antigravity.google/oauth-callback'
+
+export function antigravityLoginLinkReader() {
+  const decoder = new TextDecoder()
+  let tail = ''
+  return (chunk, reset = false) => {
+    if (reset) {
+      decoder.decode()
+      tail = ''
+    }
+    const lines = (tail + decoder.decode(chunk, { stream: true })).split('\n')
+    tail = lines.pop() || ''
+    if (tail.length > 8192) tail = ''
+    let link = ''
+    for (const line of lines) {
+      let candidate = line.replace(/\x1b\[[0-9;]*m/g, '').trim()
+      if (candidate.startsWith(ANTIGRAVITY_LOGIN_PROMPT)) {
+        candidate = candidate.slice(ANTIGRAVITY_LOGIN_PROMPT.length).trim()
+      }
+      if (candidate.length > 8192 || !/^https:\/\/accounts\.google\.com\/[^\s\x00-\x1f\x7f]+$/.test(candidate)) continue
+      try {
+        const url = new URL(candidate)
+        if (url.origin === 'https://accounts.google.com'
+            && ['/o/oauth2/auth', '/o/oauth2/v2/auth'].includes(url.pathname)
+            && !url.username && !url.password && !url.hash
+            && url.searchParams.getAll('redirect_uri').length === 1
+            && url.searchParams.get('redirect_uri') === ANTIGRAVITY_REDIRECT
+            && url.searchParams.getAll('state').length === 1 && url.searchParams.get('state')
+            && url.searchParams.getAll('scope').length === 1 && url.searchParams.get('scope')
+            && url.searchParams.getAll('response_type').length === 1 && url.searchParams.get('response_type') === 'code'
+            && url.searchParams.getAll('client_id').length === 1
+            && /^[\w-]+\.apps\.googleusercontent\.com$/.test(url.searchParams.get('client_id') || '')) link = url.href
+      } catch (_) { /* Incomplete or invalid authorization URL. */ }
+    }
+    return link
+  }
+}
+
 const TERM_FONT = '"Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace'
 
 const LIGHT_THEME = {
@@ -47,7 +86,7 @@ export function requireManagedHerdr(catalog) {
   throw error
 }
 
-export function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialSessionId = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, onHeight, onClose }) {
+export function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialSessionId = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, antigravityBrowserLogin, active = true, onHeight, onClose }) {
   const h = React.createElement
   const { TetherMenu } = React.useMemo(() => createUiOverlays(React, {
     createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
@@ -68,6 +107,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
   const [splittingHerdr, setSplittingHerdr] = React.useState(false)
   const [legacyOutput, setLegacyOutput] = React.useState('')
   const [legacyInput, setLegacyInput] = React.useState('')
+  const [antigravityLink, setAntigravityLink] = React.useState('')
   const [dark, setDark] = React.useState(isDarkTheme)
   const useDark = themeMode === 'dark' || dark
   const hostRef = React.useRef(null)
@@ -78,6 +118,8 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
   const ptyRef = React.useRef(true)
   const deviceRef = React.useRef(device)
   const postRef = React.useRef(post)
+  const authPaneActive = React.useRef(false)
+  authPaneActive.current = !!antigravityBrowserLogin && active
   const actionsRef = React.useRef({ restart: () => {}, changeShell: () => {}, splitHerdr: () => {}, stop: () => {} })
   deviceRef.current = device
   shellRef.current = shell
@@ -97,6 +139,10 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
   }, [dark])
 
   React.useEffect(() => {
+    if (!active) setAntigravityLink('')
+  }, [active])
+
+  React.useEffect(() => {
     if (!runtime || !hostRef.current) {
       setStatus('error')
       setError('当前宿主不支持交互终端')
@@ -112,6 +158,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
     let resizeTimer = null
     let timer = null
     const decoder = new TextDecoder()
+    const readAuthLink = antigravityBrowserLogin ? antigravityLoginLinkReader() : null
 
     const term = new runtime.Terminal({
       cursorBlink: true,
@@ -233,10 +280,16 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
       inFlight = true
       try {
         const result = await postRef.current(url('terminal_poll'), { session_id: current, since })
-        if (disposed || !result) return
+        if (disposed || !result || sessionRef.current !== current) return
         failures = 0
         since = Number(result.next) || since
         const chunk = terminalBytes(result.data)
+        if (readAuthLink) {
+          const link = authPaneActive.current && !result.closed
+            ? readAuthLink(chunk, result.reset)
+            : readAuthLink(undefined, true)
+          if (link || result.reset || result.closed) setAntigravityLink(link)
+        }
         if (chunk.length) {
           if (ptyRef.current) term.write(chunk)
           else setLegacyOutput((text) => (result.reset ? '' : text) + decoder.decode(chunk, { stream: true }))
@@ -252,6 +305,7 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
         failures += 1
         if (failures >= 3 && !disposed) {
           sessionRef.current = ''
+          if (readAuthLink) setAntigravityLink('')
           setStatus('error')
           setError(String((cause && (cause.message || cause.code)) || '终端输出读取失败'))
         }
@@ -441,6 +495,16 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
     }
   }, [device, cwd, initialSessionId])
 
+  const openAntigravityLink = async () => {
+    if (!authPaneActive.current || !sessionRef.current || !antigravityLink) return
+    try {
+      if (typeof window.tetherApp?.openExternal === 'function') await window.tetherApp.openExternal(antigravityLink)
+      else window.open(antigravityLink, '_blank', 'noopener,noreferrer')
+    } catch (_) {
+      setError('无法打开网页，请从终端复制登录链接。')
+    }
+  }
+
   const sendLegacy = async (event) => {
     event.preventDefault()
     const current = sessionRef.current
@@ -554,6 +618,11 @@ export function createTerminalDock({ React, Glyph, post, C, device, cwd, height 
         title: cwd,
         style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11, color: palette.mute }
       }, cwd || ''),
+      active && status === 'ready' && antigravityLink ? h('button', {
+        type: 'button', className: 'tether-hover',
+        onClick: () => void openAntigravityLink(),
+        style: { ...iconButton, width: 'auto', padding: '0 8px', color: palette.ink, fontSize: 11.5 }
+      }, antigravityBrowserLogin === 'local_cli' ? '重新打开验证网页' : '打开验证网页') : null,
       h('span', { title: statusLabel, 'aria-label': statusLabel, style: { width: 6, height: 6, borderRadius: 99, background: dot, flex: '0 0 auto' } }),
       initialHerdrAgentType ? h('button', {
         type: 'button', title: '新建 CodeG Agent 窗格（Herdr 原生 Agent 设置未接入）',

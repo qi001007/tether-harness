@@ -8,7 +8,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .codex_accounts import CodexAppServer, CodexCliMissing, resolve_codex_command
+from .antigravity import antigravity_account_state
+from .codex_accounts import CodexAppServer, CodexCliMissing, codex_command_override, resolve_codex_command
 from .dsh_rpc import DshRpcError
 from .gemini_credentials import gemini_key_configured
 
@@ -67,6 +68,13 @@ def read_agent_account(service: Any, requested: Any) -> dict[str, Any]:
     node_id = NODE_IDS.get(requested, requested)
     codeg_id = CODEG_IDS.get(node_id, node_id)
     node = next((item for item in service.agents.catalog()["agents"] if item["id"] == node_id), {})
+    if node_id == "antigravity":
+        executable = node.get("antigravity", {}).get("cli_path")
+        installed = bool(node.get("available") and executable)
+        env = {**service._terminal_node_env(), **(node.get("env") or {})} if installed else {}
+        state = antigravity_account_state(executable, service.workspace, env) if installed else "not_installed"
+        return {"agent_id": requested, "codeg_agent_type": None, "state": state,
+                "login_mode": "antigravity", "installed": installed}
     runtime = service.agents_runtime
     runtime_state = runtime._read_state()
     port, token = runtime_state.get("port"), runtime_state.get("token")
@@ -89,7 +97,7 @@ def read_agent_account(service: Any, requested: Any) -> dict[str, Any]:
     codex_command = None
     if node_id == "codex":
         try:
-            codex_command = resolve_codex_command(str(node.get("command") or ""))
+            codex_command = resolve_codex_command(codex_command_override(node))
         except CodexCliMissing:
             pass
         installed = codex_command is not None

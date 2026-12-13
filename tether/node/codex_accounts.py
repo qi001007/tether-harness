@@ -6,10 +6,13 @@ import base64
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +26,71 @@ class CodexCliMissing(RuntimeError):
     pass
 
 
+def codex_command_override(record: dict[str, Any]) -> str:
+    return str(record.get("command") or "") if record.get("source") == "overridden" else ""
+
+
+def _desktop_codex_binaries() -> list[Path]:
+    if os.name == "nt":
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        root = local / "OpenAI/Codex/bin"
+        return [path for path in root.glob("*/codex.exe")
+                if re.fullmatch(r"[0-9a-f]{8,64}", path.parent.name, re.IGNORECASE)
+                and path.resolve().is_relative_to(root.resolve())]
+    if sys.platform == "darwin":
+        return [root / "Codex.app/Contents/Resources/codex"
+                for root in (Path.home() / "Applications", Path("/Applications"))]
+    return []
+
+
+@lru_cache(maxsize=16)
+def _codex_version(path: Path, modified_ns: int, size: int) -> tuple[int, ...]:
+    try:
+        result = subprocess.run(
+            [path, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace",
+            creationflags=CREATE_NO_WINDOW, timeout=2, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    version = re.fullmatch(r"codex-cli (\d+)\.(\d+)\.(\d+)([-+][\w.-]+)?", result.stdout.strip())
+    if not version:
+        return ()
+    return (*map(int, version.groups()[:3]), int(not (version[4] or "").startswith("-")))
+
+
+def _installed_codex_version(path: Path) -> tuple[int, ...]:
+    if os.name == "nt" and path.suffix.lower() != ".exe":
+        return ()
+    try:
+        stat = path.stat()
+    except OSError:
+        return ()
+    return _codex_version(path, stat.st_mtime_ns, stat.st_size)
+
+
+def _newest_installed_codex(command: Path | None) -> Path | None:
+    desktop = [path for path in _desktop_codex_binaries() if path.is_file()]
+    if not desktop:
+        return command
+    if command is not None and command.is_absolute():
+        best_version = _installed_codex_version(command)
+    else:
+        best_version = ()
+    for candidate in desktop:
+        version = _installed_codex_version(candidate)
+        if version > best_version:
+            command, best_version = candidate, version
+    return command
+
+
 def resolve_codex_command(executable: str = "") -> list[str]:
-    selection = os.environ.get("TETHER_CODEX_COMMAND") or executable
+    """Preserve an explicit CLI. For automatic selection, use the newest installed Codex."""
+    selection = os.environ.get("CODEX_PATH") or os.environ.get("TETHER_CODEX_COMMAND") or executable
     found = shutil.which(selection or "codex")
     if not found and selection and Path(selection).is_absolute() and Path(selection).is_file():
         found = selection
-    if not found and not selection and os.name != "nt":
+    if not found and not selection:
         found = resolve_agent_executable("codex")
     if not found and not selection and os.name == "nt":
         for candidate in (
@@ -38,18 +100,18 @@ def resolve_codex_command(executable: str = "") -> list[str]:
             if candidate.is_file():
                 found = str(candidate)
                 break
-    if not found:
-        raise CodexCliMissing("codex is not installed on this node")
-    path = Path(found)
-    if os.name == "nt" and path.suffix.lower() in (".cmd", ".bat"):
+    path = Path(found) if found else None
+    if path and os.name == "nt" and path.suffix.lower() in (".cmd", ".bat"):
         prefix = path.parent
         candidates = [
             prefix / "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
             prefix / "node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
         ]
-        for candidate in candidates:
-            if candidate.is_file():
-                return [str(candidate)]
+        path = next((candidate for candidate in candidates if candidate.is_file()), path)
+    if not selection:
+        path = _newest_installed_codex(path)
+    if not path:
+        raise CodexCliMissing("codex is not installed on this node")
     return [str(path)]
 
 

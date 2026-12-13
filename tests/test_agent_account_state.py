@@ -1,8 +1,9 @@
+import json
 from types import SimpleNamespace
 
 import pytest
 
-from tether.node import agent_account_state
+from tether.node import agent_account_state, antigravity
 from tether.node.agent_registry import BUILTINS
 
 
@@ -74,6 +75,37 @@ def test_cursor_requires_live_provider_verification(tmp_path, verified, expected
     report = agent_account_state.read_agent_account(service, "cursor")
     assert report["state"] == expected
     assert "private-demo" not in str(report)
+
+
+@pytest.mark.parametrize("response,env,expected", [
+    ({"error": {"code": -32000, "message": "Authentication required"}}, {}, "logged_out"),
+    ({"result": {"sessions": [{"title": "private-demo"}]}}, {}, "logged_in"),
+    ({"result": {"sessions": []}}, {"GEMINI_API_KEY": "private-demo"}, "configured"),
+    ({"error": {"code": -32000, "message": "Other service error"}}, {}, "unknown"),
+])
+def test_antigravity_checks_real_cli_account_without_returning_session_data(
+    tmp_path, monkeypatch, response, env, expected,
+):
+    service = fixture(tmp_path, node=("antigravity",))
+    service._terminal_node_env = lambda: {}
+    executable = str(tmp_path / "agy.exe")
+    row = next(item for item in service.agents.catalog()["agents"] if item["id"] == "antigravity")
+    row.update(antigravity={"cli_path": executable}, env=env)
+
+    def run(argv, **kwargs):
+        assert argv == [executable, "acp", "--disable-telemetry", "--log-file", antigravity.os.devnull]
+        assert kwargs["env"] == env
+        requests = [json.loads(line) for line in kwargs["input"].splitlines()]
+        assert [request["method"] for request in requests] == ["initialize", "session/list"]
+        assert requests[1]["params"] == {"cwd": str(tmp_path)}
+        return SimpleNamespace(stdout=json.dumps({"id": 2, **response}))
+
+    monkeypatch.setattr(antigravity.subprocess, "run", run)
+    report = agent_account_state.read_agent_account(service, "antigravity")
+    assert report["login_mode"] == "antigravity"
+    assert report["state"] == expected
+    assert "private-demo" not in str(report)
+    assert service.calls == []
 
 
 def test_installation_is_not_login_and_codex_api_key_is_only_configured(tmp_path, monkeypatch):

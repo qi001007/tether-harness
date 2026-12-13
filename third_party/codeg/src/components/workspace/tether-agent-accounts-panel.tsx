@@ -30,6 +30,8 @@ import {
   type TetherAccountsListResult,
   type TargetAgentAccountStatus,
 } from "@/lib/tether-agent-accounts"
+import { onNativeDshGuestActivity } from "@/lib/native-dsh"
+import { openNodeAntigravityLogin } from "@/lib/tether-node-cli"
 import type { AgentType } from "@/lib/types"
 import { requestAgentConfiguration } from "@/lib/tether-settings-routing"
 import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
@@ -89,6 +91,7 @@ function quotaToneClass(percent: number): string {
 type AccountPanelProps = {
   agentType: AgentType
   hostBridgeReady: boolean
+  targetAntigravityCliReady?: boolean
   loadingFallback?: ReactNode
   onSwitchState?: (state: "pending" | "ready" | "failed") => void
 }
@@ -96,15 +99,18 @@ type AccountPanelProps = {
 export function TetherAgentAccountsPanel(props: AccountPanelProps) {
   if (props.agentType === "qoder") return props.hostBridgeReady ? <QoderAccountPanel /> : null
   if (props.agentType === "codex") return <AgentProfilesPanel {...props} />
-  return props.hostBridgeReady ? <TargetAccountPanel key={props.agentType} agentType={props.agentType} /> : null
+  return props.hostBridgeReady || props.targetAntigravityCliReady !== undefined
+    ? <TargetAccountPanel key={props.agentType} {...props} /> : null
 }
 
-function TargetAccountPanel({ agentType }: { agentType: AgentType }) {
+function TargetAccountPanel({ agentType, hostBridgeReady, targetAntigravityCliReady }: AccountPanelProps) {
   const zh = useLocale().toLowerCase().startsWith("zh")
   const [account, setAccount] = useState<TargetAgentAccountStatus | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(hostBridgeReady)
+  const [openingLogin, setOpeningLogin] = useState(false)
   const active = useRef(false)
   const refresh = useCallback(async () => {
+    if (!hostBridgeReady) return
     setLoading(true)
     try {
       const state = await requestTetherAgentAccounts<TargetAgentAccountStatus>("target_status", { agent: agentType })
@@ -114,13 +120,40 @@ function TargetAccountPanel({ agentType }: { agentType: AgentType }) {
     } finally {
       if (active.current) setLoading(false)
     }
-  }, [agentType])
+  }, [agentType, hostBridgeReady])
   useEffect(() => {
     active.current = true
     void refresh()
     return () => { active.current = false }
   }, [refresh])
+  // A terminal or another workspace can complete sign-in while this panel stays mounted.
+  useEffect(() => {
+    if (!hostBridgeReady) return
+    let away = false
+    return onNativeDshGuestActivity((visible) => {
+      if (visible && away) void refresh()
+      away = !visible
+    })
+  }, [hostBridgeReady, refresh])
+  const targetAntigravity = targetAntigravityCliReady !== undefined
+  const state = targetAntigravity && account?.login_mode !== "antigravity"
+    ? targetAntigravityCliReady ? "unknown" : "not_installed"
+    : account?.state ?? "unknown"
   const provider = account?.login_mode === "provider_settings" && account.codeg_agent_type === agentType
+  const canSignIn = targetAntigravityCliReady && state !== "logged_in"
+
+  const openGoogleLogin = async () => {
+    setOpeningLogin(true)
+    try {
+      await openNodeAntigravityLogin()
+    } catch (error) {
+      toast.error(zh ? "无法打开 Antigravity 登录终端" : "Could not open the Antigravity sign-in terminal", {
+        description: error instanceof Error ? error.message : undefined,
+      })
+    } finally {
+      if (active.current) setOpeningLogin(false)
+    }
+  }
   const labels = {
     logged_in: zh ? "已登录" : "Signed in",
     logged_out: zh ? "未登录" : "Signed out",
@@ -131,10 +164,15 @@ function TargetAccountPanel({ agentType }: { agentType: AgentType }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border tether-agent-detail-card bg-background/60 p-3 text-xs">
       <span role="status">
-        {loading ? zh ? "检测中…" : "Checking…" : account ? labels[account.state] : labels.unknown}
+        {loading ? zh ? "检测中…" : "Checking…" : labels[state]}
       </span>
       <div className="flex items-center gap-1">
-        {provider ? (
+        {targetAntigravity ? canSignIn && (
+          <Button type="button" variant="outline" size="sm" disabled={openingLogin} onClick={() => void openGoogleLogin()}>
+            {openingLogin && <Loader2 className="size-3.5 animate-spin" />}
+            {zh ? "Google 登录" : "Sign in with Google"}
+          </Button>
+        ) : provider ? (
           <Button type="button" variant="outline" size="sm" onClick={() => requestAgentConfiguration(agentType)}>
             {zh ? "账号设置" : "Account settings"}
           </Button>
@@ -143,11 +181,16 @@ function TargetAccountPanel({ agentType }: { agentType: AgentType }) {
         ) : account?.login_mode === "vendor" && account.installed ? (
           <span className="text-muted-foreground">{zh ? "使用目标 Agent 的官方登录" : "Use the target agent's sign-in"}</span>
         ) : null}
-        <Button type="button" variant="ghost" size="icon-xs" disabled={loading} onClick={() => void refresh()}
-          aria-label={zh ? "刷新账号状态" : "Refresh account status"}>
-          <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-        </Button>
+        {hostBridgeReady && (
+          <Button type="button" variant="ghost" size="icon-xs" disabled={loading} onClick={() => void refresh()}
+            aria-label={zh ? "刷新账号状态" : "Refresh account status"}>
+            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+          </Button>
+        )}
       </div>
+      {canSignIn && <p className="basis-full text-muted-foreground">
+        {zh ? "在登录终端打开 Google 验证页，填回授权码。返回这里会自动检查。" : "Open Google in the sign-in terminal and paste the code there. Status refreshes on return."}
+      </p>}
     </div>
   )
 }
@@ -226,6 +269,7 @@ function AgentProfilesPanel({
     if (!login || login.status !== "pending" || !login.loginId) return
     const loginId = login.loginId
     let reading = false
+    let missedChecks = 0
     const timer = setInterval(() => {
       if (reading || pendingLogin.current !== loginId) return
       reading = true
@@ -235,11 +279,12 @@ function AgentProfilesPanel({
       )
         .then((status) => {
           if (!mountedRef.current || pendingLogin.current !== loginId || !status) return
+          missedChecks = 0
           if (status.status !== "pending") pendingLogin.current = ""
           if (status.status === "success") {
             setLogin(null)
-            toast.success(zh ? "账号已添加" : "Account added")
-            void loadAccounts(true)
+            toast.success(zh ? "登录已保存，请选择「使用此登录」以启用" : "Sign-in saved. Select Use this login to activate it.")
+            void loadAccounts(false)
           } else if (status.status !== "pending") {
             setLogin(null)
             if (status.status !== "cancelled") setError(status.error || (zh ? "目标 Codex 未完成登录，可重新选择登录方式。" : "Target sign-in did not complete. Choose a sign-in method to retry."))
@@ -247,6 +292,8 @@ function AgentProfilesPanel({
         })
         .catch((err) => {
           if (!mountedRef.current || pendingLogin.current !== loginId) return
+          // A missed status response does not mean the user cancelled authorization.
+          if (++missedChecks < 3) return
           pendingLogin.current = ""
           void requestTetherAgentAccounts("login_cancel", { loginId }).catch(() => {})
           setLogin(null)
@@ -563,7 +610,9 @@ function AgentProfilesPanel({
                         className="text-primary"
                       >
                         <Check className="size-3" />
-                        {zh ? "切换" : "Switch"}
+                        {profile.pendingActivation
+                          ? (zh ? "使用此登录" : "Use this login")
+                          : (zh ? "切换" : "Switch")}
                       </Button>
                     )}
                     <Button

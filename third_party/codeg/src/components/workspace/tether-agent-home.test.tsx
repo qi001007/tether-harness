@@ -1203,6 +1203,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       renderHome("en")
       expect(await screen.findByText(path)).toBeInTheDocument()
       expect(screen.getByText("CLI installed")).toBeInTheDocument()
+      expect(screen.getByTitle("CLI installed · Structured sessions unavailable")).toHaveTextContent("CLI only")
       expect(screen.getByRole("button", { name: "Select agy executable" })).toBeEnabled()
       expect(screen.queryByRole("button", { name: /^Install$/ })).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole("button", { name: /^Terminal$/ }))
@@ -1210,6 +1211,11 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
         agentId: "antigravity", cwd: mocks.project.path, folderId: mocks.project.id,
       })
       expect(mocks.openTerminalTab).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole("tab", { name: "Auth & Models" }))
+      expect(screen.queryByTestId("inline-antigravity-config")).not.toBeInTheDocument()
+      expect(screen.getByText("Sign-in unverified")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" }))
+      expect(calls).toHaveBeenCalledWith("antigravity_login", {})
     } finally {
       mocks.agent = previousAgent
       window.sessionStorage.removeItem("tether_embedded_host")

@@ -4,7 +4,7 @@ import test from 'node:test'
 import { createAgentsPage, readCodegEditorPreferences } from '../packages/tether-ui/src/agents-page.js'
 import { AgentCatalogView } from '../packages/tether-ui/src/agent-catalog.js'
 import { AgentAccountsPanel } from '../packages/tether-ui/src/agent-accounts-panel.js'
-import { createTerminalDock } from '../packages/tether-ui/src/terminal-dock.js'
+import { antigravityLoginLinkReader, createTerminalDock } from '../packages/tether-ui/src/terminal-dock.js'
 import { resolveCliPickerAddress, TetherFolderPickDialog } from '../packages/tether-ui/src/tether-folder-pick-dialog.js'
 
 function hookRenderer(executeGuest = () => undefined, Root = createAgentsPage) {
@@ -142,14 +142,14 @@ function findButton(node, label) {
   return findButton(node.children || [], label)
 }
 
-function findElement(node, type) {
+function findElement(node, type, match) {
   if (Array.isArray(node)) {
-    for (const child of node) { const found = findElement(child, type); if (found) return found }
+    for (const child of node) { const found = findElement(child, type, match); if (found) return found }
     return null
   }
   if (!node || typeof node !== 'object') return null
-  if (node.type === type) return node
-  return findElement(node.children || [], type)
+  if (node.type === type && (!match || match(node))) return node
+  return findElement(node.children || [], type, match)
 }
 
 function pageProps(React, open, calls, options = {}) {
@@ -316,15 +316,22 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
   const calls = { catalog: 0, open: 0, dsh: 0 }
   const seen = []
   const terminalId = 'abcdef123456abcdef123456'
+  const loginTerminalId = '123456abcdef123456abcdef'
   const projectTerminals = []
   let preboundAntigravity = false
+  let agyLoginSupported = false
   const props = pageProps(renderer.React, async (targetId, serviceId) => ({
     targetId, serviceId, endpoint: 'https://target-a.example.test/',
     partition: 'persist:codeg-target-a', managedBootstrap: true,
   }), calls, { post: async (url, body, base) => {
     if (base) seen.push({ url, body, base })
-    if (url.endsWith('/terminal_shells')) return { project_terminal_node_pty: 1, shells: [] }
-    if (url.endsWith('/terminal_start')) return { session_id: terminalId, pty: true }
+    if (url.endsWith('/terminal_shells')) {
+      return { project_terminal_node_pty: 1, antigravity_terminal_login: Number(agyLoginSupported), shells: [] }
+    }
+    if (url.endsWith('/terminal_start')) {
+      return body.agent_login ? { session_id: loginTerminalId, pty: true, browser_mode: 'manual' }
+        : { session_id: terminalId, pty: true }
+    }
     if (url.endsWith('/terminal_project_index')) {
       if (body.action === 'put') {
         const { terminal_id, folder_id, title, kind } = body
@@ -425,6 +432,56 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
   assert.equal(terminal.props.initialCommand, '')
   assert.equal(terminal.props.device, 'target-a')
   assert.equal(terminal.props.cwd, '/project')
+
+  send('agy-login-unsupported', 'antigravity_login', {})
+  await flushHerdr()
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  assert.equal(seen.filter((entry) => entry.url.endsWith('/terminal_start')).length, 1)
+  agyLoginSupported = true
+  send('agy-login', 'antigravity_login', { agentId: 'team-cli', cwd: '/ignored', command: 'ignored' })
+  await flushHerdr()
+  assert.deepEqual(seen.at(-1), {
+    url: '/api/devices/target-a/fs/terminal_start', base: 'https://controller.example.test',
+    body: { agent: 'antigravity', agent_login: 'google-local', cols: 100, rows: 30 },
+  })
+  assert.deepEqual(guest.sent.at(-1), ['tether:node-cli-catalog-reply', {
+    id: 'agy-login', ok: true, data: { terminalId: loginTerminalId },
+  }])
+  assert.equal(projectTerminals.length, 1)
+  const login = findElement(await renderer.render(props), createTerminalDock,
+    (element) => element.props.initialSessionId === loginTerminalId)
+  assert.equal(login?.props.label, 'Antigravity 登录')
+  assert.equal(login.props.antigravityBrowserLogin, 'manual')
+  assert.equal(login.props.active, true)
+  login.props.onClose()
+  assert.deepEqual(seen.at(-1), {
+    url: '/api/devices/target-a/fs/terminal_stop', base: 'https://controller.example.test',
+    body: { session_id: loginTerminalId },
+  })
+})
+
+test('the Antigravity login terminal reads only a full, approved OAuth URL', () => {
+  const encode = (text) => new TextEncoder().encode(text)
+  const read = antigravityLoginLinkReader()
+  const url = new URL('https://accounts.google.com/o/oauth2/auth')
+  url.search = new URLSearchParams({
+    state: 'fixture-state', response_type: 'code', scope: 'openid',
+    client_id: 'test.apps.googleusercontent.com', redirect_uri: 'https://antigravity.google/oauth-callback',
+  }).toString()
+  const raw = url.href
+  for (const invalid of [
+    raw.replace('accounts.google.com', 'accounts.google.com.invalid.test'),
+    raw.replace('https:', 'http:'),
+    raw.replace('oauth2/auth', 'AccountChooser'),
+    raw.replace('antigravity.google', 'other.invalid'),
+    raw + '&state=other', raw + '#fragment',
+  ]) assert.equal(read(encode(invalid + '\n')), '')
+  assert.equal(read(encode('\x1b[1mOpen this link in a browser to log in with Google:\x1b[0m\r\n')), '')
+  assert.equal(read(encode(raw.slice(0, 70))), '')
+  assert.equal(read(encode(raw.slice(70))), '')
+  assert.equal(read(encode('\r\n')), raw)
+  assert.equal(read(encode(raw.slice(0, 70))), '')
+  assert.equal(read(encode(raw.slice(70) + '\n'), true), '')
 })
 
 test('only a CLI file picker can resolve a pasted target path through the canonical directory', async (t) => {

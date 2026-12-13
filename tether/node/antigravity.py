@@ -1,9 +1,12 @@
 """Locate the target's Google Antigravity CLI, IDE and legacy ACP server."""
 
-from pathlib import Path
+import json
 import os
-from sys import platform
+from pathlib import Path
+import re
 import shutil
+import subprocess
+from sys import platform
 
 
 INSTALL_GUIDE = "https://antigravity.google/docs/cli/tutorial/"
@@ -24,6 +27,60 @@ def _executable(path: str | Path | None) -> str:
 
 def is_antigravity_cli(path: str) -> bool:
     return Path(path).name.casefold() in {"agy", "agy.exe"}
+
+
+def antigravity_login_arguments(executable: str, env: dict[str, str], *, allow_local_browser: bool) -> list[str]:
+    """Use the CLI's browserless sign-in when its help advertises it."""
+    try:
+        help_result = subprocess.run(
+            [executable, "login", "--help"], env=env, stdin=subprocess.DEVNULL,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=5,
+            creationflags=0x08000000 if os.name == "nt" else 0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("无法检查目标 Antigravity CLI 的登录能力。") from None
+    if help_result.returncode == 0 and re.search(r"(?m)^[ \t]*--no-browser(?:\s|$)", help_result.stdout + help_result.stderr):
+        return ["login", "--no-browser"]
+    if allow_local_browser:
+        return ["acp", "--login"]
+    raise ValueError("请更新目标 Antigravity CLI 后再从本机网页登录。")
+
+
+def antigravity_account_state(executable: str, cwd: Path, env: dict[str, str]) -> str:
+    """Check the CLI's cached session with a read-only ACP call."""
+    requests = (
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": 1, "clientCapabilities": {},
+                    "clientInfo": {"name": "Tether", "version": "1"}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "session/list", "params": {"cwd": str(cwd)}},
+    )
+    try:
+        result = subprocess.run(
+            [executable, "acp", "--disable-telemetry", "--log-file", os.devnull],
+            cwd=cwd, env=env, input="".join(json.dumps(request) + "\n" for request in requests),
+            capture_output=True, encoding="utf-8", errors="replace", timeout=5,
+            creationflags=0x08000000 if os.name == "nt" else 0,
+        )
+        for line in result.stdout.splitlines():
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(reply, dict) or reply.get("id") != 2:
+                continue
+            error = reply.get("error")
+            if (isinstance(error, dict) and error.get("code") == -32000
+                    and "authentication required" in str(error.get("message", "")).casefold()):
+                return "logged_out"
+            response = reply.get("result")
+            if isinstance(response, dict) and isinstance(response.get("sessions"), list):
+                if env.get("GEMINI_API_KEY") or env.get("AGY_ADC_AUTH", "").lower() == "true":
+                    return "configured"
+                return "logged_in"
+            break
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return "unknown"
 
 
 def detect_antigravity(selected: str = "", legacy_acp: str = "") -> dict[str, str]:

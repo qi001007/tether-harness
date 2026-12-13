@@ -50,7 +50,7 @@ export function supplementalNodeCliAgents(agents: AcpAgentInfo[], cli: NodeCliAg
 
 const REQUEST = "tether:node-cli-catalog"
 const REPLY = "tether:node-cli-catalog-reply"
-type CliRequest = { id: string; command: "list" | "open" | "reopen" | "bind_antigravity" | "bind_cli"; args: Record<string, string | number | boolean> }
+type CliRequest = { id: string; command: "list" | "open" | "reopen" | "bind_antigravity" | "bind_cli" | "antigravity_login"; args: Record<string, string | number | boolean> }
 type CliReply = { id: string; ok: boolean; data?: unknown; error?: { message?: string } }
 type CliBridge = {
   send: (payload: CliRequest) => void
@@ -132,6 +132,12 @@ export async function openNodeCliTerminal(agentId: string, cwd: string, folderId
   const client = bridge()
   if (!client) throw new Error("Target CLI is unavailable")
   await request(client, "open", { agentId, cwd, folderId })
+}
+
+export async function openNodeAntigravityLogin() {
+  const client = bridge()
+  if (!client) throw new Error("Target CLI is unavailable")
+  await request(client, "antigravity_login", {})
 }
 
 export async function bindNodeAgentCli(agentId: string, path: string) {

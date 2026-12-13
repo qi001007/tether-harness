@@ -46956,6 +46956,45 @@ function terminalBytes(data) {
   return bytes
 }
 
+const ANTIGRAVITY_LOGIN_PROMPT = 'Open this link in a browser to log in with Google:'
+const ANTIGRAVITY_REDIRECT = 'https://antigravity.google/oauth-callback'
+
+function antigravityLoginLinkReader() {
+  const decoder = new TextDecoder()
+  let tail = ''
+  return (chunk, reset = false) => {
+    if (reset) {
+      decoder.decode()
+      tail = ''
+    }
+    const lines = (tail + decoder.decode(chunk, { stream: true })).split('\n')
+    tail = lines.pop() || ''
+    if (tail.length > 8192) tail = ''
+    let link = ''
+    for (const line of lines) {
+      let candidate = line.replace(/\x1b\[[0-9;]*m/g, '').trim()
+      if (candidate.startsWith(ANTIGRAVITY_LOGIN_PROMPT)) {
+        candidate = candidate.slice(ANTIGRAVITY_LOGIN_PROMPT.length).trim()
+      }
+      if (candidate.length > 8192 || !/^https:\/\/accounts\.google\.com\/[^\s\x00-\x1f\x7f]+$/.test(candidate)) continue
+      try {
+        const url = new URL(candidate)
+        if (url.origin === 'https://accounts.google.com'
+            && ['/o/oauth2/auth', '/o/oauth2/v2/auth'].includes(url.pathname)
+            && !url.username && !url.password && !url.hash
+            && url.searchParams.getAll('redirect_uri').length === 1
+            && url.searchParams.get('redirect_uri') === ANTIGRAVITY_REDIRECT
+            && url.searchParams.getAll('state').length === 1 && url.searchParams.get('state')
+            && url.searchParams.getAll('scope').length === 1 && url.searchParams.get('scope')
+            && url.searchParams.getAll('response_type').length === 1 && url.searchParams.get('response_type') === 'code'
+            && url.searchParams.getAll('client_id').length === 1
+            && /^[\w-]+\.apps\.googleusercontent\.com$/.test(url.searchParams.get('client_id') || '')) link = url.href
+      } catch (_) { /* Incomplete or invalid authorization URL. */ }
+    }
+    return link
+  }
+}
+
 const TERM_FONT = '"Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace'
 
 const LIGHT_THEME = {
@@ -46989,7 +47028,7 @@ function requireManagedHerdr(catalog) {
   throw error
 }
 
-function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialSessionId = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, onHeight, onClose }) {
+function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialSessionId = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, antigravityBrowserLogin, active = true, onHeight, onClose }) {
   const h = React.createElement
   const { TetherMenu } = React.useMemo(() => createUiOverlays(React, {
     createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
@@ -47010,6 +47049,7 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
   const [splittingHerdr, setSplittingHerdr] = React.useState(false)
   const [legacyOutput, setLegacyOutput] = React.useState('')
   const [legacyInput, setLegacyInput] = React.useState('')
+  const [antigravityLink, setAntigravityLink] = React.useState('')
   const [dark, setDark] = React.useState(isDarkTheme)
   const useDark = themeMode === 'dark' || dark
   const hostRef = React.useRef(null)
@@ -47020,6 +47060,8 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
   const ptyRef = React.useRef(true)
   const deviceRef = React.useRef(device)
   const postRef = React.useRef(post)
+  const authPaneActive = React.useRef(false)
+  authPaneActive.current = !!antigravityBrowserLogin && active
   const actionsRef = React.useRef({ restart: () => {}, changeShell: () => {}, splitHerdr: () => {}, stop: () => {} })
   deviceRef.current = device
   shellRef.current = shell
@@ -47039,6 +47081,10 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
   }, [dark])
 
   React.useEffect(() => {
+    if (!active) setAntigravityLink('')
+  }, [active])
+
+  React.useEffect(() => {
     if (!runtime || !hostRef.current) {
       setStatus('error')
       setError('当前宿主不支持交互终端')
@@ -47054,6 +47100,7 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
     let resizeTimer = null
     let timer = null
     const decoder = new TextDecoder()
+    const readAuthLink = antigravityBrowserLogin ? antigravityLoginLinkReader() : null
 
     const term = new runtime.Terminal({
       cursorBlink: true,
@@ -47175,10 +47222,16 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
       inFlight = true
       try {
         const result = await postRef.current(url('terminal_poll'), { session_id: current, since })
-        if (disposed || !result) return
+        if (disposed || !result || sessionRef.current !== current) return
         failures = 0
         since = Number(result.next) || since
         const chunk = terminalBytes(result.data)
+        if (readAuthLink) {
+          const link = authPaneActive.current && !result.closed
+            ? readAuthLink(chunk, result.reset)
+            : readAuthLink(undefined, true)
+          if (link || result.reset || result.closed) setAntigravityLink(link)
+        }
         if (chunk.length) {
           if (ptyRef.current) term.write(chunk)
           else setLegacyOutput((text) => (result.reset ? '' : text) + decoder.decode(chunk, { stream: true }))
@@ -47194,6 +47247,7 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
         failures += 1
         if (failures >= 3 && !disposed) {
           sessionRef.current = ''
+          if (readAuthLink) setAntigravityLink('')
           setStatus('error')
           setError(String((cause && (cause.message || cause.code)) || '终端输出读取失败'))
         }
@@ -47383,6 +47437,16 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
     }
   }, [device, cwd, initialSessionId])
 
+  const openAntigravityLink = async () => {
+    if (!authPaneActive.current || !sessionRef.current || !antigravityLink) return
+    try {
+      if (typeof window.tetherApp?.openExternal === 'function') await window.tetherApp.openExternal(antigravityLink)
+      else window.open(antigravityLink, '_blank', 'noopener,noreferrer')
+    } catch (_) {
+      setError('无法打开网页，请从终端复制登录链接。')
+    }
+  }
+
   const sendLegacy = async (event) => {
     event.preventDefault()
     const current = sessionRef.current
@@ -47496,6 +47560,11 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
         title: cwd,
         style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11, color: palette.mute }
       }, cwd || ''),
+      active && status === 'ready' && antigravityLink ? h('button', {
+        type: 'button', className: 'tether-hover',
+        onClick: () => void openAntigravityLink(),
+        style: { ...iconButton, width: 'auto', padding: '0 8px', color: palette.ink, fontSize: 11.5 }
+      }, antigravityBrowserLogin === 'local_cli' ? '重新打开验证网页' : '打开验证网页') : null,
       h('span', { title: statusLabel, 'aria-label': statusLabel, style: { width: 6, height: 6, borderRadius: 99, background: dot, flex: '0 0 auto' } }),
       initialHerdrAgentType ? h('button', {
         type: 'button', title: '新建 CodeG Agent 窗格（Herdr 原生 Agent 设置未接入）',
@@ -48901,7 +48970,7 @@ const NATIVE_DSH_REPLY = 'tether:native-dsh-reply'
 const NODE_CLI_REQUEST = 'tether:node-cli-catalog'
 const NODE_CLI_REPLY = 'tether:node-cli-catalog-reply'
 const NODE_CLI_FIELDS = { list: ['fresh'], open: ['agentId', 'cwd', 'folderId'], reopen: ['terminalId', 'folderId'],
-  bind_antigravity: ['path'], bind_cli: ['agentId', 'path'] }
+  bind_antigravity: ['path'], bind_cli: ['agentId', 'path'], antigravity_login: [] }
 function isTargetExecutablePath(path) {
   return typeof path === 'string' && path.length <= 4096 && !path.includes('\0')
     && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path)
@@ -49900,6 +49969,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
 
   const closePane = (key) => {
     if (key === 'codeg:home') return
+    panes.find((pane) => pane.key === key)?.onClosed?.()
     setPanes((current) => {
       const next = current.filter((item) => item.key !== key)
       setActivePane((active) => active === key ? ((next[next.length - 1] || {}).key || '') : active)
@@ -49908,11 +49978,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     })
   }
 
-  const openTerminal = (agent, cwd, terminalId) => {
+  const openTerminal = (agent, cwd, terminalId, onClosed, antigravityBrowserLogin) => {
     const project = (cwd || '').replace(/\\/g, '/').replace(/\/+$/, '')
     addPane({ key: terminalId ? 'node-pty:' + device + ':' + terminalId : 'term:' + device + ':' + agent.id + ':' + project,
       kind: 'terminal', agentId: terminalId ? '' : agent.id, targetId: device, cwd, terminalId,
-      title: agent.name, icon: agent.icon, color: agent.color, dark: true })
+      title: agent.name, icon: agent.icon, color: agent.color, dark: true, onClosed, antigravityBrowserLogin })
   }
 
   const openHerdr = () => {
@@ -50245,35 +50315,48 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
           await postToTarget(base + 'agents_antigravity_cli_path', { path }, pinnedBase)
           if (!current()) return
           data = { saved: true }
-        } else if (nodeCli && command === 'open') {
+        } else if (nodeCli && (command === 'open' || command === 'antigravity_login')) {
+          const login = command === 'antigravity_login'
+          const agentId = login ? 'antigravity' : safeArgs.agentId
           const agent = cliProjectionRevision === revision && cliProjectionBase === pinnedBase
-            ? cliProjection.get(safeArgs.agentId) : undefined
+            ? cliProjection.get(agentId) : undefined
           const { cwd, folderId } = safeArgs
-          if (!agent?.available || typeof cwd !== 'string' || !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(cwd)
-              || cwd.length > 4096 || cwd.includes('\0') || !Number.isSafeInteger(folderId) || folderId <= 0) {
-            throw new Error('目标 CLI 不可用，或未选定项目。')
+          if (!agent?.available || (login && !agent.antigravity?.cli_path)) {
+            throw new Error('目标 CLI 不可用。')
+          }
+          if (!login && (!isTargetExecutablePath(cwd) || !Number.isSafeInteger(folderId) || folderId <= 0)) {
+            throw new Error('请先选择目标项目。')
           }
           const capabilities = await postToTarget(base + 'terminal_shells', {}, pinnedBase)
           if (!current()) return
-          if (capabilities?.project_terminal_node_pty !== 1) {
-            throw new Error('请更新目标 Node，或从原生 CLI 目录打开。')
+          if (login ? capabilities?.antigravity_terminal_login !== 1 : capabilities?.project_terminal_node_pty !== 1) {
+            throw new Error(login ? '请更新目标 Node 后重新打开登录。' : '请更新目标 Node，或从原生 CLI 目录打开。')
           }
-          const session = await postToTarget(base + 'terminal_start', { agent: agent.id, cwd, cols: 100, rows: 30 }, pinnedBase)
+          const desktopLocal = host?.kind === 'app' && device === localDevice
+          const session = await postToTarget(base + 'terminal_start', {
+            agent: agent.id, cols: 100, rows: 30,
+            ...(login ? { agent_login: desktopLocal ? 'google-local' : 'google' } : { cwd })
+          }, pinnedBase)
           const terminalId = session?.session_id
           if (typeof terminalId !== 'string' || !/^[0-9a-f]{24}$/.test(terminalId)) {
             throw new Error('目标 Node 未返回有效的 CLI 会话。')
           }
+          const stop = () => postToTarget(base + 'terminal_stop', { session_id: terminalId }, pinnedBase).catch(() => {})
           try {
-            if (!current() || session.pty !== true) throw new Error('目标 CLI 未提供项目交互终端。')
-            await postToTarget(base + 'terminal_project_index', {
-              action: 'put', terminal_id: terminalId, folder_id: folderId, title: agent.name, kind: 'node-pty'
-            }, pinnedBase)
+            if (!current() || session.pty !== true) throw new Error('目标 CLI 未提供交互终端。')
+            if (!login) {
+              await postToTarget(base + 'terminal_project_index', {
+                action: 'put', terminal_id: terminalId, folder_id: folderId, title: agent.name, kind: 'node-pty'
+              }, pinnedBase)
+            }
           } catch (error) {
-            await postToTarget(base + 'terminal_stop', { session_id: terminalId }, pinnedBase).catch(() => {})
+            await stop()
             throw error
           }
           if (!current()) return
-          openTerminal(agent, cwd, terminalId)
+          if (login) {
+            openTerminal({ ...agent, name: 'Antigravity 登录' }, '', terminalId, () => void stop(), session.browser_mode)
+          } else openTerminal(agent, cwd, terminalId)
           data = { terminalId }
         } else if (nodeCli) {
           const { terminalId, folderId } = safeArgs
@@ -50390,7 +50473,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       element.removeEventListener(navigationEvent, onNavigation)
       sender.removeEventListener(messageEvent, onMessage)
     }
-  }, [codegEndpoint, codegOpenRevisionValue, codegPane, device, host, isCurrentTarget])
+  }, [codegEndpoint, codegOpenRevisionValue, codegPane, device, host, isCurrentTarget, localDevice])
 
   const getAgentsRuntime = (target, allowRetry = false, statusOnly = false) => {
     const requestKey = target + (statusOnly ? ':status' : ':init')
@@ -51255,6 +51338,8 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       key: pane.key, React, Glyph, post, C, device: pane.targetId || device, cwd: pane.cwd || '',
       initialAgent: pane.agentId || '', initialShell: pane.shell || '', initialHerdrProject: pane.herdrProject || false,
       initialSessionId: pane.terminalId || '',
+      antigravityBrowserLogin: pane.antigravityBrowserLogin,
+      active: isActive && isCurrentTarget && workspaceOpen && activePane === pane.key,
       initialHerdrAgentType: pane.herdrAgentType || '',
       initialRuntimeAgentType: pane.runtimeAgentType || '',
       initialCommand: pane.initialCommand || '', initialArgv: pane.initialArgv || null, label: pane.title,

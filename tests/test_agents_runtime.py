@@ -168,6 +168,60 @@ def test_authenticated_health_bypasses_bad_proxy_but_catalog_remains_authenticat
             thread.join(timeout=2)
 
 
+def test_codex_structured_uses_target_cli_and_preserves_explicit_override(tmp_path, monkeypatch) -> None:
+    from tether.node import codex_accounts
+
+    runtime = AgentsRuntime(tmp_path, tmp_path)
+    name = "codex.exe" if os.name == "nt" else "codex"
+    installed = tmp_path / name
+    installed.touch(mode=0o700)
+    selected = tmp_path / "manually selected" / name
+    selected.parent.mkdir()
+    selected.touch(mode=0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("CODEX_PATH", raising=False)
+    monkeypatch.delenv("TETHER_CODEX_COMMAND", raising=False)
+    desktop_binaries = []
+    monkeypatch.setattr(codex_accounts, "_desktop_codex_binaries", lambda: desktop_binaries)
+
+    env = {"PATH": str(tmp_path)}
+    runtime._configure_codex_cli(env)
+    assert Path(env["CODEX_PATH"]) == installed
+
+    desktop = tmp_path / "desktop" / name
+    desktop.parent.mkdir()
+    desktop.touch(mode=0o700)
+    desktop_binaries.append(desktop)
+    probes = []
+
+    def version(args, **kwargs):
+        path, option = args
+        assert option == "--version"
+        probes.append(path)
+        stdout = "codex-cli 0.177.4" if path == desktop else "codex-cli 0.173.0"
+        return codex_accounts.subprocess.CompletedProcess(args, 0, stdout)
+
+    monkeypatch.setattr(codex_accounts.subprocess, "run", version)
+    env.pop("CODEX_PATH")
+    runtime._configure_codex_cli(env)
+    assert env["CODEX_PATH"] == str(desktop)
+    assert codex_accounts.resolve_codex_command() == [str(desktop)]
+    assert probes == [installed, desktop]
+
+    (tmp_path / "agents.json").write_text(json.dumps({"agents": {"codex": {
+        "cli_path": str(selected),
+    }}}), encoding="utf-8")
+    env.pop("CODEX_PATH")
+    runtime._configure_codex_cli(env)
+    assert env["CODEX_PATH"] == str(selected)
+    assert "CODEX_PATH" not in os.environ
+
+    env["CODEX_PATH"] = str(installed)
+    runtime._configure_codex_cli(env)
+    assert env["CODEX_PATH"] == str(installed)
+    assert probes == [installed, desktop]
+
+
 def test_qoder_cli_override_applies_to_codeg_child_only(tmp_path, monkeypatch) -> None:
     runtime = AgentsRuntime(tmp_path, tmp_path)
     cli_dir = tmp_path / "installed agents"
@@ -876,6 +930,22 @@ def test_runtime_status_republishes_missing_route_without_dropping_other_apps(tm
     assert result["running"] is True
     assert [(item["name"], item["target_port"]) for item in entries] == [
         ("DSH Web", 3080), ("Agents", 4203)]
+
+
+def test_adopted_codeg_keeps_ownership_across_a_temporary_connection_failure(tmp_path: Path, monkeypatch):
+    runtime = AgentsRuntime(tmp_path / "data", tmp_path)
+    runtime.external_pid, runtime.port, runtime.token = 1200, 4200, "fixture"
+    runtime._write_state()
+    monkeypatch.setattr(runtime, "_pid_matches", lambda pid: pid == 1200)
+    monkeypatch.setattr(runtime, "_port_open", lambda port: False)
+    monkeypatch.setattr(runtime, "_authenticated_ready", lambda port, token: False)
+    assert not runtime.status(connection_only=True)["running"]
+    with pytest.raises(ValueError, match="authenticated readiness"):
+        runtime.start(connection_only=True)
+    assert runtime._read_state()["pid"] == 1200
+    monkeypatch.setattr(runtime, "_authenticated_ready", lambda port, token: True)
+    monkeypatch.setattr(runtime, "_ensure_wakeup_watcher", lambda: None)
+    assert runtime.status(connection_only=True)["port"] == 4200
 
 
 def test_stale_runtime_auth_hides_route_without_clearing_live_process(tmp_path: Path, monkeypatch) -> None:

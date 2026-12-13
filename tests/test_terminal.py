@@ -533,6 +533,41 @@ def test_fs_runtime_agent_cli_uses_codeg_record_and_registry_only_for_path(tmp_p
     assert runtime.calls == 1
 
 
+def test_antigravity_cli_login_respects_vendor_browser_capabilities(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from tether.node import antigravity
+    from tether.node.fs_service import FsError, FsService
+
+    executable = str(tmp_path / "agy.exe")
+    record = {"command": executable, "available": True, "antigravity": {"cli_path": executable},
+              "terminal_args": [], "cwd": str(tmp_path / "unselected-project")}
+    fs = FsService.__new__(FsService)
+    fs.agents = SimpleNamespace(get=lambda _: record)
+    fs.terminal = SimpleNamespace(dispatch=lambda action, args: args)
+    request = {"agent": "antigravity", "agent_login": "google"}
+
+    help_text = "Usage of agy"
+    def run(argv, **_):
+        assert argv == [executable, "login", "--help"]
+        return SimpleNamespace(returncode=0, stdout="", stderr=help_text)
+
+    monkeypatch.setattr(antigravity.subprocess, "run", run)
+    with pytest.raises(FsError, match="请更新目标 Antigravity CLI"):
+        fs._op_terminal_start(request)
+    result = fs._op_terminal_start({**request, "agent_login": "google-local"})
+    assert result["command"] == [executable, "acp", "--login"]
+    assert result["browser_mode"] == "local_cli"
+    assert "cwd" not in result
+    help_text = "  --no-browser  Print a browser authorization link"
+    result = fs._op_terminal_start(request)
+    assert result["command"] == [executable, "login", "--no-browser"]
+    assert result["browser_mode"] == "manual"
+    assert fs._op_terminal_start({"agent": "antigravity"})["command"] == [executable]
+    for replacement in ({"agent": "codex"}, {"command": ["unexpected"]}, {"cwd": str(tmp_path)}):
+        with pytest.raises(FsError, match="invalid Antigravity CLI login request"):
+            fs._op_terminal_start({**request, **replacement})
+
+
 def test_fs_runtime_agent_cli_skips_registry_catalog_when_path_resolves(tmp_path, monkeypatch) -> None:
     from tether.node.fs_service import FsService
     from tether.node import terminal as terminal_module

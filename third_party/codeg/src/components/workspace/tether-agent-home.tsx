@@ -858,6 +858,7 @@ export function TetherAgentHome({
   const antigravityInstall = embeddedAntigravity ? antigravityNode?.antigravity : undefined
   const antigravityCliReady = Boolean(embeddedAntigravity && antigravityNode?.available && antigravityInstall?.cli_path)
   const antigravityCliLabel = isZh ? "CLI 已安装" : "CLI installed"
+  const cliOnlyHint = isZh ? "CLI 已安装 · 结构化会话未就绪" : "CLI installed · Structured sessions unavailable"
   const herdrSupportsMode = Boolean(selected && herdrWorkModeAgents?.includes(selected.agent_type))
   const superControllerHint = isZh
     ? "分支派工和合并会话需要用结构化 Codex 或 DeepSeek 做主控。"
@@ -1487,10 +1488,13 @@ export function TetherAgentHome({
                 magpieVerified,
                 t
               )
-              const cliInstalled = agent.agent_type === "antigravity" && Boolean(antigravityNode?.antigravity?.cli_path)
+              const cliInstalled = agent.agent_type === "antigravity"
+                ? Boolean(antigravityNode?.available && antigravityNode.antigravity?.cli_path)
+                : Boolean(agentNode?.available && agentNode.installation?.cli_path)
               const agentIssue = !agent.enabled ? t("status.disabled")
                 : !agent.available && !cliInstalled ? unavailablePlatform : undefined
-              const status = agentReadiness(
+              const cliOnly = cliInstalled && (!agent.available || !hasStructuredRuntime(agent, agentPre, agentNode))
+              const status = cliOnly ? null : agentReadiness(
                 agent,
                 agentPre,
                 agentConn.configured,
@@ -1529,10 +1533,14 @@ export function TetherAgentHome({
                     />
                   </span>
                   <span className="min-w-0 flex-1 truncate">{agent.name}</span>
-                  {!agentIssue ? (
+                  {!agentIssue && cliOnly ? (
+                    <span className="shrink-0 text-xs text-muted-foreground" title={cliOnlyHint}>
+                      {isZh ? "仅 CLI" : "CLI only"}
+                    </span>
+                  ) : !agentIssue ? (
                     <span
                       aria-hidden
-                      title={cliInstalled && !hasStructuredRuntime(agent, agentPre) ? antigravityCliLabel : status ? t(`status.${status}`) : undefined}
+                      title={status ? t(`status.${status}`) : isZh ? "尚未确认结构化会话状态" : "Structured session status not checked"}
                       className={cn(
                         "size-2 shrink-0 rounded-full",
                         status === "ready"
@@ -2176,7 +2184,8 @@ export function TetherAgentHome({
                     </div>
                   )}
 
-                  {selected.agent_type === "antigravity" && (
+                  {selected.agent_type === "antigravity"
+                    && (!embeddedAntigravity || (!antigravityCliReady && Boolean(selected.installed_version || antigravityInstall?.legacy_acp_path))) && (
                     <div className="rounded-[10px] tether-agent-detail-card bg-muted/55 p-4">
                       <Suspense fallback={panelLoading(t("hints.loadingPanel"))}>
                         <AntigravityConfigPanel
@@ -2207,6 +2216,7 @@ export function TetherAgentHome({
                   <TetherAgentAccountsPanel
                     agentType={selected.agent_type}
                     hostBridgeReady={agentAccountsBridge}
+                    targetAntigravityCliReady={embeddedAntigravity ? antigravityCliReady : undefined}
                     loadingFallback={panelLoading(undefined, true)}
                   />
 

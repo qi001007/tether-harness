@@ -114,6 +114,44 @@ def _jwt(claims):
     return "h." + enc(claims) + ".s"
 
 
+def test_codex_switch_preserves_live_settings_and_saves_new_credentials(tmp_path):
+    home = tmp_path / "home"
+    accounts = AgentAccounts(tmp_path / "data", home=home)
+    auth = home / ".codex/auth.json"
+    config = home / ".codex/config.toml"
+    def save_live(marker):
+        _write(auth, json.dumps({"tokens": {"id_token": _jwt({"email": "a@example.com"}),
+                                             "account_id": "acct-a"}, "marker": marker}))
+        return accounts.save("codex", "A")["profiles"]
+    _write(config, 'model = "old"')
+    first = save_live("first")[0]
+    refreshed = save_live("new")
+    assert len(refreshed) == 1 and refreshed[0]["id"] == first["id"]
+    _write(config, 'model = "new"')
+    _write(auth, "other")
+    accounts.switch("codex", first["id"])
+    assert json.loads(auth.read_text())["marker"] == "new"
+    assert config.read_text() == 'model = "new"'
+
+
+def test_codex_saved_signin_is_not_active_until_applied(tmp_path):
+    home = tmp_path / "home"
+    accounts = AgentAccounts(tmp_path / "data", home=home)
+    auth = home / ".codex/auth.json"
+    _write(auth, json.dumps({"tokens": {"account_id": "acct-a", "id_token": _jwt({"email": "a@example.com"})}}))
+    profile = accounts.save("codex", "A")["profiles"][0]
+    data = accounts._load("codex")
+    item = data["profiles"][0]
+    target = accounts._profile_home(accounts.root, "codex", profile["id"])
+    _write(target / "auth.json", auth.read_text() + " ")
+    item.update(files=accounts._entries_codex(target), pendingActivation=True)
+    accounts._save("codex", data)
+    before = accounts.list("codex")["profiles"][0]
+    assert before["pendingActivation"] and not before["current"]
+    after = accounts.switch("codex", profile["id"])["profiles"][0]
+    assert after["current"] and not after["pendingActivation"]
+
+
 def test_codex_identity_and_usage(tmp_path) -> None:
     from tether.node import codex_accounts
 

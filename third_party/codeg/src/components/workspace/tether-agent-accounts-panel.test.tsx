@@ -77,6 +77,33 @@ describe("TetherAgentAccountsPanel", () => {
     })
   })
 
+  it("keeps authorization after a transient status failure and offers the saved login for activation", async () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TetherAgentAccountsPanel agentType="codex" hostBridgeReady />
+      </NextIntlClientProvider>
+    )
+    await screen.findByText("alice@example.com")
+    mocks.requestTetherAgentAccounts
+      .mockResolvedValueOnce({ mode: "loopback", loginId: "attempt" })
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValueOnce({ status: "success", profileId: "prof1111" })
+      .mockResolvedValueOnce({
+        agent: "codex", loginMode: "device",
+        profiles: [{ id: "prof1111", name: "Alice", pendingActivation: true, current: false }],
+      })
+    fireEvent.click(screen.getByRole("button", { name: "Add Account" }))
+    const useLogin = await screen.findByRole("button", { name: "Use this login" }, { timeout: 4500 })
+    expect(mocks.requestTetherAgentAccounts.mock.calls.some(([op]) => op === "login_cancel")).toBe(false)
+    expect(screen.queryByText("Active")).not.toBeInTheDocument()
+    mocks.requestTetherAgentAccounts.mockResolvedValueOnce({ agent: "codex", profiles: [],
+      liveAccount: { state: "verified", profileId: "prof1111" } })
+    fireEvent.click(useLogin)
+    await waitFor(() => expect(mocks.requestTetherAgentAccounts).toHaveBeenCalledWith("switch", {
+      agent: "codex", profile: "prof1111",
+    }))
+  })
+
   it("shows the selected custom provider's status and opens its own CodeG settings", async () => {
     mocks.requestTetherAgentAccounts.mockResolvedValueOnce({
       state: "configured", installed: true, login_mode: "provider_settings", codeg_agent_type: "custom:workshop",
@@ -92,6 +119,26 @@ describe("TetherAgentAccountsPanel", () => {
     window.addEventListener(TETHER_AGENT_CONFIGURATION, configure, { once: true })
     fireEvent.click(screen.getByRole("button", { name: "Account settings" }))
     expect(configure).toHaveBeenCalledWith(expect.objectContaining({ detail: "custom:workshop" }))
+  })
+
+  it("only displays Antigravity as signed in after the target verifies its CLI session", async () => {
+    const account = { installed: true, login_mode: "antigravity", codeg_agent_type: null }
+    mocks.requestTetherAgentAccounts.mockResolvedValueOnce({ ...account, state: "logged_out" })
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TetherAgentAccountsPanel agentType="antigravity" hostBridgeReady targetAntigravityCliReady />
+      </NextIntlClientProvider>
+    )
+    await screen.findByText("Signed out")
+    expect(screen.getByRole("button", { name: "Sign in with Google" })).toBeEnabled()
+    mocks.requestTetherAgentAccounts.mockResolvedValueOnce({ ...account, state: "logged_in" })
+    for (const active of [false, true]) {
+      fireEvent(window, new MessageEvent("message", {
+        source: window, data: { type: "tether:codeg-guest-activity", active },
+      }))
+    }
+    expect(await screen.findByText("Signed in")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Sign in with Google" })).not.toBeInTheDocument()
   })
 
   it("routes a missing target Codex CLI to setup without starting login", async () => {
