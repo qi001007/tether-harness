@@ -53065,7 +53065,7 @@ function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onR
         if (checked?.update_available !== true || !pluginUpdatePlanAllowed(checked, allowNodeWithPlugin)) return
       }
       const created = await apiRef.current(devicePath + '/update/apply', {
-        method: 'POST', body: JSON.stringify({ origin_product: originProduct })
+        method: 'POST', body: JSON.stringify({ origin_product: originProduct, expected_version: summary.expected_version })
       }, hubUrl)
       if (!isCurrentScope()) return
       if (created && created.job_id) markUpdateJobStarted(hubUrl, deviceId, created.job_id)

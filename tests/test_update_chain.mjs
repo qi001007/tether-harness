@@ -133,7 +133,8 @@ test('device update buttons submit in parallel and suppress a duplicate click in
     return new Promise((resolve) => resolvers.push(resolve))
   }
   const render = (deviceId, originProduct, busy = false, job = null, available = true, deviceProgress = null) => {
-    const state = [{ update_available: available, target_version: '0.5.12' }, job, '', false, false]
+    const state = [{ update_available: available, target_version: '0.5.12',
+      ...(deviceId === 'LAPTOP-01' ? { expected_version: '0.5.12' } : {}) }, job, '', false, false]
     let index = 0
     const React = {
       useRef: (current) => ({ current }),
@@ -161,7 +162,7 @@ test('device update buttons submit in parallel and suppress a duplicate click in
   const headlessRequest = headless.button.props.onClick()
   assert.deepEqual(calls, [
     { url: '/api/devices/DESKTOP-LOCAL/update/apply', body: { origin_product: 'app' } },
-    { url: '/api/devices/LAPTOP-01/update/apply', body: { origin_product: 'app' } },
+    { url: '/api/devices/LAPTOP-01/update/apply', body: { origin_product: 'app', expected_version: '0.5.12' } },
     { url: '/api/devices/SERVER/update/apply', body: { origin_product: 'node' } }
   ])
   assert.equal(laptop.state[3], false, 'a remote download stays in the background')
@@ -341,7 +342,7 @@ test('a device one click prepares APP and Node before applying, keeping plugin s
     'device updates select the APP or Node owner for the remote update job')
   assert.match(source, /h\(MinimalUpdateButton, \{[\s\S]*?originProduct: updateOrigin, alwaysVisible: true/,
     'the device icon starts the Hub-owned job with its selected component owner')
-  assert.match(source, /devicePath \+ '\/update\/apply'[\s\S]*?body: JSON\.stringify\(\{ origin_product: originProduct \}\)/,
+  assert.match(source, /devicePath \+ '\/update\/apply'[\s\S]*?body: JSON\.stringify\(\{ origin_product: originProduct, expected_version: summary.expected_version \}\)/,
     'one-click submits the chosen origin to the device update job API')
   assert.match(source, /devicePath \+ '\/update\/job'[\s\S]*?const timer = setInterval\(poll, 1000\)/,
     'the device card follows the persistent job instead of running a second local prepare sequence')

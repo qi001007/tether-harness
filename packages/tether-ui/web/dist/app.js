@@ -205752,7 +205752,7 @@ function MinimalUpdateButton({
       }
       const created = await apiRef.current(devicePath + "/update/apply", {
         method: "POST",
-        body: JSON.stringify({ origin_product: originProduct })
+        body: JSON.stringify({ origin_product: originProduct, expected_version: summary.expected_version })
       }, hubUrl);
       if (!isCurrentScope()) return;
       if (created && created.job_id) markUpdateJobStarted(hubUrl, deviceId, created.job_id);
