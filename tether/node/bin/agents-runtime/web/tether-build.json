@@ -1,7 +1,7 @@
 {
   "version": "0.42.0",
   "source": "third_party/codeg",
-  "build_id": "tether-dev-20261213-catalog-r4",
-  "git_commit": "bccc9f19cf94",
-  "built_at": "2026-12-13T11:41:19.689341+00:00"
+  "build_id": "tether-dev-20261214-tabs-r5",
+  "git_commit": "1695dd9e4427",
+  "built_at": "2026-12-13T16:28:58.906070+00:00"
 }
