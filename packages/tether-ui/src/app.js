@@ -5927,7 +5927,7 @@ export function createTetherPanel({ React, Native, host, EditorRuntime }) {
           return {
             theme, locale, themeColor, zoomLevel, fontScale, herdrTheme,
             chatAnimations, chatContentWidth, closeBehavior,
-            desktopNotifications: readCodegPreferenceOverrides().desktopNotifications
+            ...readCodegPreferenceOverrides()
           }
         }
         const pushSettingsToFrames = (detail) => {

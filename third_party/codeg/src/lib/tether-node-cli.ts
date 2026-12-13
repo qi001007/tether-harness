@@ -53,7 +53,13 @@ export function supplementalNodeCliAgents(agents: AcpAgentInfo[], cli: NodeCliAg
 
 const REQUEST = "tether:node-cli-catalog"
 const REPLY = "tether:node-cli-catalog-reply"
-type CliRequest = { id: string; command: "list" | "open" | "reopen" | "bind_antigravity" | "bind_cli" | "reset_cli" | "antigravity_login"; args: Record<string, string | number | boolean> }
+type CliRequest = {
+  id: string
+  command: "list" | "open" | "reopen" | "bind_antigravity" | "bind_cli" | "reset_cli"
+    | "antigravity_login" | "antigravity_login_poll" | "antigravity_login_write"
+    | "antigravity_login_resize" | "antigravity_login_stop" | "antigravity_login_browser"
+  args: Record<string, string | number | boolean>
+}
 type CliReply = { id: string; ok: boolean; data?: unknown; error?: { message?: string } }
 type CliBridge = {
   send: (payload: CliRequest) => void
@@ -137,10 +143,51 @@ export async function openNodeCliTerminal(agentId: string, cwd: string, folderId
   await request(client, "open", { agentId, cwd, folderId })
 }
 
-export async function openNodeAntigravityLogin() {
+async function requestAntigravityLogin(command: CliRequest["command"], args: CliRequest["args"]) {
   const client = bridge()
   if (!client) throw new Error("Target CLI is unavailable")
-  await request(client, "antigravity_login", {})
+  return request(client, command, args)
+}
+
+export async function openNodeAntigravityLogin(): Promise<string> {
+  const result = await requestAntigravityLogin("antigravity_login", {}) as { terminalId?: unknown } | undefined
+  if (typeof result?.terminalId !== "string" || !/^[0-9a-f]{24}$/.test(result.terminalId)) {
+    throw new Error("Target CLI did not return a sign-in session")
+  }
+  return result.terminalId
+}
+
+type AntigravityLoginFrame = {
+  data: string
+  next: number
+  total: number
+  reset: boolean
+  closed: boolean
+  exit_code?: number | null
+  browserReady?: boolean
+}
+
+export async function pollNodeAntigravityLogin(terminalId: string, since: number) {
+  return await requestAntigravityLogin("antigravity_login_poll", { terminalId, since }) as AntigravityLoginFrame
+}
+
+export async function writeNodeAntigravityLogin(terminalId: string, input: string) {
+  const bytes = new TextEncoder().encode(input)
+  let binary = ""
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  await requestAntigravityLogin("antigravity_login_write", { terminalId, data: btoa(binary) })
+}
+
+export async function resizeNodeAntigravityLogin(terminalId: string, cols: number, rows: number) {
+  await requestAntigravityLogin("antigravity_login_resize", { terminalId, cols, rows })
+}
+
+export async function stopNodeAntigravityLogin(terminalId: string) {
+  await requestAntigravityLogin("antigravity_login_stop", { terminalId })
+}
+
+export async function openNodeAntigravityBrowser(terminalId: string) {
+  await requestAntigravityLogin("antigravity_login_browser", { terminalId })
 }
 
 export async function bindNodeAgentCli(agentId: string, path: string) {

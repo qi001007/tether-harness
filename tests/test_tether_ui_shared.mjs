@@ -34,8 +34,9 @@ test('CodeG preference sync sends only explicitly saved Tether values', () => {
   assert.deepEqual(readCodegPreferenceOverrides(storage), { colorizeCommandOutput: false })
   saved.set('tether.defaultShell', 'system')
   saved.set('tether.notifications', '1')
+  saved.set('tether.linkTarget', 'system')
   assert.deepEqual(readCodegPreferenceOverrides(storage), {
-    defaultShell: null, colorizeCommandOutput: false, desktopNotifications: true,
+    defaultShell: null, colorizeCommandOutput: false, desktopNotifications: true, linkTarget: 'system',
   })
   assert.deepEqual(readCodegPreferenceOverrides({ getItem() { throw new Error('disabled') } }), {})
 })

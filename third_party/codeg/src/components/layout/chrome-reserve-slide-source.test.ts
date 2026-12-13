@@ -41,7 +41,7 @@ describe("corner reserve slide", () => {
   // specificity and the reserves would keep sliding under reduced motion.
   it("snaps the reserves under reduced motion", () => {
     const reduced = flatCss.match(
-      /@media \(prefers-reduced-motion: reduce\) \{ \.panel-slide-animating > \[data-panel\], ([^{]*) \{ transition: none; \} \}/
+      /@media \(prefers-reduced-motion: reduce\) \{ \.panel-slide-animating > \[data-panel\], ([^{]*) \{ transition: none; \}/
     )
     expect(reduced).not.toBeNull()
     expect(reduced![1]).toBe(RESERVE_SELECTOR)
@@ -66,7 +66,7 @@ describe("corner reserve slide", () => {
       "const leftCornerWidth = sidebarOpen ? 0 : leftReserve"
     )
     expect(layout).toContain(
-      "const rightCornerWidth = auxOpen ? 0 : rightReserve"
+      "const rightCornerWidth = workspaceRightChromeReserve("
     )
     // The conversation column is the window's right edge with no file column
     // and while it is maximized over one.
@@ -105,7 +105,7 @@ describe("corner reserve slide", () => {
     )
     expect(body).toContain('if (side === "right" && !holdsRight) return null')
     expect(body).not.toContain("width <= 0")
-    expect(body).toMatch(/:\s*auxOpen\s*\?\s*0\s*:\s*rightChromeReserve\(/)
+    expect(body).toContain(": workspaceRightChromeReserve(")
     expect(body).toContain("return <ChromeReserve width={width} />")
   })
 })

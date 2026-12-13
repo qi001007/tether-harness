@@ -34,6 +34,11 @@ export const LEFT_CHROME_CLUSTER = 80
  */
 export const RIGHT_CHROME_CLUSTER = 116
 
+/** The icon rail is 3rem wide even with its selected tool closed. */
+export function auxRailWidthAtZoom(zoom: number): number {
+  return (48 * zoom) / 100
+}
+
 /**
  * Scale a DOM button-cluster width by the app's rem-based zoom.
  *
@@ -77,6 +82,18 @@ export function rightChromeReserve(
     scaleCluster(RIGHT_CHROME_CLUSTER, zoom) +
     (winLinuxCaption ? WINDOW_CAPTION_WIDTH : 0)
   )
+}
+
+/** Space the middle workspace still owes to the fixed right overlay. */
+export function workspaceRightChromeReserve(
+  winLinuxCaption: boolean,
+  zoom: number,
+  auxOpen: boolean,
+  auxExpanded: boolean
+): number {
+  if (auxOpen && auxExpanded) return 0
+  const railWidth = auxOpen ? auxRailWidthAtZoom(zoom) : 0
+  return Math.max(0, rightChromeReserve(winLinuxCaption, zoom) - railWidth)
 }
 
 /**

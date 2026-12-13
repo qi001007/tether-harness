@@ -49,12 +49,12 @@ interface AuxPanelContextValue {
   width: number
   minWidth: number
   maxWidth: number
-  activeTab: AuxPanelTab
+  activeTab: AuxPanelTab | null
   toggle: () => void
   /** Imperatively set the panel open/closed (used by the chat-mode auto-hide). */
   setOpen: (open: boolean) => void
   setWidth: (w: number) => void
-  setActiveTab: (tab: AuxPanelTab) => void
+  setActiveTab: (tab: AuxPanelTab | null) => void
   openTab: (tab: AuxPanelTab) => void
   pendingRevealPath: string | null
   revealInFileTree: (path: string) => void
@@ -85,7 +85,7 @@ export function AuxPanelProvider({ children }: AuxPanelProviderProps) {
   const [isOpen, setIsOpen] = useState(DEFAULT_IS_OPEN)
   const [width, setWidthState] = useState(DEFAULT_WIDTH)
   const [restored, setRestored] = useState(false)
-  const [activeTab, setActiveTab] = useState<AuxPanelTab>("session_details")
+  const [activeTab, setActiveTab] = useState<AuxPanelTab | null>("session_details")
   const [pendingRevealPath, setPendingRevealPath] = useState<string | null>(
     null
   )

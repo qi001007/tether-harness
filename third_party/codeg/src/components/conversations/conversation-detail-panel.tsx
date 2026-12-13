@@ -8,6 +8,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   FileCode,
   FileImage,
   FileText,
@@ -20,6 +21,8 @@ import {
   X,
 } from "lucide-react"
 import { TerminalView } from "@/components/terminal/terminal-view"
+import { Button } from "@/components/ui/button"
+import { openNodeAntigravityBrowser } from "@/lib/tether-node-cli"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -91,7 +94,7 @@ import { usePlatform } from "@/hooks/use-platform"
 import { useZoomLevel } from "@/hooks/use-appearance"
 import { isDesktop } from "@/lib/platform"
 import { ChromeReserve } from "@/components/layout/chrome-reserve"
-import { leftChromeReserve, rightChromeReserve } from "@/lib/window-chrome"
+import { leftChromeReserve, workspaceRightChromeReserve } from "@/lib/window-chrome"
 import {
   acpFork,
   acpStopAsyncTask,
@@ -2581,7 +2584,7 @@ const GROUP_EDGE_EPSILON = 0.1
 function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
   const isMobile = useIsMobile()
   const { isOpen: sidebarOpen } = useSidebarContext()
-  const { isOpen: auxOpen } = useAuxPanelContext()
+  const { isOpen: auxOpen, activeTab: auxTab } = useAuxPanelContext()
   const { mode, conversationMaximized } = useWorkspaceView()
   const { isMac, isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
@@ -2593,9 +2596,9 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
       ? sidebarOpen
         ? 0
         : leftChromeReserve(isMac && isDesktop(), zoomLevel)
-      : auxOpen
-        ? 0
-        : rightChromeReserve(isDesktop() && (isWindows || isLinux), zoomLevel)
+      : workspaceRightChromeReserve(
+          isDesktop() && (isWindows || isLinux), zoomLevel, auxOpen, auxTab !== null
+        )
   return <ChromeReserve width={width} />
 }
 
@@ -2603,6 +2606,7 @@ const TerminalTabView = memo(function TerminalTabView({
   terminalId,
   workingDir,
   herdr,
+  antigravityLogin,
   shell,
   initialCommand,
   attachOnly,
@@ -2614,6 +2618,7 @@ const TerminalTabView = memo(function TerminalTabView({
   terminalId: string
   workingDir: string
   herdr?: boolean
+  antigravityLogin?: boolean
   shell?: string
   initialCommand?: string
   attachOnly?: boolean
@@ -2623,15 +2628,35 @@ const TerminalTabView = memo(function TerminalTabView({
   onRestart: () => void
 }) {
   const [exited, setExited] = useState(false)
+  const [loginBrowserReady, setLoginBrowserReady] = useState(false)
+  const zh = useLocale().toLowerCase().startsWith("zh")
+  const openGoogle = () => {
+    void openNodeAntigravityBrowser(terminalId).catch(() => {
+      toast.error(zh ? "无法打开 Google 登录页，请重试。" : "Couldn't open Google sign-in. Try again.")
+    })
+  }
 
   return (
     <div
-      className="flex h-full min-h-0 flex-col bg-background"
+      className="relative flex h-full min-h-0 flex-col bg-background"
       onPointerDown={() => {
         if (!isActive) onActivate?.()
       }}
     >
-      {exited && (
+      {antigravityLogin && loginBrowserReady && !exited && (
+        <Button
+          type="button"
+          size="xs"
+          variant="secondary"
+          className="absolute right-3 top-2 z-10"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={openGoogle}
+        >
+          <ExternalLink className="size-3" />
+          {zh ? "打开 Google 登录" : "Open Google sign-in"}
+        </Button>
+      )}
+      {exited && !antigravityLogin && (
         <div className="flex shrink-0 items-center justify-between gap-2 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
           <span>{herdr ? "Herdr 会话已退出" : "终端进程已退出"}</span>
           <button
@@ -2649,10 +2674,11 @@ const TerminalTabView = memo(function TerminalTabView({
           terminalId={terminalId}
           workingDir={workingDir}
           herdr={herdr}
+          antigravityLogin={antigravityLogin}
           shell={shell}
           initialCommand={initialCommand}
           attach
-          spawnOnMissing={!herdr && !attachOnly}
+          spawnOnMissing={!herdr && !attachOnly && !antigravityLogin}
           reuseCompleted
           isActive={isVisible}
           autoFocus={isActive}
@@ -2661,6 +2687,7 @@ const TerminalTabView = memo(function TerminalTabView({
           onProcessRestored={() => setExited(false)}
           onProcessExited={() => setExited(true)}
           onHerdrStatus={herdr ? useTabStore.getState().setHerdrTerminalStatus : undefined}
+          onLoginBrowserReady={antigravityLogin ? setLoginBrowserReady : undefined}
         />
       </div>
     </div>
@@ -3029,6 +3056,7 @@ export function ConversationDetailPanel() {
           terminalId={tab.terminalId ?? tab.id}
           workingDir={tab.workingDir ?? folderPath ?? ""}
           herdr={tab.terminalHerdr}
+          antigravityLogin={Boolean(tab.terminalAntigravityLogin)}
           shell={tab.terminalShell}
           initialCommand={tab.terminalInitialCommand}
           attachOnly={tab.terminalAttachOnly}

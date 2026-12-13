@@ -60,6 +60,10 @@ export function openExternalTab(url: string): void {
   // Referer. It also makes `window.open` return null even on success (HTML
   // window open steps 12 and 17), so the return value carries no signal —
   // don't test it for a "popup blocked" check, it would fire on every success.
+  if (window.__tetherBrowserSurface?.openExternal) {
+    window.__tetherBrowserSurface.openExternal(url)
+    return
+  }
   window.open(url, "_blank", "noreferrer")
 }
 

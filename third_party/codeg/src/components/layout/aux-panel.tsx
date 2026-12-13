@@ -1,8 +1,9 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { memo, useCallback, useEffect, useState } from "react"
 import { ReceiptText } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
+import { Tabs as TabsPrimitive } from "radix-ui"
 import {
   TETHER_NAV_ICON_CLASS,
   TetherFolderOpenIcon,
@@ -12,8 +13,7 @@ import {
   type AuxPanelTab,
 } from "@/contexts/aux-panel-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
-import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
-import { BLANK_PAGE_URL } from "@/lib/browser/browser-url"
+import { useOptionalWorkspaceActions, useOptionalWorkspaceView } from "@/contexts/workspace-context"
 import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePlatform } from "@/hooks/use-platform"
@@ -23,13 +23,17 @@ import { useAuxTabOrder, type AuxTabOrder } from "@/lib/aux-panel-tab-order"
 import { isDesktop } from "@/lib/platform"
 import { rightChromeReserve } from "@/lib/window-chrome"
 import { cn } from "@/lib/utils"
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
 import { ChromeReserve } from "./chrome-reserve"
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
 import { FileTreeTab } from "./aux-panel-file-tree-tab"
 
-const LAZY_TABS: AuxPanelTab[] = ["file_tree"]
+const PANEL_BODIES = {
+  session_details: memo(SessionDetailsTab),
+  file_tree: memo(FileTreeTab),
+}
 
 const TAB_ICONS = {
   session_details: ReceiptText,
@@ -54,23 +58,23 @@ const SESSION_DETAILS_ONLY: AuxTabOrder = ["session_details"]
  * one-frame flash before the reconciling effect corrects the stored value.
  */
 export function resolveAuxTabView(
-  activeTab: AuxPanelTab,
+  activeTab: AuxPanelTab | null,
   activeFolderId: number | null,
   isChatMode: boolean
-): { showFolderTabs: boolean; effectiveTab: AuxPanelTab } {
+): { showFolderTabs: boolean; effectiveTab: AuxPanelTab | null } {
   const showFolderTabs = activeFolderId != null && !isChatMode
   return {
     showFolderTabs,
-    effectiveTab: showFolderTabs ? activeTab : "session_details",
+    effectiveTab: showFolderTabs || activeTab === null ? activeTab : "session_details",
   }
 }
 
-export function AuxPanel() {
+export function AuxPanel({ visible = true }: { visible?: boolean }) {
   const t = useTranslations("Folder.auxPanel.tabs")
   const tDetails = useTranslations("Folder.sessionDetails")
   const locale = useLocale()
-  const openBrowserTab = useOptionalWorkspaceActions()?.openBrowserTab
-  const openBrowser = useCallback(() => { openBrowserTab?.(BLANK_PAGE_URL) }, [openBrowserTab])
+  const toggleBrowserPane = useOptionalWorkspaceActions()?.toggleBrowserPane
+  const browserVisible = useOptionalWorkspaceView()?.browserPaneVisible ?? false
   const { isOpen, activeTab, setActiveTab, setOpen } = useAuxPanelContext()
   const { activeFolderId } = useActiveFolder()
   const isChatMode = useIsActiveChatMode()
@@ -78,22 +82,17 @@ export function AuxPanel() {
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
   const tabOrder = useAuxTabOrder()
-  const [mountedTabs, setMountedTabs] = useState<Set<AuxPanelTab>>(
-    () => new Set(LAZY_TABS.filter((tab) => tab === activeTab))
-  )
+  const [mountedTabs, setMountedTabs] = useState(() => new Set<AuxPanelTab>())
 
   const { showFolderTabs, effectiveTab } = resolveAuxTabView(
-    activeTab,
+    isMobile ? activeTab ?? "session_details" : activeTab,
     activeFolderId,
     isChatMode
   )
-  
-  // Ensure the shown tab is mounted (covers both user clicks and programmatic changes)
-  if (
-    isOpen &&
-    LAZY_TABS.includes(effectiveTab) &&
-    !mountedTabs.has(effectiveTab)
-  ) {
+  const showing = isOpen && visible
+  const [hasOpened, setHasOpened] = useState(showing)
+  if (showing && !hasOpened) setHasOpened(true)
+  if (showing && effectiveTab && !mountedTabs.has(effectiveTab)) {
     setMountedTabs((prev) => new Set(prev).add(effectiveTab))
   }
 
@@ -101,7 +100,7 @@ export function AuxPanel() {
   // chat session), so other consumers of `activeTab` stay in sync with what's
   // shown. Done in an effect — never a render-time setState on the provider.
   useEffect(() => {
-    if (!showFolderTabs && activeTab !== "session_details") {
+    if (!showFolderTabs && activeTab === "file_tree") {
       setActiveTab("session_details")
     }
   }, [showFolderTabs, activeTab, setActiveTab])
@@ -113,9 +112,10 @@ export function AuxPanel() {
     [setActiveTab]
   )
 
-  // Clicking the tab that is already showing hides the panel, on the desktop
-  // rail and in the mobile drawer alike.
-  const closePanel = useCallback(() => setOpen(false), [setOpen])
+  const closeTool = useCallback(() => {
+    if (isMobile) setOpen(false)
+    else setActiveTab(null)
+  }, [isMobile, setActiveTab, setOpen])
 
   // The window-chrome overlay (terminal / aux / settings, plus the native
   // caption buttons on desktop Windows/Linux) floats over the top strip's
@@ -134,25 +134,31 @@ export function AuxPanel() {
 
   const shownTabs = showFolderTabs ? tabOrder : SESSION_DETAILS_ONLY
 
-  if (!isOpen) return null
+  if (!hasOpened) return null
 
   const panels = (
-    <>
-      <TabsContent
-        value="session_details"
-        forceMount
-        className="mt-0 flex-1 min-h-0 overflow-hidden"
-      >
-        <SessionDetailsTab />
-      </TabsContent>
-      <TabsContent
-        value="file_tree"
-        forceMount
-        className="mt-0 flex-1 min-h-0 overflow-hidden"
-      >
-        {mountedTabs.has("file_tree") ? <FileTreeTab /> : null}
-      </TabsContent>
-      </>
+    <div className="relative min-h-0 flex-1 overflow-hidden">
+      {[...mountedTabs].map((tab) => {
+        const Body = PANEL_BODIES[tab]
+        const selected = effectiveTab === tab
+        const hidden = !showing || !selected
+        return (
+          <TabsPrimitive.Content
+            key={tab}
+            value={tab}
+            forceMount
+            className="workspace-view-motion absolute inset-0 overflow-hidden text-sm outline-none"
+            data-visible={selected}
+            inert={hidden || undefined}
+            aria-hidden={hidden || undefined}
+          >
+            <OverlayHostHiddenProvider hidden={hidden}>
+              <Body />
+            </OverlayHostHiddenProvider>
+          </TabsPrimitive.Content>
+        )
+      })}
+    </div>
   )
 
   return (
@@ -160,6 +166,8 @@ export function AuxPanel() {
     // darker sidebar shade, so the right column reads as one surface with it.
     // Mobile (Drawer) is unchanged — keep the sidebar shade.
     <aside
+      inert={!showing || undefined}
+      aria-hidden={!showing || undefined}
       className={cn(
         "group/aux-panel flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none",
         // 桌面态背景交给 workspace 的 ws-surface wrapper，让背景图透出（未启用时
@@ -168,7 +176,7 @@ export function AuxPanel() {
       )}
     >
       <Tabs
-        value={effectiveTab}
+        value={effectiveTab ?? ""}
         onValueChange={handleTabValueChange}
         // The desktop switcher is a vertical rail, so ↑/↓ walk it; the mobile
         // row stays horizontal.
@@ -190,7 +198,7 @@ export function AuxPanel() {
                   tab={tab}
                   label={tabLabel(tab)}
                   selected={tab === effectiveTab}
-                  onReselect={closePanel}
+                  onReselect={closeTool}
                 />
               ))}
               {/* Trailing drag region lets the empty part of the tab row move
@@ -220,7 +228,7 @@ export function AuxPanel() {
                 data-tauri-drag-region
                 className="min-w-0 truncate text-[0.8125rem] leading-5 font-semibold"
               >
-                {tabLabel(effectiveTab)}
+                {effectiveTab && tabLabel(effectiveTab)}
               </h2>
               <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
               <ChromeReserve width={rightReserve} line={false} />
@@ -229,13 +237,14 @@ export function AuxPanel() {
               <div className="flex min-w-0 flex-1 flex-col">{panels}</div>
               <AuxPanelTabRail
                 tabs={shownTabs}
-                visible={showFolderTabs}
+                reorderable={showFolderTabs}
                 icons={TAB_ICONS}
                 labelOf={tabLabel}
                 activeTab={effectiveTab}
-                onReselect={closePanel}
+                onReselect={closeTool}
                 browserLabel={locale.startsWith("zh") ? "浏览器" : "Browser"}
-                onOpenBrowser={openBrowserTab ? openBrowser : undefined}
+                browserVisible={browserVisible}
+                onToggleBrowser={toggleBrowserPane}
               />
             </div>
           </>
@@ -245,8 +254,7 @@ export function AuxPanel() {
   )
 }
 
-/** One tab of the mobile drawer's row. A tap on the tab already showing
- *  closes the drawer, as a click does on the desktop rail. */
+/** One tab of the mobile drawer's row. A second tap dismisses the drawer. */
 function MobileAuxTabTrigger({
   tab,
   label,

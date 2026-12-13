@@ -223,6 +223,8 @@ export type FileWorkspaceTab = FileLikeWorkspaceTab | BrowserWorkspaceTab
 export interface WorkspaceActionsValue {
   setActivePane: (pane: WorkspacePane) => void
   activateConversationPane: () => void
+  /** Toggle the current workspace browser without closing its tab. */
+  toggleBrowserPane: () => void
   activateFilePane: () => void
   switchFileTab: (tabId: string) => void
   closeFileTab: (tabId: string, options?: { allScopes?: boolean }) => void
@@ -409,6 +411,7 @@ interface WorkspaceViewValue {
   filesMaximized: boolean
   /** The conversation column covers the file column. */
   conversationMaximized: boolean
+  browserPaneVisible: boolean
 }
 
 interface WorkspaceFileTabsValue {
@@ -641,6 +644,11 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   const [activePane, setActivePaneState] =
     useState<WorkspacePane>("conversation")
   const [fileTabs, setFileTabs] = useState<FileWorkspaceTab[]>([])
+  const [hiddenBrowserId, setHiddenBrowserId] = useState<string | null>(null)
+  const hiddenBrowserIdRef = useRef(hiddenBrowserId)
+  useLayoutEffect(() => {
+    hiddenBrowserIdRef.current = hiddenBrowserId
+  }, [hiddenBrowserId])
   const [normalActiveFileTabId, setNormalActiveFileTabId] = useState<
     string | null
   >(null)
@@ -656,6 +664,10 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       return tab ? [tab] : []
     })
   }, [fileTabs, tabsFollowFolder, tabScope, scopeFileRefs])
+  const visibleFileTabsRef = useRef(visibleFileTabs)
+  useLayoutEffect(() => {
+    visibleFileTabsRef.current = visibleFileTabs
+  }, [visibleFileTabs])
   const activeFileTabId = tabsFollowFolder
     ? pickScopeSelection(
         scopeFileRefs[tabScope] ?? [],
@@ -712,6 +724,10 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       if (live.has(id)) continue
       pending.delete(id)
       useFolderTabsStore.getState().forgetFile(id)
+      const browserId = browserTabBackendId(id)
+      if (browserId !== null) {
+        window.__tetherBrowserSurface?.show({ id: browserId, closed: true })
+      }
     }
     // A committed buffer no scope references would be invisible, and
     // unclosable, while tabs follow the folder. Every opener registers its scope in the
@@ -916,8 +932,14 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     []
   )
 
+  const activeFileTab = useMemo(
+    () => fileTabs.find((tab) => tab.id === activeFileTabId) ?? null,
+    [fileTabs, activeFileTabId]
+  )
   const mode: WorkspaceMode =
-    visibleFileTabs.length > 0 ? "fusion" : "conversation"
+    visibleFileTabs.length > 0 && activeFileTab?.id !== hiddenBrowserId
+      ? "fusion"
+      : "conversation"
   // Low-frequency: flips only when the conversation strip empties or refills.
   const hasConversationTabs = useTabStore((s) =>
     s.tabs.some((tab) => !tabsFollowFolder || isTabInScope(tab))
@@ -976,6 +998,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   }, [])
 
   const activateFilePane = useCallback(() => {
+    setHiddenBrowserId(null)
     setActivePaneState((prev) => (prev === "files" ? prev : "files"))
     // The mirror image: a file opened or switched to (a link in the
     // transcript, the file tree, a page an agent opens in front of the user)
@@ -3287,6 +3310,33 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     [setActiveFileTabId, activateFilePane, saveFileTab]
   )
 
+  const toggleBrowserPane = useCallback(() => {
+    const tabs = visibleFileTabsRef.current
+    const active = tabs.find((tab) => tab.id === selectedFileIdRef.current)
+    if (active?.kind === "browser") {
+      if (active.id === hiddenBrowserIdRef.current || conversationMaximizedRef.current) {
+        activateFilePane()
+        return
+      }
+      const previousFile = tabRecencyRef.current
+        .map((id) => tabs.find((tab) => tab.id === id))
+        .find((tab) => tab && tab.kind !== "browser")
+      const fallbackFile = previousFile ?? tabs.find((tab) => tab.kind !== "browser")
+      if (fallbackFile) switchFileTab(fallbackFile.id)
+      else {
+        setHiddenBrowserId(active.id)
+        activateConversationPane()
+      }
+      return
+    }
+    const previousBrowser = tabRecencyRef.current
+      .map((id) => tabs.find((tab) => tab.id === id))
+      .find((tab) => tab?.kind === "browser")
+    const browser = previousBrowser ?? tabs.find((tab) => tab.kind === "browser")
+    if (browser) switchFileTab(browser.id)
+    else openBrowserTab(BLANK_PAGE_URL)
+  }, [activateConversationPane, activateFilePane, openBrowserTab, switchFileTab])
+
   const commitCloseFileTab = useCallback(
     (tabId: string, options?: { allScopes?: boolean }) => {
       const folderTabs = useFolderTabsStore.getState()
@@ -3609,11 +3659,6 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     setFileTabs(tabs)
   }, [])
 
-  const activeFileTab = useMemo(
-    () => fileTabs.find((tab) => tab.id === activeFileTabId) ?? null,
-    [fileTabs, activeFileTabId]
-  )
-
   const activeFilePath = activeFileTab?.path ?? null
 
   useEffect(() => {
@@ -3743,6 +3788,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       setActivePane,
       activateConversationPane,
       activateFilePane,
+      toggleBrowserPane,
       switchFileTab,
       closeFileTab,
       closeOtherFileTabs,
@@ -3778,6 +3824,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       setActivePane,
       activateConversationPane,
       activateFilePane,
+      toggleBrowserPane,
       switchFileTab,
       closeFileTab,
       closeOtherFileTabs,
@@ -3811,14 +3858,17 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     ]
   )
 
+  const browserPaneVisible = activeFileTab?.kind === "browser" &&
+    mode === "fusion" && !effectiveConversationMaximized
   const view = useMemo<WorkspaceViewValue>(
     () => ({
       mode,
       activePane,
       filesMaximized: effectiveFilesMaximized,
       conversationMaximized: effectiveConversationMaximized,
+      browserPaneVisible,
     }),
-    [mode, activePane, effectiveFilesMaximized, effectiveConversationMaximized]
+    [mode, activePane, effectiveFilesMaximized, effectiveConversationMaximized, browserPaneVisible]
   )
 
   const fileTabsValue = useMemo<WorkspaceFileTabsValue>(

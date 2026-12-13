@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { BrowserWorkspaceTab } from "@/contexts/workspace-context"
 import type { BridgeGrant } from "@/lib/browser/browser-bridge"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 
 const api = vi.hoisted(() => ({
   bridgeOpen: vi.fn(),
@@ -13,6 +14,13 @@ const api = vi.hoisted(() => ({
   openExternalTab: vi.fn(),
   copyTextToClipboard: vi.fn(() => Promise.resolve(true)),
   isDesktop: vi.fn(() => false),
+  tabs: [] as BrowserWorkspaceTab[],
+  selected: null as BrowserWorkspaceTab | null,
+}))
+
+vi.mock("@/contexts/workspace-context", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/contexts/workspace-context")>()),
+  useWorkspaceFileTabs: () => ({ fileTabs: api.tabs, activeFileTab: api.selected }),
 }))
 
 vi.mock("@/lib/browser/browser-bridge", async (importOriginal) => ({
@@ -44,6 +52,7 @@ import { buildFileTabId } from "@/lib/file-tab-id"
 
 import { BRIDGE_FRAME_SANDBOX, BrowserBridgeView } from "./browser-bridge-view"
 import { BrowserTabView } from "./browser-tab-view"
+import { KeptBrowserTabs } from "./kept-browser-tabs"
 
 const grant: BridgeGrant = {
   targetPort: 3000,
@@ -278,25 +287,68 @@ describe("BrowserBridgeView", () => {
     expect(api.bridgeOpen).not.toHaveBeenCalled()
   })
 
-  it("mounts and releases a public page through the separate Electron surface", async () => {
+  it("hides a public Electron page while retaining its surface ID for reopening", async () => {
     const show = vi.fn()
     const hide = vi.fn()
     const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockReturnValue({ x: 20, y: 40, width: 600, height: 400 } as DOMRect)
     window.__tetherBrowserSurface = { show, hide }
     try {
-      const view = renderView(<BrowserBridgeView tab={tab("https://example.com/")} />)
+      const browser = tab("https://example.com/")
+      const scene = (hidden: boolean) => (
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <OverlayHostHiddenProvider hidden={hidden}>
+            <BrowserBridgeView tab={browser} />
+          </OverlayHostHiddenProvider>
+        </NextIntlClientProvider>
+      )
+      const view = render(scene(false))
       await waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
-        id: "tab-1:0", url: "https://example.com/",
+        id: "tab-1", url: "https://example.com/", revision: 0,
         rect: expect.objectContaining({ x: 20, y: 40, width: 600, height: 400 }),
       })))
       expect(api.bridgeOpen).not.toHaveBeenCalled()
-      view.unmount()
-      expect(hide).toHaveBeenCalledWith("tab-1:0")
+      view.rerender(scene(true))
+      expect(hide).toHaveBeenCalledWith("tab-1")
+      view.rerender(scene(false))
+      await waitFor(() => expect(show).toHaveBeenCalledTimes(2))
+      expect(show.mock.calls[1][0]).toMatchObject({ id: "tab-1", revision: 0 })
     } finally {
       delete window.__tetherBrowserSurface
       rect.mockRestore()
     }
+  })
+
+  it("keeps a loaded iframe and its bridge grant across tab switches", async () => {
+    api.bridgeOpen.mockResolvedValue(grant)
+    const original = tab()
+    const second = { ...tab("about:blank"), id: "browser:tab-2" }
+    api.tabs = [original, second]
+    api.selected = original
+    const scene = () => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <KeptBrowserTabs />
+      </NextIntlClientProvider>
+    )
+    const view = render(scene())
+    const frame = await screen.findByTitle("Dev server preview")
+
+    api.selected = second
+    api.tabs = [second, original]
+    view.rerender(scene())
+    expect(frame.closest("[data-visible]")).toHaveAttribute("inert")
+
+    api.selected = original
+    view.rerender(scene())
+    expect(screen.getByTitle("Dev server preview")).toBe(frame)
+    expect(api.bridgeOpen).toHaveBeenCalledTimes(1)
+    expect(api.bridgeClose).not.toHaveBeenCalled()
+
+    api.selected = second
+    api.tabs = [second]
+    view.rerender(scene())
+    expect(frame).not.toBeInTheDocument()
+    await waitFor(() => expect(api.bridgeClose).toHaveBeenCalledTimes(1))
   })
 
   it("keeps the address's fragment for the frame", async () => {

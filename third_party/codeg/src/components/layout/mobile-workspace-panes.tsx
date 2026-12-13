@@ -31,14 +31,19 @@ export function MobileWorkspacePanes({
           </div>
         </section>
       </OverlayHostHiddenProvider>
-      {!showConversation ? (
+      <OverlayHostHiddenProvider hidden={showConversation}>
         <section
-          className="absolute inset-0 flex min-h-0 flex-col overflow-hidden"
+          className={cn(
+            "absolute inset-0 flex min-h-0 flex-col overflow-hidden",
+            showConversation && "conversation-tab-hidden invisible"
+          )}
           data-workspace-pane="files"
+          aria-hidden={showConversation || undefined}
+          inert={showConversation || undefined}
         >
           {files}
         </section>
-      ) : null}
+      </OverlayHostHiddenProvider>
     </div>
   )
 }

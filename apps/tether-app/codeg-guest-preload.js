@@ -5,6 +5,9 @@ if (process.isMainFrame === true) {
     show(payload) {
       ipcRenderer.sendToHost('tether:browser-surface', payload)
     },
+    openExternal(url) {
+      if (navigator.userActivation.isActive) ipcRenderer.sendToHost('tether:browser-open-external', url)
+    },
     hide(id) {
       ipcRenderer.sendToHost('tether:browser-surface', { id })
     }

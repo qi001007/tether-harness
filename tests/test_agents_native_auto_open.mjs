@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import test from 'node:test'
-import { createAgentsPage, readCodegEditorPreferences } from '../packages/tether-ui/src/agents-page.js'
+import { antigravityLoginLinkReader, CodegBrowserTabs, createAgentsPage, readCodegEditorPreferences } from '../packages/tether-ui/src/agents-page.js'
 import { AgentCatalogView } from '../packages/tether-ui/src/agent-catalog.js'
 import { AgentAccountsPanel } from '../packages/tether-ui/src/agent-accounts-panel.js'
-import { antigravityLoginLinkReader, createTerminalDock } from '../packages/tether-ui/src/terminal-dock.js'
+import { createTerminalDock } from '../packages/tether-ui/src/terminal-dock.js'
 import { resolveCliPickerAddress, TetherFolderPickDialog } from '../packages/tether-ui/src/tether-folder-pick-dialog.js'
 
 function hookRenderer(executeGuest = () => undefined, Root = createAgentsPage) {
@@ -455,19 +455,51 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
     body: { agent: 'antigravity', agent_login: 'google-local', cols: 100, rows: 30 },
   })
   assert.deepEqual(guest.sent.at(-1), ['tether:node-cli-catalog-reply', {
-    id: 'agy-login', ok: true, data: { terminalId: loginTerminalId },
+    id: 'agy-login', ok: true, data: { terminalId: loginTerminalId, browserMode: 'manual' },
   }])
   assert.equal(projectTerminals.length, 1)
   const login = findElement(await renderer.render(props), createTerminalDock,
     (element) => element.props.initialSessionId === loginTerminalId)
-  assert.equal(login?.props.label, 'Antigravity 登录')
-  assert.equal(login.props.antigravityBrowserLogin, 'manual')
-  assert.equal(login.props.active, true)
-  login.props.onClose()
+  assert.ok(!login, 'the old host pane must not be opened')
+  const count = seen.length
+  send('wrong-id', 'antigravity_login_write', { terminalId, data: 'eA==' })
+  await flushHerdr()
+  assert.equal(seen.length, count)
+  assert.equal(guest.sent.at(-1)[1].ok, false)
+  send('paste', 'antigravity_login_write', {
+    terminalId: loginTerminalId, session_id: terminalId, data: 'eA==', device: 'other' })
+  await flushHerdr()
+  assert.deepEqual(seen.at(-1), {
+    url: '/api/devices/target-a/fs/terminal_write', base: 'https://controller.example.test',
+    body: { session_id: loginTerminalId, data: 'eA==' },
+  })
+  send('close', 'antigravity_login_stop', { terminalId: loginTerminalId })
+  await flushHerdr()
   assert.deepEqual(seen.at(-1), {
     url: '/api/devices/target-a/fs/terminal_stop', base: 'https://controller.example.test',
     body: { session_id: loginTerminalId },
   })
+})
+
+test('embedded browser tabs keep the same webview until explicitly closed', async () => {
+  const runtime = hookRenderer(undefined, CodegBrowserTabs)
+  const controller = { current: null }
+  const render = () => runtime.render({ React: runtime.React, controller, visible: true })
+  await render()
+  const page = { id: 'doc', revision: 0, url: 'https://example.test/', hidden: false }
+  controller.current(page)
+  const [first] = await render()
+  controller.current({ id: 'doc', hidden: true })
+  controller.current({ ...page, id: 'other' })
+  const [hidden, second] = await render()
+  assert.equal(hidden.props.key, first.props.key)
+  assert.equal(hidden.props.style.visibility, 'hidden')
+  assert.equal(second.props.style.visibility, 'visible')
+  controller.current({ id: 'other', closed: true })
+  controller.current(page)
+  const reopened = await render()
+  assert.deepEqual(reopened, [first])
+  runtime.unmount()
 })
 
 test('the Antigravity login terminal reads only a full, approved OAuth URL', () => {

@@ -24,7 +24,7 @@ import {
   useWorkspaceFileTabs,
   type FileWorkspaceTab,
 } from "@/contexts/workspace-context"
-import { BrowserTabView } from "@/components/browser/browser-tab-view"
+import { KeptBrowserTabs } from "@/components/browser/kept-browser-tabs"
 import { ImagePreview } from "@/components/files/image-preview"
 import { HtmlPreview } from "@/components/files/html-preview"
 import { MarkdownDocumentPreview } from "@/components/files/markdown-document-preview"
@@ -771,6 +771,7 @@ export function FileWorkspacePanel() {
     <div className="relative h-full min-h-0">
       <FileWorkspacePanelBody />
       <KeptOfficePreviews />
+      <KeptBrowserTabs />
     </div>
   )
 }
@@ -1689,11 +1690,7 @@ function FileWorkspacePanelBody() {
     )
   }
 
-  if (activeFileTab.kind === "browser") {
-    // Keyed by tab so switching between two browser tabs remounts the surface
-    // host (which hides the old webview and shows the new one).
-    return <BrowserTabView key={activeFileTab.id} tab={activeFileTab} />
-  }
+  if (activeFileTab.kind === "browser") return null
 
   if (activeFileTab.kind === "rich-diff") {
     const richDiffParts = parseFileTabId(activeFileTab.id)

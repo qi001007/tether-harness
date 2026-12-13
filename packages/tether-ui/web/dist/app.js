@@ -175153,6 +175153,8 @@ function readCodegPreferenceOverrides(storage) {
     if (shell) result.defaultShell = shell === "system" || shell === "auto" ? null : shell;
     const color2 = storage.getItem("tether.colorizeCommandOutput");
     if (color2 === "0" || color2 === "1") result.colorizeCommandOutput = color2 === "1";
+    const target = storage.getItem("tether.linkTarget");
+    if (target === "system" || target === "builtin") result.linkTarget = target;
     const notifications = storage.getItem("tether.notifications");
     if (notifications === "0" || notifications === "1") result.desktopNotifications = notifications === "1";
   } catch (_2) {
@@ -175469,6 +175471,7 @@ function createSettingsPanel(React6) {
     const cropUrlRef = React6.useRef("");
     const [uninstallBusy, setUninstallBusy] = React6.useState(false);
     const [uninstallNotice, setUninstallNotice] = React6.useState(null);
+    const [linkTarget, setLinkTarget] = React6.useState(() => readCodegPreferenceOverrides().linkTarget || "builtin");
     const [keepSurfaces, setKeepSurfaces] = React6.useState(() => {
       try {
         return localStorage.getItem("tether.keepSurfaces") !== "0";
@@ -176682,6 +176685,24 @@ function createSettingsPanel(React6) {
                 { value: "off", label: "\u5173\u95ED" }
               ],
               onChange: (next2) => saveCodegBooleanPreference(next2, setDesktopNotifications, "tether.notifications", "desktopNotifications")
+            })
+          ),
+          h3(
+            "div",
+            { style: settingRowStyle },
+            h3("span", { style: { fontSize: 13, color: ink }, title: "Google \u7B49\u8D26\u53F7\u6388\u6743\u4F7F\u7528\u7CFB\u7EDF\u6D4F\u89C8\u5668" }, "\u591A Agent \u7F51\u9875\u94FE\u63A5"),
+            h3(SegmentedControl, {
+              value: linkTarget,
+              ariaLabel: "\u591A Agent \u7F51\u9875\u94FE\u63A5",
+              options: [{ value: "builtin", label: "\u5185\u7F6E\u6D4F\u89C8\u5668" }, { value: "system", label: "\u7CFB\u7EDF\u6D4F\u89C8\u5668" }],
+              onChange: (next2) => {
+                setLinkTarget(next2);
+                try {
+                  localStorage.setItem("tether.linkTarget", next2);
+                } catch (_2) {
+                }
+                emitSettingsSync({ linkTarget: next2 });
+              }
             })
           ),
           h3(
@@ -181200,35 +181221,6 @@ function terminalBytes(data) {
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
   return bytes;
 }
-var ANTIGRAVITY_LOGIN_PROMPT = "Open this link in a browser to log in with Google:";
-var ANTIGRAVITY_REDIRECT = "https://antigravity.google/oauth-callback";
-function antigravityLoginLinkReader() {
-  const decoder = new TextDecoder();
-  let tail2 = "";
-  return (chunk, reset2 = false) => {
-    if (reset2) {
-      decoder.decode();
-      tail2 = "";
-    }
-    const lines = (tail2 + decoder.decode(chunk, { stream: true })).split("\n");
-    tail2 = lines.pop() || "";
-    if (tail2.length > 8192) tail2 = "";
-    let link2 = "";
-    for (const line of lines) {
-      let candidate = line.replace(/\x1b\[[0-9;]*m/g, "").trim();
-      if (candidate.startsWith(ANTIGRAVITY_LOGIN_PROMPT)) {
-        candidate = candidate.slice(ANTIGRAVITY_LOGIN_PROMPT.length).trim();
-      }
-      if (candidate.length > 8192 || !/^https:\/\/accounts\.google\.com\/[^\s\x00-\x1f\x7f]+$/.test(candidate)) continue;
-      try {
-        const url = new URL(candidate);
-        if (url.origin === "https://accounts.google.com" && ["/o/oauth2/auth", "/o/oauth2/v2/auth"].includes(url.pathname) && !url.username && !url.password && !url.hash && url.searchParams.getAll("redirect_uri").length === 1 && url.searchParams.get("redirect_uri") === ANTIGRAVITY_REDIRECT && url.searchParams.getAll("state").length === 1 && url.searchParams.get("state") && url.searchParams.getAll("scope").length === 1 && url.searchParams.get("scope") && url.searchParams.getAll("response_type").length === 1 && url.searchParams.get("response_type") === "code" && url.searchParams.getAll("client_id").length === 1 && /^[\w-]+\.apps\.googleusercontent\.com$/.test(url.searchParams.get("client_id") || "")) link2 = url.href;
-      } catch (_2) {
-      }
-    }
-    return link2;
-  };
-}
 var TERM_FONT = '"Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace';
 var LIGHT_THEME = {
   background: "#ffffff",
@@ -181283,7 +181275,7 @@ function requireManagedHerdr(catalog) {
   error.code = "upgrade_required";
   throw error;
 }
-function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cwd2, height = 240, initialShell = "", initialAgent = "", initialHerdrProject = false, initialHerdrAgentType = "", initialRuntimeAgentType = "", initialSessionId = "", initialCommand = "", initialArgv = null, label = "", themeMode = "auto", fill = false, antigravityBrowserLogin, active: active2 = true, onHeight, onClose }) {
+function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cwd2, height = 240, initialShell = "", initialAgent = "", initialHerdrProject = false, initialHerdrAgentType = "", initialRuntimeAgentType = "", initialSessionId = "", initialCommand = "", initialArgv = null, label = "", themeMode = "auto", fill = false, onHeight, onClose }) {
   const h3 = React6.createElement;
   const { TetherMenu } = React6.useMemo(() => createUiOverlays(React6, {
     createPortal: typeof globalThis !== "undefined" && typeof globalThis.__tetherCreatePortal === "function" ? globalThis.__tetherCreatePortal : typeof globalThis !== "undefined" && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === "function" ? globalThis.ReactDOM.createPortal : null
@@ -181300,7 +181292,6 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
   const [splittingHerdr, setSplittingHerdr] = React6.useState(false);
   const [legacyOutput, setLegacyOutput] = React6.useState("");
   const [legacyInput, setLegacyInput] = React6.useState("");
-  const [antigravityLink, setAntigravityLink] = React6.useState("");
   const [dark, setDark] = React6.useState(isDarkTheme);
   const useDark = themeMode === "dark" || dark;
   const hostRef = React6.useRef(null);
@@ -181311,8 +181302,6 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
   const ptyRef = React6.useRef(true);
   const deviceRef = React6.useRef(device);
   const postRef = React6.useRef(post);
-  const authPaneActive = React6.useRef(false);
-  authPaneActive.current = !!antigravityBrowserLogin && active2;
   const actionsRef = React6.useRef({ restart: () => {
   }, changeShell: () => {
   }, splitHerdr: () => {
@@ -181333,9 +181322,6 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
     if (termRef.current) termRef.current.options.theme = useDark ? DARK_THEME : LIGHT_THEME;
   }, [dark]);
   React6.useEffect(() => {
-    if (!active2) setAntigravityLink("");
-  }, [active2]);
-  React6.useEffect(() => {
     if (!runtime || !hostRef.current) {
       setStatus("error");
       setError("\u5F53\u524D\u5BBF\u4E3B\u4E0D\u652F\u6301\u4EA4\u4E92\u7EC8\u7AEF");
@@ -181351,7 +181337,6 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
     let resizeTimer = null;
     let timer = null;
     const decoder = new TextDecoder();
-    const readAuthLink = antigravityBrowserLogin ? antigravityLoginLinkReader() : null;
     const term = new runtime.Terminal({
       cursorBlink: true,
       cursorStyle: "bar",
@@ -181499,10 +181484,6 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
         failures = 0;
         since = Number(result.next) || since;
         const chunk = terminalBytes(result.data);
-        if (readAuthLink) {
-          const link2 = authPaneActive.current && !result.closed ? readAuthLink(chunk, result.reset) : readAuthLink(void 0, true);
-          if (link2 || result.reset || result.closed) setAntigravityLink(link2);
-        }
         if (chunk.length) {
           if (ptyRef.current) term.write(chunk);
           else setLegacyOutput((text2) => (result.reset ? "" : text2) + decoder.decode(chunk, { stream: true }));
@@ -181518,7 +181499,6 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
         failures += 1;
         if (failures >= 3 && !disposed) {
           sessionRef.current = "";
-          if (readAuthLink) setAntigravityLink("");
           setStatus("error");
           setError(String(cause && (cause.message || cause.code) || "\u7EC8\u7AEF\u8F93\u51FA\u8BFB\u53D6\u5931\u8D25"));
         }
@@ -181718,15 +181698,6 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
       }
     };
   }, [device, cwd2, initialSessionId]);
-  const openAntigravityLink = async () => {
-    if (!authPaneActive.current || !sessionRef.current || !antigravityLink) return;
-    try {
-      if (typeof window.tetherApp?.openExternal === "function") await window.tetherApp.openExternal(antigravityLink);
-      else window.open(antigravityLink, "_blank", "noopener,noreferrer");
-    } catch (_2) {
-      setError("\u65E0\u6CD5\u6253\u5F00\u7F51\u9875\uFF0C\u8BF7\u4ECE\u7EC8\u7AEF\u590D\u5236\u767B\u5F55\u94FE\u63A5\u3002");
-    }
-  };
   const sendLegacy = async (event) => {
     event.preventDefault();
     const current2 = sessionRef.current;
@@ -181882,12 +181853,6 @@ function createTerminalDock({ React: React6, Glyph, post, C: C2, device, cwd: cw
         title: cwd2,
         style: { flex: "1 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 11, color: palette.mute }
       }, cwd2 || ""),
-      active2 && status2 === "ready" && antigravityLink ? h3("button", {
-        type: "button",
-        className: "tether-hover",
-        onClick: () => void openAntigravityLink(),
-        style: { ...iconButton, width: "auto", padding: "0 8px", color: palette.ink, fontSize: 11.5 }
-      }, antigravityBrowserLogin === "local_cli" ? "\u91CD\u65B0\u6253\u5F00\u9A8C\u8BC1\u7F51\u9875" : "\u6253\u5F00\u9A8C\u8BC1\u7F51\u9875") : null,
       h3("span", { title: statusLabel, "aria-label": statusLabel, style: { width: 6, height: 6, borderRadius: 99, background: dot, flex: "0 0 auto" } }),
       initialHerdrAgentType ? h3("button", {
         type: "button",
@@ -184574,8 +184539,42 @@ var NODE_CLI_FIELDS = {
   bind_antigravity: ["path"],
   bind_cli: ["agentId", "path"],
   reset_cli: ["agentId"],
-  antigravity_login: []
+  antigravity_login: [],
+  antigravity_login_poll: ["terminalId", "since"],
+  antigravity_login_write: ["terminalId", "data"],
+  antigravity_login_resize: ["terminalId", "cols", "rows"],
+  antigravity_login_stop: ["terminalId"],
+  antigravity_login_browser: ["terminalId"]
 };
+var ANTIGRAVITY_LOGIN_PROMPT = "Open this link in a browser to log in with Google:";
+var ANTIGRAVITY_REDIRECT = "https://antigravity.google/oauth-callback";
+function antigravityLoginLinkReader() {
+  const decoder = new TextDecoder();
+  let tail2 = "";
+  return (chunk, reset2 = false) => {
+    if (reset2) {
+      decoder.decode();
+      tail2 = "";
+    }
+    const lines = (tail2 + decoder.decode(chunk, { stream: true })).split("\n");
+    tail2 = lines.pop() || "";
+    if (tail2.length > 8192) tail2 = "";
+    let link2 = "";
+    for (const line of lines) {
+      let candidate = line.replace(/\x1b\[[0-9;]*m/g, "").trim();
+      if (candidate.startsWith(ANTIGRAVITY_LOGIN_PROMPT)) {
+        candidate = candidate.slice(ANTIGRAVITY_LOGIN_PROMPT.length).trim();
+      }
+      if (candidate.length > 8192 || !/^https:\/\/accounts\.google\.com\/[^\s\x00-\x1f\x7f]+$/.test(candidate)) continue;
+      try {
+        const url = new URL(candidate);
+        if (url.origin === "https://accounts.google.com" && ["/o/oauth2/auth", "/o/oauth2/v2/auth"].includes(url.pathname) && !url.username && !url.password && !url.hash && url.searchParams.getAll("redirect_uri").length === 1 && url.searchParams.get("redirect_uri") === ANTIGRAVITY_REDIRECT && url.searchParams.getAll("state").length === 1 && url.searchParams.get("state") && url.searchParams.getAll("scope").length === 1 && url.searchParams.get("scope") && url.searchParams.getAll("response_type").length === 1 && url.searchParams.get("response_type") === "code" && url.searchParams.getAll("client_id").length === 1 && /^[\w-]+\.apps\.googleusercontent\.com$/.test(url.searchParams.get("client_id") || "")) link2 = url.href;
+      } catch (_2) {
+      }
+    }
+    return link2;
+  };
+}
 function cliFileNames(names) {
   return Array.isArray(names) ? [...new Set(names.slice(0, 12).filter((name) => typeof name === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(name)))] : [];
 }
@@ -184694,6 +184693,42 @@ function readCodegAppearance() {
     ...readCodegPreferenceOverrides()
   };
 }
+function CodegBrowserTabs({ React: React6, controller, visible }) {
+  const [tabs, setTabs] = React6.useState([]);
+  React6.useEffect(() => {
+    controller.current = (update) => setTabs((previous) => {
+      if (!update) return previous.length ? [] : previous;
+      const index = previous.findIndex((tab2) => tab2.id === update.id);
+      if (update.closed) return index === -1 ? previous : previous.filter((_2, i) => i !== index);
+      if (index === -1) return update.hidden ? previous : [...previous, update];
+      const tab = previous[index];
+      if (Object.keys(update).every((field) => tab[field] === update[field])) return previous;
+      const next2 = previous.slice();
+      next2[index] = { ...tab, ...update };
+      if (update.revision === 0 && tab.url === update.url) next2[index].revision = tab.revision;
+      return next2;
+    });
+    return () => {
+      controller.current = null;
+    };
+  }, [controller]);
+  return tabs.map((tab) => React6.createElement("webview", {
+    key: "browser:" + tab.id + ":" + tab.revision,
+    title: "\u6D4F\u89C8\u5668",
+    partition: "persist:tether-browser",
+    src: tab.url,
+    style: {
+      position: "absolute",
+      left: tab.left,
+      top: tab.top,
+      width: tab.width,
+      height: tab.height,
+      visibility: visible && !tab.hidden ? "visible" : "hidden",
+      border: 0,
+      background: "#fff"
+    }
+  }));
+}
 function createAgentsPage(props) {
   const { React: React6, devices = [], localDevice = "", activeDevice = "", isActive = true } = props;
   const online = devices.filter((item) => item && item.online);
@@ -184782,7 +184817,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
   const [extensionsOverview, setExtensionsOverview] = React6.useState(null);
   const [panes, setPanes] = React6.useState([]);
   const [activePane, setActivePane] = React6.useState("");
-  const [browserSurface, setBrowserSurface] = React6.useState(null);
+  const browserTabs = React6.useRef(null);
   const [workspaceOpen, setWorkspaceOpen] = React6.useState(false);
   const [homeOpen, setHomeOpen] = React6.useState(false);
   const [homeError, setHomeError] = React6.useState("");
@@ -185615,7 +185650,6 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
   };
   const closePane = (key) => {
     if (key === "codeg:home") return;
-    panes.find((pane) => pane.key === key)?.onClosed?.();
     setPanes((current2) => {
       const next2 = current2.filter((item) => item.key !== key);
       setActivePane((active2) => active2 === key ? (next2[next2.length - 1] || {}).key || "" : active2);
@@ -185623,7 +185657,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       return next2;
     });
   };
-  const openTerminal = (agent2, cwd3, terminalId, onClosed, antigravityBrowserLogin) => {
+  const openTerminal = (agent2, cwd3, terminalId) => {
     const project = (cwd3 || "").replace(/\\/g, "/").replace(/\/+$/, "");
     addPane({
       key: terminalId ? "node-pty:" + device + ":" + terminalId : "term:" + device + ":" + agent2.id + ":" + project,
@@ -185635,9 +185669,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       title: agent2.name,
       icon: agent2.icon,
       color: agent2.color,
-      dark: true,
-      onClosed,
-      antigravityBrowserLogin
+      dark: true
     });
   };
   const openHerdr = () => {
@@ -185822,10 +185854,16 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     let navigationRevision = 0;
     let verified;
     let capabilitiesRequest;
+    const logins = /* @__PURE__ */ new Map();
+    const closeLogins = () => {
+      for (const session2 of logins.values()) void session2.stop();
+      logins.clear();
+    };
     const onNavigation = (event) => {
       if (iframe || event.isMainFrame && !event.isInPlace) {
         navigationRevision += 1;
-        setBrowserSurface((current2) => current2?.paneKey === codegPane.key ? null : current2);
+        closeLogins();
+        browserTabs.current?.(null);
       }
     };
     const guestHasOrigin = () => {
@@ -186034,9 +186072,35 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
           }
           if (!current2()) return;
           if (login) {
-            openTerminal({ ...agent2, name: "Antigravity \u767B\u5F55" }, "", terminalId, () => void stop2(), session2.browser_mode);
-          } else openTerminal(agent2, cwd3, terminalId);
-          data = { terminalId };
+            logins.set(terminalId, { stop: stop2, pinnedBase, link: "", readLink: antigravityLoginLinkReader() });
+            data = { terminalId, browserMode: session2.browser_mode };
+          } else {
+            openTerminal(agent2, cwd3, terminalId);
+            data = { terminalId };
+          }
+        } else if (nodeCli && command.startsWith("antigravity_login_")) {
+          const { terminalId, ...params } = safeArgs;
+          const login = logins.get(terminalId);
+          if (!login || login.pinnedBase !== pinnedBase) throw new Error("\u767B\u5F55\u5DF2\u7ED3\u675F\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u767B\u5F55\u6807\u7B7E\u3002");
+          const action = command.slice("antigravity_login_".length);
+          if (action === "stop") {
+            logins.delete(terminalId);
+            await login.stop();
+            data = { stopped: true };
+          } else if (action === "browser") {
+            if (!login.link) throw new Error("\u9A8C\u8BC1\u94FE\u63A5\u5C1A\u672A\u5C31\u7EEA\u3002");
+            if (window.tetherApp?.openExternal) await window.tetherApp.openExternal(login.link);
+            else window.open(login.link, "_blank", "noopener,noreferrer");
+            data = { opened: true };
+          } else {
+            const frame2 = await postToTarget(fsPath + action, { session_id: terminalId, ...params }, pinnedBase);
+            if (action === "poll") {
+              const link2 = login.readLink(Uint8Array.from(atob(frame2.data || ""), (c) => c.charCodeAt(0)), frame2.reset);
+              if (link2 || frame2.reset) login.link = link2;
+              if (frame2.closed) login.link = "";
+              data = { ...frame2, browserReady: !!login.link };
+            } else data = frame2;
+          }
         } else if (nodeCli) {
           const { terminalId, folderId } = safeArgs;
           if (typeof terminalId !== "string" || !/^[0-9a-f]{24}$/.test(terminalId) || !Number.isSafeInteger(folderId) || folderId <= 0) throw new Error("\u65E0\u6548\u7684\u9879\u76EE CLI \u4F1A\u8BDD\u3002");
@@ -186055,7 +186119,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
         const status2 = error?.status || 0;
         reply2 = { ok: false, error: {
           code: error?.code || (status2 && status2 < 500 ? "request_failed" : "network_error"),
-          message: String(error?.message || error || (nodeCli ? "Target CLI request failed" : "Native DeepSeek request failed")),
+          message: command.startsWith("antigravity_login_") ? "\u767B\u5F55\u7EC8\u7AEF\u8FDE\u63A5\u5931\u8D25\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u767B\u5F55\u3002" : String(error?.message || error || (nodeCli ? "Target CLI request failed" : "Native DeepSeek request failed")),
           status: status2
         } };
       }
@@ -186095,11 +186159,11 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       } catch (_2) {
       }
     };
-    const showBrowserSurface = ({ id: id4, url, rect } = {}) => {
+    const showBrowserSurface = ({ id: id4, url, rect, closed, revision } = {}) => {
       const scope = codegScopeRef.current;
       if (typeof id4 !== "string" || !/^[\w:-]{1,160}$/.test(id4) || !scope.isCurrentTarget || scope.pane?.targetId !== device || !matchesCodegGuest({ pane: codegPane, element }) || !guestHasOrigin()) return;
       if (url === void 0) {
-        setBrowserSurface((current2) => current2?.id === id4 && current2.paneKey === codegPane.key ? null : current2);
+        browserTabs.current?.({ id: id4, hidden: true, closed: closed === true });
         return;
       }
       if (typeof url !== "string" || url.length > 8192 || !rect) return;
@@ -186115,10 +186179,11 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       const left = Math.max(0, x), top = Math.max(0, y);
       const right = Math.min(vw2, x + width2), bottom = Math.min(vh2, y + height);
       if (left >= right || top >= bottom) return;
-      setBrowserSurface({
-        paneKey: codegPane.key,
+      browserTabs.current?.({
         id: id4,
         url: parsed.href,
+        hidden: false,
+        revision: Number.isSafeInteger(revision) ? revision : 0,
         left: left / vw2 * 100 + "%",
         top: top / vh2 * 100 + "%",
         width: (right - left) / vw2 * 100 + "%",
@@ -186142,6 +186207,17 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
         void dispatchNativeBridge(event.args?.[0], null, true);
       } else if (event.channel === "tether:gemini-account-save" && event.args?.[0]) {
         void dispatchGeminiKey(event.args[0]);
+      } else if (event.channel === "tether:browser-open-external") {
+        const raw = event.args?.[0];
+        if (!guestHasOrigin() || !matchesCodegGuest({ pane: codegPane, element }) || !codegScopeRef.current.isCurrentTarget || typeof raw !== "string" || raw.length > 8192) return;
+        try {
+          const target = new URL(raw);
+          if (["https:", "http:"].includes(target.protocol) && !target.username && !target.password) {
+            void window.tetherApp?.openExternal?.(target.href).catch(() => {
+            });
+          }
+        } catch (_2) {
+        }
       } else if (event.channel === "tether:browser-surface") {
         showBrowserSurface(event.args?.[0]);
       }
@@ -186153,7 +186229,8 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     sender.addEventListener(messageEvent, onMessage);
     return () => {
       active2 = false;
-      setBrowserSurface((current2) => current2?.paneKey === codegPane.key ? null : current2);
+      closeLogins();
+      browserTabs.current?.(null);
       element.removeEventListener(navigationEvent, onNavigation);
       sender.removeEventListener(messageEvent, onMessage);
     };
@@ -187013,20 +187090,11 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
       partition: pane.service.partition,
       style: { flex: "1 1 auto", width: "100%", minHeight: 0, border: 0, background: "#fff" }
     }),
-    pane.key === browserSurface?.paneKey && pane.service.serviceId === "codeg" && workspaceOpen && activePane === pane.key ? h3("webview", {
-      key: "browser:" + browserSurface.id,
-      title: "\u6D4F\u89C8\u5668",
-      partition: "persist:tether-browser",
-      src: browserSurface.url,
-      style: {
-        position: "absolute",
-        left: browserSurface.left,
-        top: browserSurface.top,
-        width: browserSurface.width,
-        height: browserSurface.height,
-        border: 0,
-        background: "#fff"
-      }
+    pane.service.serviceId === "codeg" ? h3(CodegBrowserTabs, {
+      key: pane.key + ":" + pane.service.endpoint + ":" + (pane.service.openRevision || 0) + ":browsers",
+      React: React6,
+      controller: browserTabs,
+      visible: isActive && isCurrentTarget && workspaceOpen && activePane === pane.key
     }) : null,
     pane.service.serviceId === serviceView?.serviceId && serviceFrameState === "loading" ? h3("div", { role: "status", style: {
       position: "absolute",
@@ -187070,8 +187138,6 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
     initialShell: pane.shell || "",
     initialHerdrProject: pane.herdrProject || false,
     initialSessionId: pane.terminalId || "",
-    antigravityBrowserLogin: pane.antigravityBrowserLogin,
-    active: isActive && isCurrentTarget && workspaceOpen && activePane === pane.key,
     initialHerdrAgentType: pane.herdrAgentType || "",
     initialRuntimeAgentType: pane.runtimeAgentType || "",
     initialCommand: pane.initialCommand || "",
@@ -211163,7 +211229,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           chatAnimations,
           chatContentWidth,
           closeBehavior,
-          desktopNotifications: readCodegPreferenceOverrides().desktopNotifications
+          ...readCodegPreferenceOverrides()
         };
       };
       const pushSettingsToFrames = (detail) => {

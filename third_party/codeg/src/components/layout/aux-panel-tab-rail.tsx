@@ -55,21 +55,16 @@ type RailIcon = ComponentType<{ className?: string }>
 interface AuxPanelTabRailProps {
   /** The tabs to list, top to bottom. */
   tabs: AuxTabOrder
-  /**
-   * Off while only Session Details is shown (chat mode, no folder): the rail
-   * is `hidden` then — display:none takes its lone trigger out of the tab
-   * order, while the trigger stays in the DOM so the panel's
-   * `aria-labelledby` still resolves to a name.
-   */
-  visible: boolean
+  reorderable: boolean
   icons: Record<AuxPanelTab, RailIcon>
   labelOf: (tab: AuxPanelTab) => string
   /** The tab the panel shows: the one whose click closes it. */
-  activeTab: AuxPanelTab
+  activeTab: AuxPanelTab | null
   /** A click on the tab that was already selected. */
   onReselect: () => void
   browserLabel?: string
-  onOpenBrowser?: () => void
+  browserVisible?: boolean
+  onToggleBrowser?: () => void
 }
 
 /**
@@ -82,18 +77,19 @@ interface AuxPanelTabRailProps {
  * tabs move freely under the pointer and the preference — which other windows
  * are listening to — is written once, on release.
  *
- * Clicking the tab that is already selected hides the panel (see
+ * Clicking the tab that is already selected hides its content (see
  * `useTabReselect`); a drag that starts on it does not.
  */
 export function AuxPanelTabRail({
   tabs,
-  visible,
+  reorderable,
   icons,
   labelOf,
   activeTab,
   onReselect,
   browserLabel,
-  onOpenBrowser,
+  browserVisible,
+  onToggleBrowser,
 }: AuxPanelTabRailProps) {
   const [dragOrder, setDragOrder] = useState<AuxPanelTab[] | null>(null)
   const dragOrderRef = useRef<AuxPanelTab[] | null>(null)
@@ -163,11 +159,9 @@ export function AuxPanelTabRail({
         // the settings button of the corner overlay above (`pr-3` + half an
         // `h-6 w-6` button, both rem, so they stay lined up at any zoom), and
         // within a pixel of the Windows/Linux close button's centre.
-        "flex w-12 shrink-0 flex-col items-center bg-sidebar/55 py-2",
-        !visible && "hidden"
+        "flex w-12 shrink-0 flex-col items-center bg-sidebar/55 py-2"
       )}
     >
-      {visible ? (
         <Reorder.Group
           as="div"
           axis="y"
@@ -181,6 +175,7 @@ export function AuxPanelTabRail({
               tab={tab}
               label={labelOf(tab)}
               Icon={icons[tab]}
+              reorderable={reorderable}
               isFirst={tab === shown[0]}
               isLast={tab === shown[shown.length - 1]}
               selected={tab === activeTab}
@@ -191,28 +186,16 @@ export function AuxPanelTabRail({
             />
           ))}
         </Reorder.Group>
-      ) : (
-        // No Reorder wrapper while hidden: a layout-animated item measured at
-        // display:none would fly in from the corner when the rail reappears.
-        shown.map((tab) => {
-          const Icon = icons[tab]
-          const label = labelOf(tab)
-          return (
-            <TabsPrimitive.Trigger
-              key={tab}
-              value={tab}
-              title={label}
-              aria-label={label}
-              className={TRIGGER_CLASS}
-            >
-              <Icon className={TETHER_NAV_ICON_CLASS} />
-            </TabsPrimitive.Trigger>
-          )
-        })
-      )}
-      {onOpenBrowser && (
-        <button type="button" className={cn(TRIGGER_CLASS, "mt-1")} onClick={onOpenBrowser}
-          title={browserLabel} aria-label={browserLabel}>
+      {onToggleBrowser && (
+        <button
+          type="button"
+          className={cn(TRIGGER_CLASS, "mt-1")}
+          data-state={browserVisible ? "active" : "inactive"}
+          aria-pressed={browserVisible}
+          onClick={onToggleBrowser}
+          title={browserLabel}
+          aria-label={browserLabel}
+        >
           <Globe className={TETHER_NAV_ICON_CLASS} />
         </button>
       )}
@@ -224,6 +207,7 @@ interface AuxTabRailItemProps {
   tab: AuxPanelTab
   label: string
   Icon: RailIcon
+  reorderable: boolean
   isFirst: boolean
   isLast: boolean
   selected: boolean
@@ -237,6 +221,7 @@ function AuxTabRailItem({
   tab,
   label,
   Icon,
+  reorderable,
   isFirst,
   isLast,
   selected,
@@ -281,7 +266,7 @@ function AuxTabRailItem({
     <Reorder.Item
       as="div"
       value={tab}
-      drag="y"
+      drag={reorderable ? "y" : false}
       layout="position"
       whileDrag={WHILE_DRAG}
       onDragStart={() => {
@@ -314,8 +299,8 @@ function AuxTabRailItem({
         value={tab}
         title={label}
         aria-label={label}
-        aria-keyshortcuts={MOVE_KEYS}
-        onKeyDown={onKeyDown}
+        aria-keyshortcuts={reorderable ? MOVE_KEYS : undefined}
+        onKeyDown={reorderable ? onKeyDown : undefined}
         {...reselect.triggerProps}
         className={TRIGGER_CLASS}
       >

@@ -21,6 +21,8 @@ import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { QoderAccountPanel } from "@/components/workspace/qoder-account-panel"
+import { useTabActions } from "@/contexts/tab-context"
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import {
   requestTetherAgentAccounts,
   resolveTetherAccountAgentId,
@@ -31,7 +33,7 @@ import {
   type TargetAgentAccountStatus,
 } from "@/lib/tether-agent-accounts"
 import { onNativeDshGuestActivity } from "@/lib/native-dsh"
-import { openNodeAntigravityLogin, type NodeCliAgent } from "@/lib/tether-node-cli"
+import { openNodeAntigravityLogin, stopNodeAntigravityLogin, type NodeCliAgent } from "@/lib/tether-node-cli"
 import type { AgentType } from "@/lib/types"
 import { requestAgentConfiguration } from "@/lib/tether-settings-routing"
 import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
@@ -113,6 +115,8 @@ export function TetherTargetAccountPanel({
   targetAgentId, agentType, hostBridgeReady, targetAntigravityCliReady, loginHint,
 }: TargetAccountPanelProps) {
   const zh = useLocale().toLowerCase().startsWith("zh")
+  const { openTerminalTab } = useTabActions()
+  const route = useOptionalWorkbenchRoute()
   const [account, setAccount] = useState<TargetAgentAccountStatus | null>(null)
   const [loading, setLoading] = useState(hostBridgeReady)
   const [openingLogin, setOpeningLogin] = useState(false)
@@ -153,7 +157,17 @@ export function TetherTargetAccountPanel({
   const openGoogleLogin = async () => {
     setOpeningLogin(true)
     try {
-      await openNodeAntigravityLogin()
+      const terminalId = await openNodeAntigravityLogin()
+      if (!active.current) {
+        void stopNodeAntigravityLogin(terminalId).catch(() => {})
+        return
+      }
+      openTerminalTab(0, "", {
+        agentType: "antigravity",
+        title: zh ? "Antigravity 登录" : "Antigravity sign-in",
+        antigravityLoginSession: terminalId,
+      })
+      route?.openConversations()
     } catch (error) {
       toast.error(zh ? "无法打开 Antigravity 登录终端" : "Could not open the Antigravity sign-in terminal", {
         description: error instanceof Error ? error.message : undefined,

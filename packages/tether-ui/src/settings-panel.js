@@ -15,6 +15,8 @@ export function readCodegPreferenceOverrides(storage) {
     if (shell) result.defaultShell = shell === 'system' || shell === 'auto' ? null : shell
     const color = storage.getItem('tether.colorizeCommandOutput')
     if (color === '0' || color === '1') result.colorizeCommandOutput = color === '1'
+    const target = storage.getItem('tether.linkTarget')
+    if (target === 'system' || target === 'builtin') result.linkTarget = target
     const notifications = storage.getItem('tether.notifications')
     if (notifications === '0' || notifications === '1') result.desktopNotifications = notifications === '1'
   } catch (_) { /* unavailable storage does not override a target */ }
@@ -209,6 +211,7 @@ export function createSettingsPanel(React) {
     const cropUrlRef = React.useRef('')
     const [uninstallBusy, setUninstallBusy] = React.useState(false)
     const [uninstallNotice, setUninstallNotice] = React.useState(null)
+    const [linkTarget, setLinkTarget] = React.useState(() => readCodegPreferenceOverrides().linkTarget || 'builtin')
     const [keepSurfaces, setKeepSurfaces] = React.useState(() => {
       try { return localStorage.getItem('tether.keepSurfaces') !== '0' } catch (_) { return true }
     })
@@ -1015,6 +1018,17 @@ export function createSettingsPanel(React) {
               { value: 'off', label: '关闭' }
             ],
             onChange: (next) => saveCodegBooleanPreference(next, setDesktopNotifications, 'tether.notifications', 'desktopNotifications')
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink }, title: 'Google 等账号授权使用系统浏览器' }, '多 Agent 网页链接'),
+          h(SegmentedControl, {
+            value: linkTarget, ariaLabel: '多 Agent 网页链接',
+            options: [{ value: 'builtin', label: '内置浏览器' }, { value: 'system', label: '系统浏览器' }],
+            onChange: (next) => {
+              setLinkTarget(next)
+              try { localStorage.setItem('tether.linkTarget', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ linkTarget: next })
+            }
           })),
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '关闭窗口行为'),

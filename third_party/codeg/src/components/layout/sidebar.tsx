@@ -117,7 +117,7 @@ function SidebarNavButton({
   )
 }
 
-export function Sidebar() {
+export function Sidebar({ keepMounted = false }: { keepMounted?: boolean }) {
   const t = useTranslations("Folder.sidebar")
   const tSettings = useTranslations("SettingsShell.nav")
   const { isOpen, toggle } = useSidebarContext()
@@ -217,7 +217,7 @@ export function Sidebar() {
     }
   }, [allExpanded])
 
-  if (!isOpen) return null
+  if (!isOpen && !keepMounted) return null
 
   return (
     <aside className="@container/sidebar flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none">

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AppearanceProvider } from "@/components/appearance-provider"
+import { getBrowserPrefs, setAllDefaultLinkTargets } from "@/lib/browser/browser-prefs"
 import { useTerminalFont } from "@/hooks/use-appearance"
 import { useMonacoEditorOptions } from "@/hooks/use-monaco-editor-options"
 import zhMessages from "@/i18n/messages/zh-CN.json"
@@ -156,6 +157,7 @@ describe("TetherSessionBridge", () => {
           chatAnimations: false,
           chatContentWidth: 960,
           defaultShell: "pwsh.exe",
+          linkTarget: "system",
           colorizeCommandOutput: true,
           desktopNotifications: false,
           closeBehavior: "minimize",
@@ -173,6 +175,8 @@ describe("TetherSessionBridge", () => {
     expect(mocks.setZoomLevel).toHaveBeenCalledWith(100)
     expect(mocks.setChatAnimations).toHaveBeenCalledWith(false)
     expect(mocks.setChatContentWidth).toHaveBeenCalledWith(960)
+    expect(Object.values(getBrowserPrefs().defaultTarget).every((target) => target === "system")).toBe(true)
+    setAllDefaultLinkTargets("builtin")
     expect(loadDesktopNotificationPrefs().enabled).toBe(false)
 
     await waitFor(() =>

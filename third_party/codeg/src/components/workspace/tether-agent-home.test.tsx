@@ -102,6 +102,9 @@ vi.mock("@/contexts/tab-context", () => ({
     }),
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
+  useOptionalWorkbenchRoute: () => ({
+    openConversations: mocks.openConversations,
+  }),
   useWorkbenchRoute: () => ({
     setRoute: mocks.setRoute,
     openConversations: mocks.openConversations,
@@ -1191,7 +1194,7 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
           id: request.id, ok: true, data: request.command === "list" ? [{
             id: "antigravity", name: "Google Antigravity", available: true,
             antigravity: { cli_path: path, ide_path: "", legacy_acp_path: "", install_dir: "" },
-          }] : { terminalId: "fixture" },
+          }] : { terminalId: "0123456789abcdef01234567" },
         })
       },
       onReply(listener: (reply: unknown) => void) {
@@ -1216,6 +1219,12 @@ describe("TetherAgentPage terminal tab & launch bridge", () => {
       expect(screen.getByText("Sign-in unverified")).toBeInTheDocument()
       fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" }))
       expect(calls).toHaveBeenCalledWith("antigravity_login", {})
+      await waitFor(() => expect(mocks.openTerminalTab).toHaveBeenCalledWith(0, "", {
+        agentType: "antigravity",
+        title: "Antigravity sign-in",
+        antigravityLoginSession: "0123456789abcdef01234567",
+      }))
+      expect(mocks.openConversations).toHaveBeenCalledTimes(1)
     } finally {
       mocks.agent = previousAgent
       window.sessionStorage.removeItem("tether_embedded_host")

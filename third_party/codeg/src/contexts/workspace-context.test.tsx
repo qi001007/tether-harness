@@ -3778,11 +3778,13 @@ describe("browser tabs", () => {
       restoreBrowserTabs,
       suspendBrowserTab,
       setActivePane,
+      toggleBrowserPane,
     } = useWorkspaceActions()
     const { fileTabs, activeFileTabId } = useWorkspaceFileTabs()
-    const { activePane } = useWorkspaceView()
+    const { activePane, browserPaneVisible } = useWorkspaceView()
     return (
       <div>
+        <button onClick={toggleBrowserPane}>toggle-browser</button>
         <button onClick={() => openBrowserTab("https://example.com/docs#top")}>
           open
         </button>
@@ -4074,6 +4076,7 @@ describe("browser tabs", () => {
         </pre>
         <span data-testid="active">{activeFileTabId ?? ""}</span>
         <span data-testid="pane">{activePane}</span>
+        <span data-testid="browser-visible">{String(browserPaneVisible)}</span>
       </div>
     )
   }
@@ -4143,6 +4146,34 @@ describe("browser tabs", () => {
     act(() => screen.getByText("open").click())
     act(() => screen.getByText("open-same").click())
     expect(readTabs()).toHaveLength(3)
+  })
+
+  it("hides and resumes the same browser tab, destroying the Electron surface only on close", () => {
+    const show = vi.fn()
+    window.__tetherBrowserSurface = { show, hide: vi.fn() }
+    try {
+      render(<WorkspaceProvider><BrowserProbe /></WorkspaceProvider>)
+      act(() => screen.getByText("open").click())
+      const [original] = readTabs()
+      expect(screen.getByTestId("browser-visible")).toHaveTextContent("true")
+
+      act(() => screen.getByText("toggle-browser").click())
+      expect(screen.getByTestId("browser-visible")).toHaveTextContent("false")
+      expect(readTabs()).toEqual([original])
+      expect(show).not.toHaveBeenCalled()
+
+      act(() => screen.getByText("toggle-browser").click())
+      expect(screen.getByTestId("browser-visible")).toHaveTextContent("true")
+      expect(readTabs()).toEqual([original])
+
+      act(() => screen.getByText("close-active").click())
+      expect(readTabs()).toEqual([])
+      expect(show).toHaveBeenCalledExactlyOnceWith({
+        id: original.id.slice("browser:".length), closed: true,
+      })
+    } finally {
+      delete window.__tetherBrowserSurface
+    }
   })
 
   it("inserts an adopted popup right after its opener and activates it", () => {
@@ -5403,6 +5434,7 @@ it("retains mobile conversation identity, connection and runtime through A(files
   })
   act(() => scopedWorkspace.openSessionFileDiff("a.ts", "diff", "A"))
   const node = screen.getByTestId("mobile-conversation")
+  const files = screen.getByTestId("mobile-files")
   const connection = connections.getConnection("mobile-tab")
   const session = useConversationRuntimeStore
     .getState()
@@ -5412,6 +5444,7 @@ it("retains mobile conversation identity, connection and runtime through A(files
   for (const scope of [2, 1, 2]) {
     act(() => useFolderTabsStore.getState().activateScope(scope))
     expect(screen.getByTestId("mobile-conversation")).toBe(node)
+    expect(screen.getByTestId("mobile-files")).toBe(files)
     expect(node).toHaveAttribute("data-overlay-hidden", String(scope === 1))
     expect(node.closest("section")).toHaveAttribute(
       "aria-hidden",
@@ -5429,7 +5462,7 @@ it("retains mobile conversation identity, connection and runtime through A(files
       )
     } else {
       expect(node.closest("section")).not.toHaveAttribute("inert")
-      expect(screen.queryByTestId("mobile-files")).not.toBeInTheDocument()
+      expect(screen.getByTestId("mobile-files").closest("section")).toHaveAttribute("inert")
     }
     expect(connections.getConnection("mobile-tab")).toBe(connection)
     expect(
@@ -5440,12 +5473,13 @@ it("retains mobile conversation identity, connection and runtime through A(files
   expect(unmounted).not.toHaveBeenCalled()
   expect(api.acpConnect).toHaveBeenCalledOnce()
   expect(api.acpDisconnect).not.toHaveBeenCalled()
-  expect(filesUnmounted).toHaveBeenCalledTimes(2)
+  expect(filesUnmounted).not.toHaveBeenCalled()
   // A real teardown still releases both resources after the retained view closes.
   await act(async () => {
     view.unmount()
   })
   expect(unmounted).toHaveBeenCalledOnce()
+  expect(filesUnmounted).toHaveBeenCalledOnce()
   expect(api.acpDisconnect).toHaveBeenCalledWith("mobile-connection")
   expect(useConversationRuntimeStore.getState().byConversationId.has(42)).toBe(
     false

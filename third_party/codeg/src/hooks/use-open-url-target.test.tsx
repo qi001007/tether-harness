@@ -47,7 +47,7 @@ import {
   bridgeStatus,
   resetBridgeStatusForTests,
 } from "@/lib/browser/browser-bridge"
-import { resetBrowserPrefsForTests } from "@/lib/browser/browser-prefs"
+import { resetBrowserPrefsForTests, setAllDefaultLinkTargets } from "@/lib/browser/browser-prefs"
 import { isPrimaryModifier, useOpenUrlTarget } from "./use-open-url-target"
 
 const AVAILABLE = {
@@ -88,6 +88,23 @@ describe("useOpenUrlTarget", () => {
   afterEach(() => {
     resetBrowserPrefsForTests()
     setBrowserCapabilitiesForTests(null)
+  })
+
+  it("uses the Tether browser preference for public pages and the system for Google sign-in", () => {
+    mocks.desktop = false
+    window.__tetherBrowserSurface = { show: vi.fn(), hide: vi.fn() }
+    try {
+      setBrowserCapabilitiesForTests({ ...AVAILABLE, available: false })
+      const { result } = renderHook(() => useOpenUrlTarget())
+      expect(result.current("https://example.org/docs", { source: "terminal" }).kind).toBe("builtin")
+      expect(result.current("https://accounts.google.com/", { source: "transcript" }).kind).toBe("system")
+      setAllDefaultLinkTargets("system")
+      expect(result.current("https://example.org/docs", { source: "editor" }).kind).toBe("system")
+    } finally {
+      delete window.__tetherBrowserSurface
+      mocks.desktop = true
+      setAllDefaultLinkTargets("builtin")
+    }
   })
 
   it("opens a web link in a built-in tab by default, synchronously, and toasts once", () => {

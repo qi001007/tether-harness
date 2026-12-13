@@ -108,8 +108,9 @@ import { cn } from "@/lib/utils"
 import { isDesktop } from "@/lib/platform"
 import {
   WINDOW_CAPTION_WIDTH,
+  auxRailWidthAtZoom,
   leftChromeReserve,
-  rightChromeReserve,
+  workspaceRightChromeReserve,
 } from "@/lib/window-chrome"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePlatform } from "@/hooks/use-platform"
@@ -203,10 +204,10 @@ function resolvePanelSizeRange(
  * on a per-toggle sequence, so a fresh toggle mid-slide re-arms the timer
  * instead of inheriting the old one.
  */
-function usePanelSlideOnToggle(open: boolean, ready: boolean): boolean {
+function usePanelSlideOnToggle(open: boolean | string, ready: boolean): boolean {
   const [animating, setAnimating] = useState(false)
   const [slideSeq, setSlideSeq] = useState(0)
-  const [prevOpen, setPrevOpen] = useState<boolean | null>(null)
+  const [prevOpen, setPrevOpen] = useState<boolean | string | null>(null)
 
   if (ready) {
     if (prevOpen === null) {
@@ -345,7 +346,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
 
   const { isConversations } = useWorkbenchRoute()
   const { isOpen: sidebarOpen } = useSidebarContext()
-  const { isOpen: auxOpen } = useAuxPanelContext()
+  const { isOpen: auxOpen, activeTab: auxTab } = useAuxPanelContext()
   const { isMac, isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
   const hasConvTabs = useVisibleConversationTabs().length > 0
@@ -360,11 +361,12 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
   // tabs never render underneath. The reserve scales with the app zoom so it
   // tracks the rem-sized overlay buttons (which grow with zoom).
   const leftReserve = leftChromeReserve(isMac && isDesktop(), zoomLevel)
-  const rightReserve = rightChromeReserve(winLinuxControls, zoomLevel)
   // A corner needs reserving only while no side panel covers it, and that
   // width slides in and out with the panel's own toggle (ChromeReserve).
   const leftCornerWidth = sidebarOpen ? 0 : leftReserve
-  const rightCornerWidth = auxOpen ? 0 : rightReserve
+  const rightCornerWidth = workspaceRightChromeReserve(
+    winLinuxControls, zoomLevel, auxOpen, auxTab !== null
+  )
   // The conversation column covers the whole middle area, the file column
   // hidden under it: there is no file column (conversation mode), or the
   // conversation is maximized over it.
@@ -788,6 +790,7 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
   } = useSidebarContext()
   const {
     isOpen: auxOpenRequested,
+    activeTab: auxTab,
     restored: auxRestored,
     width: auxWidth,
     minWidth: auxMinWidth,
@@ -810,6 +813,9 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
   // to conversations restores exactly what was there.
   const { isConversations } = useWorkbenchRoute()
   const auxOpen = auxOpenRequested && isConversations
+  const auxExpanded = auxOpen && auxTab !== null
+  const { zoomLevel } = useZoomLevel()
+  const auxRailWidth = auxRailWidthAtZoom(zoomLevel)
   const terminalOpen = terminalOpenRequested && isConversations
 
   // Animate the shell (horizontal) group while the sidebar/aux toggle and the
@@ -817,10 +823,13 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
   // and closed instead of snapping. Gated on `restored` so hydrating the
   // persisted open/closed state on load doesn't animate. The terminal has no
   // persisted state (always starts closed), so it's always "ready".
-  const sidebarAnimating = usePanelSlideOnToggle(sidebarOpen, sidebarRestored)
-  const auxAnimating = usePanelSlideOnToggle(auxOpen, auxRestored)
+  const shellSlideAnimating = usePanelSlideOnToggle(
+    `${sidebarOpen}:${auxOpen}:${auxExpanded}`,
+    sidebarRestored && auxRestored
+  )
   const terminalAnimating = usePanelSlideOnToggle(terminalOpen, true)
-  const shellSlideAnimating = sidebarAnimating || auxAnimating
+  const [sidebarHasOpened, setSidebarHasOpened] = useState(sidebarOpen)
+  if (sidebarOpen && !sidebarHasOpened) setSidebarHasOpened(true)
 
   const shellGroupRef = useRef<ImperativePanelGroupHandle | null>(null)
   const mainGroupRef = useRef<ImperativePanelGroupHandle | null>(null)
@@ -835,7 +844,7 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
   // against the full container width left the side columns up to a pixel off
   // their requested width, by an amount that changes with every window width —
   // the divider crept sub-pixel on each resize step.
-  const shellHandlesWidth = (sidebarOpen ? 1 : 0) + (auxOpen ? 1 : 0)
+  const shellHandlesWidth = (sidebarOpen ? 1 : 0) + (auxExpanded ? 1 : 0)
   const shellPanelsWidth =
     shellWidth > 0 ? Math.max(1, shellWidth - shellHandlesWidth) : 0
   const mainHandlesHeight = terminalOpen ? 1 : 0
@@ -922,9 +931,10 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
     const requestedLeft = sidebarOpen
       ? clamp(sidebarWidth, sidebarMinWidth, sidebarMaxWidth)
       : 0
-    const requestedRight = auxOpen
+    const requestedRight = auxExpanded
       ? clamp(auxWidth, auxMinWidth, auxMaxWidth)
-      : 0
+      : auxOpen ? auxRailWidth : 0
+    const minRight = auxExpanded ? auxMinWidth : requestedRight
 
     const totalWidth =
       shellPanelsWidth > 0
@@ -950,9 +960,9 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
         shortfall += sidebarMinWidth - left
         left = sidebarMinWidth
       }
-      if (auxOpen && right < auxMinWidth) {
-        shortfall += auxMinWidth - right
-        right = auxMinWidth
+      if (right < minRight) {
+        shortfall += minRight - right
+        right = minRight
       }
       if (sidebarOpen && shortfall > 0) {
         left -= Math.min(shortfall, left - sidebarMinWidth)
@@ -963,7 +973,9 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
   }, [
     auxMaxWidth,
     auxMinWidth,
+    auxExpanded,
     auxOpen,
+    auxRailWidth,
     auxWidth,
     shellPanelsWidth,
     sidebarMaxWidth,
@@ -1148,7 +1160,7 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
         }
       }
 
-      if (auxOpen) {
+      if (auxExpanded) {
         const nextAuxWidth = (normalizedLayout[2] / 100) * shellPanelsWidth
         const withinAuxRange =
           nextAuxWidth >= auxMinWidth - 1 && nextAuxWidth <= auxMaxWidth + 1
@@ -1159,6 +1171,7 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
     },
     [
       applyShellLayout,
+      auxExpanded,
       auxMaxWidth,
       auxMinWidth,
       auxOpen,
@@ -1224,8 +1237,8 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
   // anything from it — they take their state from context — so React bails
   // out of re-rendering their (large) subtrees instead of redoing the whole
   // workspace each frame.
-  const sidebarElement = useMemo(() => <Sidebar />, [])
-  const auxElement = useMemo(() => <AuxPanel />, [])
+  const sidebarElement = useMemo(() => <Sidebar keepMounted />, [])
+  const auxElement = useMemo(() => <AuxPanel visible={isConversations} />, [isConversations])
   const terminalElement = useMemo(() => <TerminalPanel />, [])
   const workspaceElement = useMemo(
     () => <WorkspaceContent>{children}</WorkspaceContent>,
@@ -1239,8 +1252,8 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
     safeShellWidth
   )
   const auxSizeRange = resolvePanelSizeRange(
-    auxMinWidth,
-    auxMaxWidth,
+    auxExpanded ? auxMinWidth : shellSides.right,
+    auxExpanded ? auxMaxWidth : shellSides.right,
     safeShellWidth
   )
 
@@ -1271,13 +1284,19 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
           minSize={sidebarOpen ? sidebarSizeRange.minSize : 0}
           maxSize={sidebarOpen ? sidebarSizeRange.maxSize : 0}
         >
-          {/* `bg-sidebar` on the wrapper (not just the Sidebar surface) so the
-              collapse never flashes white: Sidebar `return null`s the instant
-              it closes, but the panel keeps a shrinking width for the 240ms
-              slide — an un-backed wrapper would show the root `bg-background`
-              (white) through that gap. */}
-          <div className="h-full min-h-0 overflow-hidden ws-surface-sidebar">
-            {sidebarElement}
+          <div className="relative h-full min-h-0 overflow-hidden ws-surface-sidebar">
+            <div
+              className="workspace-side-motion absolute inset-y-0 left-0"
+              data-side="left"
+              data-visible={sidebarOpen}
+              style={{ width: shellSides.left || sidebarWidth }}
+              inert={!sidebarOpen || undefined}
+              aria-hidden={!sidebarOpen || undefined}
+            >
+              <OverlayHostHiddenProvider hidden={!sidebarOpen}>
+                {sidebarHasOpened && sidebarElement}
+              </OverlayHostHiddenProvider>
+            </div>
           </div>
         </ResizablePanel>
 
@@ -1362,9 +1381,9 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
 
         <ResizableHandle
           withHandle
-          disabled={!auxOpen}
+          disabled={!auxExpanded}
           className={
-            auxOpen
+            auxExpanded
               ? "bg-background ws-transparent-bg"
               : "pointer-events-none w-0 opacity-0 after:w-0"
           }
@@ -1378,15 +1397,17 @@ function FolderWorkspacePanels({ children }: { children: React.ReactNode }) {
           minSize={auxOpen ? auxSizeRange.minSize : 0}
           maxSize={auxOpen ? auxSizeRange.maxSize : 0}
         >
-          {/* Transparent canvas so the right column reads like the middle
-              conversation area (its own frosted chrome — the aux toolbar — sits
-              on top): with a background image on, the file tree shows the image
-              through instead of a second frosted layer over the toolbar. The
-              paired `bg-background` is the off-state (image disabled): equivalent
-              to the old opaque wrapper, so the collapse slide still never
-              flashes white while AuxPanel `return null`s. */}
-          <div className="h-full min-h-0 overflow-hidden bg-background ws-transparent-bg">
-            {auxElement}
+          <div className="relative h-full min-h-0 overflow-hidden bg-background ws-transparent-bg">
+            <div
+              className="workspace-side-motion absolute inset-y-0 right-0"
+              data-side="right"
+              data-visible={auxOpen}
+              style={{ width: auxExpanded ? shellSides.right : auxWidth }}
+              inert={!auxOpen || undefined}
+              aria-hidden={!auxOpen || undefined}
+            >
+              {auxElement}
+            </div>
           </div>
         </ResizablePanel>
       </ResizablePanelGroup>

@@ -25,6 +25,8 @@ const h = vi.hoisted(() => ({
   parsed: [] as (() => void)[],
   fontSize: 12,
   onData: null as ((data: string) => void) | null,
+  onKey: null as ((event: KeyboardEvent) => boolean) | null,
+  platform: "linux",
   onResize: null as ((size: { cols: number; rows: number }) => void) | null,
   handlers: new Map<string, (event: TerminalEvent) => void>(),
   ready: null as (() => void) | null,
@@ -70,7 +72,7 @@ vi.mock("@/hooks/use-open-url-target", () => ({
   useOpenUrlTarget: () => vi.fn(),
   isPrimaryModifier: () => false,
 }))
-vi.mock("@/hooks/use-platform", () => ({ detectPlatform: () => "linux" }))
+vi.mock("@/hooks/use-platform", () => ({ detectPlatform: () => h.platform }))
 vi.mock("@/lib/terminal/theme", () => ({ getTerminalTheme: () => ({}) }))
 vi.mock("@/lib/terminal/herdr", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/terminal/herdr")>(),
@@ -124,7 +126,9 @@ vi.mock("@xterm/xterm", () => ({
       addon.activate?.(this)
     }
     open() {}
-    attachCustomKeyEventHandler() {}
+    attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) {
+      h.onKey = handler
+    }
     onBinary() { return { dispose() {} } }
     onData(cb: (data: string) => void) {
       h.onData = cb
@@ -151,8 +155,8 @@ vi.mock("@xterm/xterm", () => ({
         },
       }
     }
-    write(data: string, parsed?: () => void) {
-      if (data) h.writes.push(data)
+    write(data: string | Uint8Array, parsed?: () => void) {
+      if (data) h.writes.push(typeof data === "string" ? data : new TextDecoder().decode(data))
       if (!parsed) return
       if (h.holdParse) h.parsed.push(parsed)
       else parsed()
@@ -224,6 +228,8 @@ describe("TerminalView recovery", () => {
     h.herdr.mockReset()
     h.nodeCliAgents = []
     h.onData = null
+    h.onKey = null
+    h.platform = "linux"
     h.onResize = null
     h.pane = null
     h.holdParse = false
@@ -231,6 +237,52 @@ describe("TerminalView recovery", () => {
     h.fontSize = 12
     h.handlers.clear()
     h.ready = null
+  })
+
+  it.each(["linux", "macos"])("uses native paste and routes a sign-in tab only to its Node session on %s", async (platform) => {
+    h.platform = platform
+    const listeners = new Set<(reply: unknown) => void>()
+    const calls = vi.fn()
+    let finished = false
+    const terminalId = "0123456789abcdef01234567"
+    vi.stubGlobal("__tetherNodeCliBridge", {
+      send(request: { id: string; command: string; args: unknown }) {
+        calls(request.command, request.args)
+        const data = request.command === "antigravity_login_poll"
+          ? { data: "", next: 0, total: 0, closed: finished, browserReady: !finished }
+          : {}
+        for (const listener of listeners) listener({ id: request.id, ok: true, data })
+      },
+      onReply(listener: (reply: unknown) => void) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    })
+    const browserReady = vi.fn()
+    const exited = vi.fn()
+    const view = render(<TerminalView {...props} terminalId={terminalId} antigravityLogin
+      onLoginBrowserReady={browserReady} onProcessExited={exited} />)
+    try {
+      await waitFor(() => expect(browserReady).toHaveBeenCalledWith(true))
+      const paste = new KeyboardEvent("keydown", {
+        key: "v", code: "KeyV", metaKey: platform === "macos", ctrlKey: platform !== "macos",
+        cancelable: true,
+      })
+      expect(h.onKey?.(paste)).toBe(false)
+      expect(paste.defaultPrevented).toBe(false)
+      const fixture = "sample input"
+      act(() => h.onData?.(fixture))
+      expect(calls).toHaveBeenCalledWith("antigravity_login_write", { terminalId, data: btoa(fixture) })
+      expect(h.spawn).not.toHaveBeenCalled()
+      expect(h.write).not.toHaveBeenCalled()
+      finished = true
+      await waitFor(() => expect(exited).toHaveBeenCalledWith(terminalId))
+      expect(browserReady).toHaveBeenLastCalledWith(false)
+      expect(calls).toHaveBeenCalledWith("antigravity_login_stop", { terminalId })
+    } finally {
+      view.unmount()
+      vi.unstubAllGlobals()
+    }
   })
 
   it.each([undefined, "pending-2"])("toggles the Herdr picker and starts the selected agent (pending pane: %s)", async (paneId) => {

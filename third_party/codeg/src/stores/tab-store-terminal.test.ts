@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mockTerminalKill = vi.hoisted(() => vi.fn(async () => {}))
+const mockStopNodeLogin = vi.hoisted(() => vi.fn(async (_terminalId: string) => {}))
 const remoteConnection = vi.hoisted(() => ({ id: null as number | null }))
 const projectIndex = vi.hoisted(() => ({ enabled: false, call: vi.fn() }))
 vi.mock("@/lib/transport", async (importOriginal) => ({
@@ -43,6 +44,10 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn(),
   onTransportReconnect: vi.fn(),
+}))
+
+vi.mock("@/lib/tether-node-cli", () => ({
+  stopNodeAntigravityLogin: mockStopNodeLogin,
 }))
 
 import { listOpenedTabs } from "@/lib/api"
@@ -89,6 +94,7 @@ beforeEach(() => {
   projectIndex.enabled = false
   projectIndex.call.mockReset()
   mockTerminalKill.mockClear()
+  mockStopNodeLogin.mockClear()
   mockTerminalSnapshot.mockReset().mockImplementation(async (terminalId: string) => ({
     terminal_id: terminalId,
     alive: false,
@@ -120,6 +126,26 @@ afterEach(() => {
 })
 
 describe("tab-store first-class terminal tabs", () => {
+  it("opens a project-free sign-in terminal without recording it and stops it on close", async () => {
+    useAppWorkspaceStore.setState({ folders: [], allFolders: [] })
+    const store = await hydrateTabs()
+    const terminalId = "0123456789abcdef01234567"
+    const { tabId } = store.openTerminalTab(0, "", {
+      agentType: "antigravity", title: "Antigravity sign-in", antigravityLoginSession: terminalId,
+    })
+    expect(useTabStore.getState().activeTabId).toBe(tabId)
+    expect(useTabStore.getState().tabs[0]).toMatchObject({ kind: "terminal", folderId: 0, terminalId })
+    expect(useTabStore.getState().projectTerminals).toEqual([])
+    await vi.waitFor(() => expect(localStorage.getItem(groupStorageKey)).not.toBeNull())
+    expect(localStorage.getItem(groupStorageKey)).not.toContain(terminalId)
+    expect(localStorage.getItem(groupStorageKey)).not.toContain(tabId)
+
+    store.closeTab(tabId)
+    expect(useTabStore.getState().rawTabs).toEqual([])
+    expect(mockStopNodeLogin).toHaveBeenCalledWith(terminalId)
+    expect(mockTerminalKill).not.toHaveBeenCalled()
+  })
+
   it("opens an empty Herdr workspace even with an ACP-only agent active", async () => {
     const store = useTabStore.getState()
     store.openNewConversationTab(1, "/repo", { forceAgent: "deepseek" })

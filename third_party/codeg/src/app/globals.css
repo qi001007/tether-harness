@@ -3000,6 +3000,56 @@
     flex-basis var(--tether-motion-fast) var(--tether-ease);
 }
 
+/* The side panel viewport clips an already laid out surface. Changing the
+   viewport's width leaves its conversation list and file tree at full width. */
+.panel-slide-animating[data-panel-group-direction="horizontal"] > [data-panel] {
+  transition-property: flex-basis;
+}
+
+.workspace-side-motion[data-side="left"] {
+  --workspace-motion-offset: -8px;
+}
+
+.workspace-view-motion,
+.workspace-side-motion {
+  --workspace-motion-offset: 8px;
+  opacity: 1;
+  translate: 0 0;
+  visibility: visible;
+  transition:
+    opacity var(--tether-motion-normal) var(--tether-ease),
+    translate var(--tether-motion-normal) var(--tether-ease),
+    visibility 0s;
+}
+
+.workspace-view-motion[data-visible="false"],
+.workspace-side-motion[data-visible="false"] {
+  opacity: 0;
+  translate: var(--workspace-motion-offset) 0;
+  visibility: hidden;
+  transition:
+    opacity var(--tether-motion-fast) var(--tether-ease),
+    translate var(--tether-motion-fast) var(--tether-ease),
+    visibility 0s var(--tether-motion-fast);
+}
+
+.workspace-view-motion[data-visible="true"] {
+  z-index: 1;
+}
+
+/* The browser's native view follows its slot. Only its DOM chrome fades. */
+.workspace-browser-view {
+  --workspace-motion-offset: 0px;
+}
+
+@starting-style {
+  .workspace-view-motion[data-visible="true"],
+  .workspace-side-motion[data-visible="true"] {
+    opacity: 0;
+    translate: var(--workspace-motion-offset) 0;
+  }
+}
+
 /* The top strips' corner reserves (`ChromeReserve`) slide with the side
    panels: a reserve that snapped in/out while its column was still sliding
    made the tabs jump by the reserve's width and then slide back. Descendant
@@ -3027,6 +3077,12 @@
   .panel-slide-animating > [data-panel],
   .panel-slide-animating[data-panel-group-direction="horizontal"]
     .chrome-reserve {
+    transition: none;
+  }
+
+  .workspace-side-motion[data-visible],
+  .workspace-view-motion[data-visible] {
+    translate: none;
     transition: none;
   }
 }

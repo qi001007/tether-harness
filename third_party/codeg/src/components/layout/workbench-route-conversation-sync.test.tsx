@@ -15,10 +15,11 @@ import { resetTabStore, useTabStore } from "@/stores/tab-store"
 import { WorkbenchRouteConversationSync } from "./workbench-route-conversation-sync"
 
 function Probe() {
-  const { routeId, openConversations } = useWorkbenchRoute()
+  const { routeId, openConversations, requestedAgentType, requestedConfigTab } = useWorkbenchRoute()
   return (
     <>
       <span data-testid="route">{routeId}</span>
+      <span data-testid="agent-config">{requestedAgentType}:{requestedConfigTab}</span>
       <button onClick={openConversations}>open conversations</button>
     </>
   )
@@ -46,6 +47,26 @@ afterEach(() => {
 })
 
 describe("WorkbenchRouteConversationSync", () => {
+  it("returns from a closed sign-in tab to Antigravity even when another terminal remains", () => {
+    renderSync()
+    const store = useTabStore.getState()
+    let keptId = ""
+    let loginId = ""
+    act(() => {
+      keptId = store.openTerminalTab(7, "/project").tabId
+      loginId = store.openTerminalTab(0, "", {
+        agentType: "antigravity", antigravityLoginSession: "0123456789abcdef01234567",
+      }).tabId
+      screen.getByText("open conversations").click()
+    })
+    expect(screen.getByTestId("route")).toHaveTextContent("conversations")
+
+    act(() => store.closeTab(loginId))
+    expect(useTabStore.getState().activeTabId).toBe(keptId)
+    expect(screen.getByTestId("route")).toHaveTextContent("agents")
+    expect(screen.getByTestId("agent-config")).toHaveTextContent("antigravity:agent")
+  })
+
   it("opens Agent home after a successful empty tab snapshot", async () => {
     listOpenedTabs.mockResolvedValue({ version: 1, items: [] })
     renderSync()

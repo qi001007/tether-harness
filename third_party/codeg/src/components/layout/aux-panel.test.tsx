@@ -71,38 +71,18 @@ vi.mock("./aux-panel-session-details-tab", () => ({
 vi.mock("./aux-panel-file-tree-tab", () => ({
   FileTreeTab: () => <div data-testid="body-file_tree" />,
 }))
-vi.mock("./aux-panel-git-changes-tab", () => ({
-  GitChangesTab: () => <div data-testid="body-changes" />,
-}))
-vi.mock("./aux-panel-git-log-tab", () => ({
-  GitLogTab: () => <div data-testid="body-git_log" />,
-}))
-vi.mock("./aux-panel-automations-tab", () => ({
-  AutomationsAuxTab: () => <div data-testid="body-automations" />,
-}))
-vi.mock("./aux-panel-tasks-tab", () => ({
-  TasksAuxTab: () => <div data-testid="body-tasks" />,
-}))
-vi.mock("./aux-panel-forge-tab", () => ({
-  ForgeAuxTab: ({ auxTab, forgeTab }: { auxTab: string; forgeTab: string }) => (
-    <div data-testid={`body-${auxTab}`} data-forge-tab={forgeTab} />
-  ),
-}))
-
 const scene = vi.hoisted(() => ({
-  openBrowserTab: vi.fn(),
+  toggleBrowserPane: vi.fn(),
+  browserPaneVisible: false,
   isOpen: true,
   initialTab: "session_details" as AuxPanelTab,
   folderId: 1 as number | null,
   chatMode: false,
   mobile: false,
-  /** The forge the project's remote resolves to. */
-  provider: null as "github" | "gitlab" | "gitea" | null,
-  /** Every folder the panel asked the forge lookup about, in order. */
-  providerAsked: [] as (number | null)[],
 }))
 vi.mock("@/contexts/workspace-context", () => ({
-  useOptionalWorkspaceActions: () => ({ openBrowserTab: scene.openBrowserTab }),
+  useOptionalWorkspaceActions: () => ({ toggleBrowserPane: scene.toggleBrowserPane }),
+  useOptionalWorkspaceView: () => ({ browserPaneVisible: scene.browserPaneVisible }),
 }))
 // A live selection and open state, so a press on the rail really switches the
 // panel, and a click that closes it really does.
@@ -110,9 +90,9 @@ vi.mock("@/contexts/aux-panel-context", async () => {
   const { useCallback, useState } = await import("react")
   return {
     useAuxPanelContext: () => {
-      const [activeTab, setTab] = useState<AuxPanelTab>(scene.initialTab)
+      const [activeTab, setTab] = useState<AuxPanelTab | null>(scene.initialTab)
       const [isOpen, setIsOpen] = useState(scene.isOpen)
-      const setActiveTab = useCallback((tab: AuxPanelTab) => setTab(tab), [])
+      const setActiveTab = useCallback((tab: AuxPanelTab | null) => setTab(tab), [])
       const setOpen = useCallback((open: boolean) => setIsOpen(open), [])
       return { isOpen, activeTab, setActiveTab, setOpen }
     },
@@ -123,16 +103,6 @@ vi.mock("@/contexts/active-folder-context", () => ({
 }))
 vi.mock("@/hooks/use-is-active-chat-mode", () => ({
   useIsActiveChatMode: () => scene.chatMode,
-}))
-// The active folder is its own project here: no worktrees in this scene.
-vi.mock("@/hooks/use-active-project-folder", () => ({
-  useActiveProjectFolderId: () => scene.folderId,
-}))
-vi.mock("@/lib/forge-provider-cache", () => ({
-  useFolderForgeProvider: (folderId: number | null) => {
-    scene.providerAsked.push(folderId)
-    return folderId == null ? null : scene.provider
-  },
 }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => scene.mobile }))
 vi.mock("@/hooks/use-platform", () => ({
@@ -151,44 +121,19 @@ import { AuxPanel, resolveAuxTabView } from "./aux-panel"
 const KEY = "workspace:right-sidebar-tab-order"
 
 /** The rail in the built-in order, by name. */
-const BUILT_IN = [
-  "Session Details",
-  "Files",
-  "Changes",
-  "Commits",
-  "Automations",
-  "To-dos",
-  "Issues",
-  "Pull requests",
-]
-
-/** A full custom order, and the same order by name. */
-const REVERSED: AuxPanelTab[] = [
-  "pull_requests",
-  "issues",
-  "tasks",
-  "automations",
-  "git_log",
-  "changes",
-  "file_tree",
-  "session_details",
-]
+const BUILT_IN = ["Session Details", "Files"]
+const REVERSED: AuxPanelTab[] = ["file_tree", "session_details"]
 const REVERSED_NAMES = [...BUILT_IN].reverse()
 
 function renderPanel() {
-  return render(
+  const panel = (visible: boolean) => (
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <AuxPanel />
+      <AuxPanel visible={visible} />
     </NextIntlClientProvider>
   )
+  const view = render(panel(true))
+  return { ...view, setVisible: (visible: boolean) => view.rerender(panel(visible)) }
 }
-
-it("opens the built-in browser's blank tab from the right rail globe", () => {
-  scene.openBrowserTab.mockClear()
-  renderPanel()
-  fireEvent.click(screen.getByRole("button", { name: "Browser" }))
-  expect(scene.openBrowserTab).toHaveBeenCalledWith("about:blank")
-})
 
 function rail(): HTMLElement {
   const el = document.querySelector<HTMLElement>("[data-aux-tab-rail]")
@@ -227,14 +172,14 @@ describe("resolveAuxTabView", () => {
 
   it("collapses to Session Details in chat mode, even with a bound folder", () => {
     // A bound chat conversation has a (hidden) folder id but is chat mode.
-    expect(resolveAuxTabView("git_log", 1, true)).toEqual({
+    expect(resolveAuxTabView("file_tree", 1, true)).toEqual({
       showFolderTabs: false,
       effectiveTab: "session_details",
     })
   })
 
   it("collapses to Session Details when no folder is open", () => {
-    expect(resolveAuxTabView("changes", null, false)).toEqual({
+    expect(resolveAuxTabView("file_tree", null, false)).toEqual({
       showFolderTabs: false,
       effectiveTab: "session_details",
     })
@@ -259,8 +204,7 @@ describe("AuxPanel", () => {
       folderId: 1,
       chatMode: false,
       mobile: false,
-      provider: null,
-      providerAsked: [],
+      browserPaneVisible: false,
     })
     motion.onReorder = null
     motion.dragStart.clear()
@@ -282,10 +226,10 @@ describe("AuxPanel", () => {
   })
 
   it("titles the strip with the selected tab where the tabs used to be", () => {
-    scene.initialTab = "git_log"
+    scene.initialTab = "file_tree"
     renderPanel()
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
-      "Commits"
+      "Files"
     )
     // The strip no longer hosts a tab switcher of its own.
     expect(screen.getAllByRole("tablist")).toHaveLength(1)
@@ -318,18 +262,50 @@ describe("AuxPanel", () => {
     )
   })
 
-  it("hides the panel when the tab already showing is clicked again", async () => {
+  it("closes only the selected tool and restores its mounted body and rail", async () => {
     const user = userEvent.setup()
-    const { container } = renderPanel()
+    renderPanel()
 
-    // A first click only switches. Radix selects on the mousedown, so by the
-    // time this click lands the tab is selected — it must not count as the
-    // second one.
-    await user.click(screen.getByRole("tab", { name: "Files" }))
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Files")
+    const details = screen.getByTestId("body-session_details")
+    const files = screen.getByRole("tab", { name: "Files" })
+    await user.click(files)
+    const tree = screen.getByTestId("body-file_tree")
+    expect(files).toHaveAttribute("aria-selected", "true")
 
-    await user.click(screen.getByRole("tab", { name: "Files" }))
-    expect(container).toBeEmptyDOMElement()
+    await user.click(files)
+    expect(files).toHaveAttribute("aria-selected", "false")
+    expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Browser" })).toBeVisible()
+
+    await user.click(files)
+    expect(screen.getByTestId("body-file_tree")).toBe(tree)
+    expect(screen.getByTestId("body-session_details")).toBe(details)
+  })
+
+  it("keeps tool bodies mounted while the entire panel is hidden", () => {
+    const { setVisible } = renderPanel()
+    const details = screen.getByTestId("body-session_details")
+    const files = screen.getByRole("tab", { name: "Files" })
+    fireEvent.mouseDown(files, { button: 0 })
+    const tree = screen.getByTestId("body-file_tree")
+
+    setVisible(false)
+    expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument()
+    setVisible(true)
+    expect(screen.getByTestId("body-file_tree")).toBe(tree)
+    expect(screen.getByTestId("body-session_details")).toBe(details)
+    expect(screen.getByRole("tabpanel", { name: "Files" })).toBeInTheDocument()
+  })
+
+  it("toggles the browser independently of the visible tool", () => {
+    scene.toggleBrowserPane.mockClear()
+    scene.browserPaneVisible = true
+    renderPanel()
+    const browser = screen.getByRole("button", { name: "Browser" })
+    expect(browser).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(browser)
+    expect(scene.toggleBrowserPane).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole("tabpanel", { name: "Session Details" })).toBeInTheDocument()
   })
 
   it("keeps the panel when a press on the tab showing turns into a drag", async () => {
@@ -371,83 +347,25 @@ describe("AuxPanel", () => {
     renderPanel()
     expect(railTabs()).toEqual(REVERSED_NAMES)
 
-    act(() =>
-      writeFromAnotherWindow([
-        "tasks",
-        "file_tree",
-        "session_details",
-        "issues",
-        "git_log",
-        "changes",
-        "pull_requests",
-        "automations",
-      ])
-    )
-    expect(railTabs()).toEqual([
-      "To-dos",
-      "Files",
-      "Session Details",
-      "Issues",
-      "Commits",
-      "Changes",
-      "Pull requests",
-      "Automations",
-    ])
+    act(() => writeFromAnotherWindow(["session_details", "file_tree"]))
+    expect(railTabs()).toEqual(BUILT_IN)
   })
 
-  it("adds the work tabs after Commits on a rail stored before they existed", () => {
-    localStorage.setItem(
-      KEY,
-      JSON.stringify(["git_log", "changes", "file_tree", "session_details"])
-    )
+  it("ignores removed tabs in a previously saved rail order", () => {
+    localStorage.setItem(KEY, JSON.stringify(["git_log", ...REVERSED]))
     renderPanel()
-    expect(railTabs()).toEqual([
-      "Commits",
-      "Automations",
-      "To-dos",
-      "Issues",
-      "Pull requests",
-      "Changes",
-      "Files",
-      "Session Details",
-    ])
+    expect(railTabs()).toEqual(REVERSED_NAMES)
   })
 
   it("saves a dragged order once, on release", () => {
     renderPanel()
-    const dragged = [
-      "changes",
-      "session_details",
-      "file_tree",
-      "git_log",
-      "automations",
-      "tasks",
-      "issues",
-      "pull_requests",
-    ]
-    const draggedNames = [
-      "Changes",
-      "Session Details",
-      "Files",
-      "Commits",
-      "Automations",
-      "To-dos",
-      "Issues",
-      "Pull requests",
-    ]
-
-    // Mid-drag the tabs follow the pointer, but nothing is written yet — other
-    // windows are listening to the stored order.
-    act(() => motion.dragStart.get("changes")?.())
-    act(() => motion.onReorder?.(dragged))
-    expect(railTabs()).toEqual(draggedNames)
+    act(() => motion.dragStart.get("file_tree")?.())
+    act(() => motion.onReorder?.(REVERSED))
+    expect(railTabs()).toEqual(REVERSED_NAMES)
     expect(localStorage.getItem(KEY)).toBeNull()
-    // The press-and-sweep would otherwise select text across the page.
     expect(document.body).toHaveClass("select-none")
-
-    act(() => motion.dragEnd.get("changes")?.())
-    expect(storedOrder()).toEqual(dragged)
-    expect(railTabs()).toEqual(draggedNames)
+    act(() => motion.dragEnd.get("file_tree")?.())
+    expect(storedOrder()).toEqual(REVERSED)
     expect(document.body).not.toHaveClass("select-none")
   })
 
@@ -457,10 +375,10 @@ describe("AuxPanel", () => {
     const setItem = vi.spyOn(Storage.prototype, "setItem")
 
     const swapped = [...REVERSED]
-    ;[swapped[4], swapped[5]] = [swapped[5], swapped[4]]
+    ;[swapped[0], swapped[1]] = [swapped[1], swapped[0]]
     act(() => motion.onReorder?.(swapped))
     act(() => motion.onReorder?.([...REVERSED]))
-    act(() => motion.dragEnd.get("changes")?.())
+    act(() => motion.dragEnd.get("file_tree")?.())
 
     expect(setItem).not.toHaveBeenCalledWith(KEY, expect.anything())
     setItem.mockRestore()
@@ -468,92 +386,39 @@ describe("AuxPanel", () => {
 
   it("moves the focused tab with Alt+↑/↓ and keeps it focused", () => {
     renderPanel()
-    const changes = screen.getByRole("tab", { name: "Changes" })
-    expect(changes).toHaveAttribute(
-      "aria-keyshortcuts",
-      "Alt+ArrowUp Alt+ArrowDown"
-    )
-    act(() => changes.focus())
+    const files = screen.getByRole("tab", { name: "Files" })
+    expect(files).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
+    act(() => files.focus())
 
-    fireEvent.keyDown(changes, { key: "ArrowUp", altKey: true })
-    expect(railTabs()).toEqual([
-      "Session Details",
-      "Changes",
-      "Files",
-      "Commits",
-      "Automations",
-      "To-dos",
-      "Issues",
-      "Pull requests",
-    ])
-    expect(storedOrder()).toEqual([
-      "session_details",
-      "changes",
-      "file_tree",
-      "git_log",
-      "automations",
-      "tasks",
-      "issues",
-      "pull_requests",
-    ])
-    expect(screen.getByRole("tab", { name: "Changes" })).toHaveFocus()
+    fireEvent.keyDown(files, { key: "ArrowUp", altKey: true })
+    expect(railTabs()).toEqual(REVERSED_NAMES)
+    expect(storedOrder()).toEqual(REVERSED)
+    expect(files).toHaveFocus()
 
-    fireEvent.keyDown(screen.getByRole("tab", { name: "Changes" }), {
-      key: "ArrowUp",
-      altKey: true,
-    })
-    expect(railTabs()[0]).toBe("Changes")
-    expect(screen.getByRole("tab", { name: "Changes" })).toHaveFocus()
-
-    // Already on top: the nudge goes nowhere and writes nothing new.
-    const before = localStorage.getItem(KEY)
-    fireEvent.keyDown(screen.getByRole("tab", { name: "Changes" }), {
-      key: "ArrowUp",
-      altKey: true,
-    })
-    expect(localStorage.getItem(KEY)).toBe(before)
-
-    // Back down to where it started: the stored value goes with it.
-    for (let i = 0; i < 2; i++) {
-      fireEvent.keyDown(screen.getByRole("tab", { name: "Changes" }), {
-        key: "ArrowDown",
-        altKey: true,
-      })
-    }
+    fireEvent.keyDown(files, { key: "ArrowDown", altKey: true })
     expect(railTabs()).toEqual(BUILT_IN)
     expect(localStorage.getItem(KEY)).toBeNull()
   })
 
   it("leaves plain and other-modifier arrows to the tabs' own navigation", () => {
     renderPanel()
-    const changes = screen.getByRole("tab", { name: "Changes" })
-    act(() => changes.focus())
-    fireEvent.keyDown(changes, { key: "ArrowUp" })
-    fireEvent.keyDown(changes, { key: "ArrowUp", altKey: true, metaKey: true })
-    fireEvent.keyDown(changes, { key: "ArrowUp", altKey: true, shiftKey: true })
+    const files = screen.getByRole("tab", { name: "Files" })
+    act(() => files.focus())
+    fireEvent.keyDown(files, { key: "ArrowUp" })
+    fireEvent.keyDown(files, { key: "ArrowUp", altKey: true, metaKey: true })
+    fireEvent.keyDown(files, { key: "ArrowUp", altKey: true, shiftKey: true })
     expect(railTabs()).toEqual(BUILT_IN)
     expect(localStorage.getItem(KEY)).toBeNull()
   })
 
-  it("hides the rail but keeps the title when only Session Details applies", () => {
-    localStorage.setItem(
-      KEY,
-      JSON.stringify(["git_log", "changes", "file_tree", "session_details"])
-    )
+  it("leaves the details and browser controls available in chat mode", () => {
     scene.chatMode = true
-    scene.initialTab = "git_log"
+    scene.initialTab = "file_tree"
     renderPanel()
 
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
-      "Session Details"
-    )
-    // display:none drops the lone trigger out of the tab order, while it stays
-    // in the DOM for the panel's aria-labelledby.
-    expect(rail()).toHaveClass("hidden")
     expect(railTabs()).toEqual(["Session Details"])
-    expect(
-      screen.getByRole("tabpanel", { name: "Session Details" })
-    ).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Browser" })).toBeVisible()
+    expect(screen.getByRole("tabpanel", { name: "Session Details" })).toBeInTheDocument()
   })
 
   it("lists the tabs in the stored order on mobile, without the title strip or the rail", () => {
@@ -572,87 +437,20 @@ describe("AuxPanel", () => {
     ).toEqual(REVERSED_NAMES)
   })
 
-  it("closes the drawer when the tab already showing is tapped again", async () => {
+  it("closes the mobile tool drawer content on reselect", async () => {
     scene.mobile = true
     const user = userEvent.setup()
-    const { container } = renderPanel()
-
-    await user.click(screen.getByRole("tab", { name: "Changes" }))
-    expect(screen.getByRole("tab", { name: "Changes" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    )
-    expect(container).not.toBeEmptyDOMElement()
-
-    await user.click(screen.getByRole("tab", { name: "Changes" }))
-    expect(container).toBeEmptyDOMElement()
-  })
-
-  it("opens a work tab from the rail, mounting its body on first view", () => {
     renderPanel()
-    // Lazy, like the folder tabs: nothing behind a tab never opened.
-    expect(screen.queryByTestId("body-issues")).toBeNull()
-    expect(screen.queryByTestId("body-pull_requests")).toBeNull()
 
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Issues" }), {
-      button: 0,
-    })
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
-      "Issues"
-    )
-    expect(screen.getByTestId("body-issues")).toBeVisible()
-    expect(screen.getByTestId("body-issues")).toHaveAttribute(
-      "data-forge-tab",
-      "issues"
-    )
-
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Pull requests" }), {
-      button: 0,
-    })
-    expect(screen.getByTestId("body-pull_requests")).toHaveAttribute(
-      "data-forge-tab",
-      "prs"
-    )
-    // Kept mounted once opened, its panel inactive while another tab shows.
-    expect(
-      screen.getByTestId("body-issues").closest("[role=tabpanel]")
-    ).toHaveAttribute("data-state", "inactive")
-
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "To-dos" }), {
-      button: 0,
-    })
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
-      "To-dos"
-    )
-    expect(screen.getByTestId("body-tasks")).toBeVisible()
-
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Automations" }), {
-      button: 0,
-    })
-    expect(screen.getByTestId("body-automations")).toBeVisible()
-  })
-
-  it("names the change-request tab after the project's forge", () => {
-    scene.provider = "gitlab"
-    scene.initialTab = "pull_requests"
-    renderPanel()
-    expect(railTabs()).toContain("Merge requests")
-    expect(railTabs()).not.toContain("Pull requests")
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
-      "Merge requests"
-    )
-    // Asked about the project the rail is showing.
-    expect(scene.providerAsked).toContain(1)
-  })
-
-  it("does not look the forge up while only Session Details applies", () => {
-    scene.chatMode = true
-    renderPanel()
-    expect(scene.providerAsked.every((id) => id == null)).toBe(true)
+    const files = screen.getByRole("tab", { name: "Files" })
+    await user.click(files)
+    expect(screen.getByRole("tabpanel", { name: "Files" })).toBeInTheDocument()
+    await user.click(files)
+    expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument()
   })
 
   it("falls back to Session Details when a work tab's folder tabs go away", () => {
-    scene.initialTab = "tasks"
+    scene.initialTab = "file_tree"
     scene.folderId = null
     renderPanel()
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(

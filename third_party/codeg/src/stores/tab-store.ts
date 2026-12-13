@@ -11,6 +11,7 @@ import {
 import type { HerdrTerminalStatus } from "@/lib/terminal/herdr"
 import { workModeText, type WorkMode } from "@/lib/tether-work-modes"
 import { extractAppCommandError, isNotFoundError } from "@/lib/app-error"
+import { stopNodeAntigravityLogin } from "@/lib/tether-node-cli"
 import {
   folderScope,
   useFolderTabsStore,
@@ -109,6 +110,7 @@ export interface TabItemInternal {
   terminalHerdr?: boolean
   terminalInitialCommand?: string
   terminalAttachOnly?: boolean
+  terminalAntigravityLogin?: boolean
   status?: ConversationStatus
   /**
    * Marks `agentType` as a system best-guess that should be replaced once
@@ -357,6 +359,7 @@ export interface TabStoreState {
       herdrSession?: string
       targetGroup?: string
       existing?: ProjectTerminal
+      antigravityLoginSession?: string
     }
   ) => { tabId: string; terminalId: string }
   openSplitTerminals: (
@@ -673,6 +676,7 @@ function sameDerivedTab(a: TabItemInternal, b: TabItemInternal): boolean {
     a.terminalId === b.terminalId &&
     a.terminalShell === b.terminalShell &&
     a.terminalHerdr === b.terminalHerdr &&
+    a.terminalAntigravityLogin === b.terminalAntigravityLogin &&
     a.terminalInitialCommand === b.terminalInitialCommand
   )
 }
@@ -1036,7 +1040,7 @@ function persistGroupState() {
     const out: Record<string, string> = {}
     for (const [groupId, tabId] of Object.entries(selection)) {
       const tab = st.rawTabs.find((t) => t.id === tabId)
-      if (tab) out[groupId] = canonicalId(tab)
+      if (tab && !tab.terminalAntigravityLogin) out[groupId] = canonicalId(tab)
     }
     return out
   }
@@ -1044,6 +1048,7 @@ function persistGroupState() {
   const drafts: PersistedDraft[] = []
   const terminals: PersistedTerminalTab[] = []
   st.rawTabs.forEach((tab, index) => {
+    if (tab.terminalAntigravityLogin) return
     const group = groupOfTab(normal.groupOf, normal.layout, tab.id)
     if (tab.conversationId != null) {
       assignments[canonicalId(tab)] = group
@@ -1091,6 +1096,7 @@ function persistGroupState() {
     if (key === ALL_GROUP_VIEW) continue
     const viewAssignments: Record<string, string> = {}
     for (const tab of st.rawTabs) {
+      if (tab.terminalAntigravityLogin) continue
       if (folderGroupViewKey(tab) !== key) continue
       viewAssignments[canonicalId(tab)] = groupOfTab(
         view.groupOf,
@@ -1116,7 +1122,7 @@ function persistGroupState() {
     terminals,
     terminalBackend: terminalBackend(),
     // Bound conversation focus rides the synced `opened_tabs.is_active`.
-    activeLocalTab: activeTab?.conversationId === null ? activeTab.id : null,
+    activeLocalTab: activeTab?.conversationId === null && !activeTab.terminalAntigravityLogin ? activeTab.id : null,
     activeDraft:
       activeTab &&
       activeTab.kind === "conversation" &&
@@ -1754,7 +1760,7 @@ function saveProjectTerminals(projectTerminals: ProjectTerminal[]) {
 }
 
 function rememberProjectTerminal(tab: TabItemInternal) {
-  if (tab.kind !== "terminal" || tab.folderId <= 0 || !tab.terminalId || tab.workingDir === undefined) return
+  if (tab.kind !== "terminal" || tab.terminalAntigravityLogin || tab.folderId <= 0 || !tab.terminalId || tab.workingDir === undefined) return
   const { id, folderId, workingDir, agentType, title, terminalId, terminalHerdr } = tab
   const current = useTabStore.getState().projectTerminals
   if (current.some((entry) => entry.id === id && entry.terminalId === terminalId)) return
@@ -1790,7 +1796,7 @@ async function publishProjectTerminal(terminal: ProjectTerminal, isCurrent: () =
 }
 
 function detachTerminalTab(tab: TabItemInternal) {
-  if (tab.folderId > 0) rememberProjectTerminal(tab)
+  if (tab.folderId > 0 && !tab.terminalAntigravityLogin) rememberProjectTerminal(tab)
   else void stopTabTerminal(tab).catch(() => {})
 }
 
@@ -1813,11 +1819,13 @@ function initialTabState() {
   }
 }
 
-async function stopTabTerminal(tab: Pick<TabItemInternal, "terminalId" | "terminalHerdr"> & {
+async function stopTabTerminal(tab: Pick<TabItemInternal, "terminalId" | "terminalHerdr" | "terminalAntigravityLogin"> & {
   terminalNodePty?: boolean
 }) {
   if (!tab.terminalId) return
-  if (tab.terminalNodePty) {
+  if (tab.terminalAntigravityLogin) {
+    await stopNodeAntigravityLogin(tab.terminalId)
+  } else if (tab.terminalNodePty) {
     const terminalId = tab.terminalId
     await queueProjectIndex(async () => {
       await callProjectTerminalIndex({ action: "stop", terminal_id: terminalId })
@@ -2871,8 +2879,16 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const prevState = get()
     const targetGroup = resolveTargetGroup(prevState, options?.targetGroup)
     const existing = options?.existing
+    const loginSession = options?.antigravityLoginSession
+    const existingLogin = loginSession && prevState.rawTabs.find((tab) =>
+      tab.terminalAntigravityLogin && tab.terminalId === loginSession
+    )
+    if (loginSession && existingLogin) {
+      get().switchTab(existingLogin.id)
+      return { tabId: existingLogin.id, terminalId: loginSession }
+    }
     const tabId = existing?.id ?? makeTerminalTabId()
-    const terminalId = existing?.terminalId ?? options?.herdrSession ?? `tether-tab-${randomUUID()}`
+    const terminalId = loginSession ?? existing?.terminalId ?? options?.herdrSession ?? `tether-tab-${randomUUID()}`
     const newTab: TabItemInternal = {
       id: tabId,
       kind: "terminal",
@@ -2883,6 +2899,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       isPinned: true,
       workingDir,
       terminalId,
+      ...(loginSession ? { terminalAntigravityLogin: true } : {}),
       ...(existing?.terminalHerdr || options?.herdrSession ? { terminalHerdr: true } : {}),
       ...(existing ? { terminalAttachOnly: true } : {}),
       ...(options?.shell ? { terminalShell: options.shell } : {}),
@@ -2946,7 +2963,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
 
   restartTerminalTab: (id) => {
     const previous = get().rawTabs.find((tab) => tab.id === id)
-    if (!previous || previous.kind !== "terminal" || previous.terminalHerdr) return
+    if (!previous || previous.kind !== "terminal" || previous.terminalHerdr || previous.terminalAntigravityLogin) return
     const next = { ...previous, terminalId: `tether-tab-${randomUUID()}`, terminalAttachOnly: false }
     set({ rawTabs: get().rawTabs.map((tab) => tab === previous ? next : tab) })
     rememberProjectTerminal(next)

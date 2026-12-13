@@ -26,7 +26,6 @@ import { useTerminalContext } from "@/contexts/terminal-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { WorkbenchRouteChromeActions } from "@/components/workbench/workbench-content"
 import { agentCliCommand } from "@/components/workspace/tether-agent-home"
-import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
 import { useIsMac } from "@/hooks/use-is-mac"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useZoomLevel } from "@/hooks/use-appearance"
@@ -50,7 +49,6 @@ export function RightEdgeChrome() {
   const isZh = locale.startsWith("zh")
   const nativeTerminalLabel = isZh ? "原生终端" : "Native Terminal"
   const { activeFolder } = useActiveFolder()
-  const isChatMode = useIsActiveChatMode()
   const { isConversations } = useWorkbenchRoute()
   const { isOpen: auxPanelOpen, toggle: toggleAuxPanel } = useAuxPanelContext()
   const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
@@ -155,7 +153,8 @@ export function RightEdgeChrome() {
               size="icon"
               className={`tether-toolbar-tone h-6 w-6 hover:bg-foreground/10 hover:text-foreground/80 dark:hover:bg-foreground/10 ${auxPanelOpen ? "bg-accent" : ""}`}
               onClick={toggleAuxPanel}
-              disabled={!activeFolder && !isChatMode}
+              aria-label={tTitleBar("toggleAuxPanel")}
+              aria-expanded={auxPanelOpen}
               title={tTitleBar("withShortcut", {
                 label: tTitleBar("toggleAuxPanel"),
                 shortcut: formatShortcutLabel(

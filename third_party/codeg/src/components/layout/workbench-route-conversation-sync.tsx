@@ -12,6 +12,7 @@ export function WorkbenchRouteConversationSync() {
   const { consumeRemoteActivation } = useTabActions()
   const { routeId, openAgentsHome, openConversations } = useWorkbenchRoute()
   const prevRef = useRef(activeTabId)
+  const wasSignInTabRef = useRef(false)
   // Hydrating the first active tab is not a user choosing to leave an
   // explicitly requested initial route such as Tether's Agent home.
   const hadInitialActiveTabRef = useRef(activeTabId !== null)
@@ -19,10 +20,18 @@ export function WorkbenchRouteConversationSync() {
   useEffect(() => {
     const activeTabChanged = prevRef.current !== activeTabId
     const previousTabId = prevRef.current
+    const wasSignInTab = wasSignInTabRef.current
     prevRef.current = activeTabId
+    wasSignInTabRef.current = Boolean(rawTabs.find((tab) => tab.id === activeTabId)?.terminalAntigravityLogin)
     const remoteActivation = activeTabChanged
       ? consumeRemoteActivation()
       : false
+
+    if (activeTabChanged && wasSignInTab && routeId === "conversations"
+        && !rawTabs.some((tab) => tab.id === previousTabId)) {
+      openAgentsHome({ agentType: "antigravity", configTab: "agent" })
+      return
+    }
 
     if (
       tabsHydrated &&

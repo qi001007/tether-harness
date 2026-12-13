@@ -6,6 +6,7 @@ import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { useOptionalWorkspaceActions, type BrowserWorkspaceTab } from "@/contexts/workspace-context"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import {
   bridgeClose,
   bridgeEntryUrl,
@@ -29,12 +30,16 @@ import { BrowserDeviceStage } from "./browser-device-stage"
 import { ICON_BTN } from "./browser-toolbar-buttons"
 import { normalizeTypedAddress } from "./browser-toolbar"
 
-type BrowserSurfaceMessage = { id: string; url: string; rect: {
+type BrowserSurfaceRect = {
   x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number
-} }
+}
+type BrowserSurfaceMessage =
+  | { id: string; url: string; revision: number; rect: BrowserSurfaceRect }
+  | { id: string; closed: true }
 type TetherBrowserSurface = {
   show(message: BrowserSurfaceMessage): void
   hide(id: string): void
+  openExternal?(url: string): void
 }
 declare global {
   interface Window {
@@ -42,36 +47,61 @@ declare global {
   }
 }
 
-function PublicBrowserSurface({ bridge, id, url }: { bridge: TetherBrowserSurface; id: string; url: string }) {
+function PublicBrowserSurface({ bridge, id, url, revision }: {
+  bridge: TetherBrowserSurface
+  id: string
+  url: string
+  revision: number
+}) {
   const anchor = useRef<HTMLDivElement>(null)
+  const hidden = useOverlayHostHidden()
   useEffect(() => {
     const element = anchor.current
-    if (!element) return
+    if (hidden || !element) return
     let frame = 0
+    let lastRect: BrowserSurfaceRect | null = null
     const update = () => {
-      cancelAnimationFrame(frame)
+      if (frame) return
       frame = requestAnimationFrame(() => {
+        frame = 0
         const { x, y, width, height } = element.getBoundingClientRect()
         if (!width || !height) {
-          bridge.hide(id)
+          if (lastRect) bridge.hide(id)
+          lastRect = null
           return
         }
-        bridge.show({ id, url, rect: { x, y, width, height,
-          viewportWidth: window.innerWidth, viewportHeight: window.innerHeight } })
+        const rect = {
+          x: Math.round(x), y: Math.round(y),
+          width: Math.round(width), height: Math.round(height),
+          viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+        }
+        if (lastRect && Object.keys(rect).every((key) => {
+          const field = key as keyof BrowserSurfaceRect
+          return rect[field] === lastRect?.[field]
+        })) return
+        lastRect = rect
+        bridge.show({ id, url, revision, rect })
       })
+    }
+    const onTransitionEnd = (event: TransitionEvent) => {
+      // ResizeObserver doesn't see a pure x-offset change. Recheck at the
+      // end of a sidebar push, including when an in-flight push reverses.
+      if (event.propertyName === "flex-basis") update()
     }
     const observer = new ResizeObserver(update)
     observer.observe(element)
     observer.observe(document.documentElement)
     window.addEventListener("resize", update)
+    document.addEventListener("transitionend", onTransitionEnd)
     update()
     return () => {
       observer.disconnect()
       cancelAnimationFrame(frame)
       window.removeEventListener("resize", update)
-      bridge.hide(id)
+      document.removeEventListener("transitionend", onTransitionEnd)
+      if (lastRect) bridge.hide(id)
     }
-  }, [bridge, id, url])
+  }, [bridge, hidden, id, revision, url])
   return <div ref={anchor} className="absolute inset-0" />
 }
 
@@ -209,6 +239,10 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
     const ok = await copyTextToClipboard(url)
     if (ok) toast.success(t("copied"))
   }
+  const openExternal = (address: string) => {
+    if (nativeSurface?.openExternal) nativeSurface.openExternal(address)
+    else openExternalTab(address)
+  }
 
   return (
     // Marked for the device menu, as the desktop view is.
@@ -250,7 +284,7 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
           className={ICON_BTN}
           disabled={src === null}
           onClick={() => {
-            if (src) openExternalTab(src)
+            if (src) openExternal(src)
           }}
           title={t("openExternal")}
           aria-label={t("openExternal")}
@@ -270,7 +304,7 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
       </div>
       <div className="relative min-h-0 flex-1">
         {publicPage && nativeSurface && (
-          <PublicBrowserSurface bridge={nativeSurface} id={tabId + ":" + attempt} url={url} />
+          <PublicBrowserSurface bridge={nativeSurface} id={tabId} url={url} revision={attempt} />
         )}
         {!blank && !bridgeable && (!publicPage || !nativeSurface) && (
           <Notice title={publicPage
@@ -337,7 +371,7 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
             )}
             action={{
               label: t("openExternal"),
-              onClick: () => openExternalTab(phase.src),
+              onClick: () => openExternal(phase.src),
             }}
           />
         ) : null}

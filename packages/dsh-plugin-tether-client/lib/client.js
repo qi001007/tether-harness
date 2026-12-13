@@ -43465,6 +43465,8 @@ function readCodegPreferenceOverrides(storage) {
     if (shell) result.defaultShell = shell === 'system' || shell === 'auto' ? null : shell
     const color = storage.getItem('tether.colorizeCommandOutput')
     if (color === '0' || color === '1') result.colorizeCommandOutput = color === '1'
+    const target = storage.getItem('tether.linkTarget')
+    if (target === 'system' || target === 'builtin') result.linkTarget = target
     const notifications = storage.getItem('tether.notifications')
     if (notifications === '0' || notifications === '1') result.desktopNotifications = notifications === '1'
   } catch (_) { /* unavailable storage does not override a target */ }
@@ -43659,6 +43661,7 @@ function createSettingsPanel(React) {
     const cropUrlRef = React.useRef('')
     const [uninstallBusy, setUninstallBusy] = React.useState(false)
     const [uninstallNotice, setUninstallNotice] = React.useState(null)
+    const [linkTarget, setLinkTarget] = React.useState(() => readCodegPreferenceOverrides().linkTarget || 'builtin')
     const [keepSurfaces, setKeepSurfaces] = React.useState(() => {
       try { return localStorage.getItem('tether.keepSurfaces') !== '0' } catch (_) { return true }
     })
@@ -44465,6 +44468,17 @@ function createSettingsPanel(React) {
               { value: 'off', label: '关闭' }
             ],
             onChange: (next) => saveCodegBooleanPreference(next, setDesktopNotifications, 'tether.notifications', 'desktopNotifications')
+          })),
+        h('div', { style: settingRowStyle },
+          h('span', { style: { fontSize: 13, color: ink }, title: 'Google 等账号授权使用系统浏览器' }, '多 Agent 网页链接'),
+          h(SegmentedControl, {
+            value: linkTarget, ariaLabel: '多 Agent 网页链接',
+            options: [{ value: 'builtin', label: '内置浏览器' }, { value: 'system', label: '系统浏览器' }],
+            onChange: (next) => {
+              setLinkTarget(next)
+              try { localStorage.setItem('tether.linkTarget', next) } catch (_) { /* storage unavailable */ }
+              emitSettingsSync({ linkTarget: next })
+            }
           })),
         h('div', { style: settingRowStyle },
           h('span', { style: { fontSize: 13, color: ink } }, '关闭窗口行为'),
@@ -46956,45 +46970,6 @@ function terminalBytes(data) {
   return bytes
 }
 
-const ANTIGRAVITY_LOGIN_PROMPT = 'Open this link in a browser to log in with Google:'
-const ANTIGRAVITY_REDIRECT = 'https://antigravity.google/oauth-callback'
-
-function antigravityLoginLinkReader() {
-  const decoder = new TextDecoder()
-  let tail = ''
-  return (chunk, reset = false) => {
-    if (reset) {
-      decoder.decode()
-      tail = ''
-    }
-    const lines = (tail + decoder.decode(chunk, { stream: true })).split('\n')
-    tail = lines.pop() || ''
-    if (tail.length > 8192) tail = ''
-    let link = ''
-    for (const line of lines) {
-      let candidate = line.replace(/\x1b\[[0-9;]*m/g, '').trim()
-      if (candidate.startsWith(ANTIGRAVITY_LOGIN_PROMPT)) {
-        candidate = candidate.slice(ANTIGRAVITY_LOGIN_PROMPT.length).trim()
-      }
-      if (candidate.length > 8192 || !/^https:\/\/accounts\.google\.com\/[^\s\x00-\x1f\x7f]+$/.test(candidate)) continue
-      try {
-        const url = new URL(candidate)
-        if (url.origin === 'https://accounts.google.com'
-            && ['/o/oauth2/auth', '/o/oauth2/v2/auth'].includes(url.pathname)
-            && !url.username && !url.password && !url.hash
-            && url.searchParams.getAll('redirect_uri').length === 1
-            && url.searchParams.get('redirect_uri') === ANTIGRAVITY_REDIRECT
-            && url.searchParams.getAll('state').length === 1 && url.searchParams.get('state')
-            && url.searchParams.getAll('scope').length === 1 && url.searchParams.get('scope')
-            && url.searchParams.getAll('response_type').length === 1 && url.searchParams.get('response_type') === 'code'
-            && url.searchParams.getAll('client_id').length === 1
-            && /^[\w-]+\.apps\.googleusercontent\.com$/.test(url.searchParams.get('client_id') || '')) link = url.href
-      } catch (_) { /* Incomplete or invalid authorization URL. */ }
-    }
-    return link
-  }
-}
-
 const TERM_FONT = '"Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace'
 
 const LIGHT_THEME = {
@@ -47028,7 +47003,7 @@ function requireManagedHerdr(catalog) {
   throw error
 }
 
-function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialSessionId = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, antigravityBrowserLogin, active = true, onHeight, onClose }) {
+function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, initialShell = '', initialAgent = '', initialHerdrProject = false, initialHerdrAgentType = '', initialRuntimeAgentType = '', initialSessionId = '', initialCommand = '', initialArgv = null, label = '', themeMode = 'auto', fill = false, onHeight, onClose }) {
   const h = React.createElement
   const { TetherMenu } = React.useMemo(() => createUiOverlays(React, {
     createPortal: typeof globalThis !== 'undefined' && typeof globalThis.__tetherCreatePortal === 'function'
@@ -47049,7 +47024,6 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
   const [splittingHerdr, setSplittingHerdr] = React.useState(false)
   const [legacyOutput, setLegacyOutput] = React.useState('')
   const [legacyInput, setLegacyInput] = React.useState('')
-  const [antigravityLink, setAntigravityLink] = React.useState('')
   const [dark, setDark] = React.useState(isDarkTheme)
   const useDark = themeMode === 'dark' || dark
   const hostRef = React.useRef(null)
@@ -47060,8 +47034,6 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
   const ptyRef = React.useRef(true)
   const deviceRef = React.useRef(device)
   const postRef = React.useRef(post)
-  const authPaneActive = React.useRef(false)
-  authPaneActive.current = !!antigravityBrowserLogin && active
   const actionsRef = React.useRef({ restart: () => {}, changeShell: () => {}, splitHerdr: () => {}, stop: () => {} })
   deviceRef.current = device
   shellRef.current = shell
@@ -47081,10 +47053,6 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
   }, [dark])
 
   React.useEffect(() => {
-    if (!active) setAntigravityLink('')
-  }, [active])
-
-  React.useEffect(() => {
     if (!runtime || !hostRef.current) {
       setStatus('error')
       setError('当前宿主不支持交互终端')
@@ -47100,7 +47068,6 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
     let resizeTimer = null
     let timer = null
     const decoder = new TextDecoder()
-    const readAuthLink = antigravityBrowserLogin ? antigravityLoginLinkReader() : null
 
     const term = new runtime.Terminal({
       cursorBlink: true,
@@ -47226,12 +47193,6 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
         failures = 0
         since = Number(result.next) || since
         const chunk = terminalBytes(result.data)
-        if (readAuthLink) {
-          const link = authPaneActive.current && !result.closed
-            ? readAuthLink(chunk, result.reset)
-            : readAuthLink(undefined, true)
-          if (link || result.reset || result.closed) setAntigravityLink(link)
-        }
         if (chunk.length) {
           if (ptyRef.current) term.write(chunk)
           else setLegacyOutput((text) => (result.reset ? '' : text) + decoder.decode(chunk, { stream: true }))
@@ -47247,7 +47208,6 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
         failures += 1
         if (failures >= 3 && !disposed) {
           sessionRef.current = ''
-          if (readAuthLink) setAntigravityLink('')
           setStatus('error')
           setError(String((cause && (cause.message || cause.code)) || '终端输出读取失败'))
         }
@@ -47437,16 +47397,6 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
     }
   }, [device, cwd, initialSessionId])
 
-  const openAntigravityLink = async () => {
-    if (!authPaneActive.current || !sessionRef.current || !antigravityLink) return
-    try {
-      if (typeof window.tetherApp?.openExternal === 'function') await window.tetherApp.openExternal(antigravityLink)
-      else window.open(antigravityLink, '_blank', 'noopener,noreferrer')
-    } catch (_) {
-      setError('无法打开网页，请从终端复制登录链接。')
-    }
-  }
-
   const sendLegacy = async (event) => {
     event.preventDefault()
     const current = sessionRef.current
@@ -47560,11 +47510,6 @@ function createTerminalDock({ React, Glyph, post, C, device, cwd, height = 240, 
         title: cwd,
         style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11, color: palette.mute }
       }, cwd || ''),
-      active && status === 'ready' && antigravityLink ? h('button', {
-        type: 'button', className: 'tether-hover',
-        onClick: () => void openAntigravityLink(),
-        style: { ...iconButton, width: 'auto', padding: '0 8px', color: palette.ink, fontSize: 11.5 }
-      }, antigravityBrowserLogin === 'local_cli' ? '重新打开验证网页' : '打开验证网页') : null,
       h('span', { title: statusLabel, 'aria-label': statusLabel, style: { width: 6, height: 6, borderRadius: 99, background: dot, flex: '0 0 auto' } }),
       initialHerdrAgentType ? h('button', {
         type: 'button', title: '新建 CodeG Agent 窗格（Herdr 原生 Agent 设置未接入）',
@@ -49028,7 +48973,49 @@ const NATIVE_DSH_REPLY = 'tether:native-dsh-reply'
 const NODE_CLI_REQUEST = 'tether:node-cli-catalog'
 const NODE_CLI_REPLY = 'tether:node-cli-catalog-reply'
 const NODE_CLI_FIELDS = { list: ['fresh'], open: ['agentId', 'cwd', 'folderId'], reopen: ['terminalId', 'folderId'],
-  bind_antigravity: ['path'], bind_cli: ['agentId', 'path'], reset_cli: ['agentId'], antigravity_login: [] }
+  bind_antigravity: ['path'], bind_cli: ['agentId', 'path'], reset_cli: ['agentId'], antigravity_login: [],
+  antigravity_login_poll: ['terminalId', 'since'], antigravity_login_write: ['terminalId', 'data'],
+  antigravity_login_resize: ['terminalId', 'cols', 'rows'], antigravity_login_stop: ['terminalId'],
+  antigravity_login_browser: ['terminalId'] }
+
+const ANTIGRAVITY_LOGIN_PROMPT = 'Open this link in a browser to log in with Google:'
+const ANTIGRAVITY_REDIRECT = 'https://antigravity.google/oauth-callback'
+
+function antigravityLoginLinkReader() {
+  const decoder = new TextDecoder()
+  let tail = ''
+  return (chunk, reset = false) => {
+    if (reset) {
+      decoder.decode()
+      tail = ''
+    }
+    const lines = (tail + decoder.decode(chunk, { stream: true })).split('\n')
+    tail = lines.pop() || ''
+    if (tail.length > 8192) tail = ''
+    let link = ''
+    for (const line of lines) {
+      let candidate = line.replace(/\x1b\[[0-9;]*m/g, '').trim()
+      if (candidate.startsWith(ANTIGRAVITY_LOGIN_PROMPT)) {
+        candidate = candidate.slice(ANTIGRAVITY_LOGIN_PROMPT.length).trim()
+      }
+      if (candidate.length > 8192 || !/^https:\/\/accounts\.google\.com\/[^\s\x00-\x1f\x7f]+$/.test(candidate)) continue
+      try {
+        const url = new URL(candidate)
+        if (url.origin === 'https://accounts.google.com'
+            && ['/o/oauth2/auth', '/o/oauth2/v2/auth'].includes(url.pathname)
+            && !url.username && !url.password && !url.hash
+            && url.searchParams.getAll('redirect_uri').length === 1
+            && url.searchParams.get('redirect_uri') === ANTIGRAVITY_REDIRECT
+            && url.searchParams.getAll('state').length === 1 && url.searchParams.get('state')
+            && url.searchParams.getAll('scope').length === 1 && url.searchParams.get('scope')
+            && url.searchParams.getAll('response_type').length === 1 && url.searchParams.get('response_type') === 'code'
+            && url.searchParams.getAll('client_id').length === 1
+            && /^[\w-]+\.apps\.googleusercontent\.com$/.test(url.searchParams.get('client_id') || '')) link = url.href
+      } catch (_) { /* Incomplete or invalid authorization URL. */ }
+    }
+    return link
+  }
+}
 function cliFileNames(names) {
   return Array.isArray(names)
     ? [...new Set(names.slice(0, 12).filter((name) => typeof name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(name)))]
@@ -49130,6 +49117,34 @@ function readCodegAppearance() {
     ...readCodegPreferenceOverrides() }
 }
 
+// Keep browser geometry changes out of the workbench render loop. Hiding a
+// tab keeps its web contents (including forms and history) alive until close.
+function CodegBrowserTabs({ React, controller, visible }) {
+  const [tabs, setTabs] = React.useState([])
+  React.useEffect(() => {
+    controller.current = (update) => setTabs((previous) => {
+      if (!update) return previous.length ? [] : previous
+      const index = previous.findIndex((tab) => tab.id === update.id)
+      if (update.closed) return index === -1 ? previous : previous.filter((_, i) => i !== index)
+      if (index === -1) return update.hidden ? previous : [...previous, update]
+      const tab = previous[index]
+      if (Object.keys(update).every((field) => tab[field] === update[field])) return previous
+      const next = previous.slice()
+      next[index] = { ...tab, ...update }
+      // A view remounted after a layout change starts its retry counter at 0.
+      if (update.revision === 0 && tab.url === update.url) next[index].revision = tab.revision
+      return next
+    })
+    return () => { controller.current = null }
+  }, [controller])
+  return tabs.map((tab) => React.createElement('webview', {
+    key: 'browser:' + tab.id + ':' + tab.revision, title: '浏览器',
+    partition: 'persist:tether-browser', src: tab.url,
+    style: { position: 'absolute', left: tab.left, top: tab.top, width: tab.width, height: tab.height,
+      visibility: visible && !tab.hidden ? 'visible' : 'hidden', border: 0, background: '#fff' }
+  }))
+}
+
 function createAgentsPage(props) {
   const { React, devices = [], localDevice = '', activeDevice = '', isActive = true } = props
   const online = devices.filter((item) => item && item.online)
@@ -49207,7 +49222,7 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
   const [extensionsOverview, setExtensionsOverview] = React.useState(null)
   const [panes, setPanes] = React.useState([])
   const [activePane, setActivePane] = React.useState('')
-  const [browserSurface, setBrowserSurface] = React.useState(null)
+  const browserTabs = React.useRef(null)
   const [workspaceOpen, setWorkspaceOpen] = React.useState(false)
   const [homeOpen, setHomeOpen] = React.useState(false)
   const [homeError, setHomeError] = React.useState('')
@@ -50032,7 +50047,6 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
 
   const closePane = (key) => {
     if (key === 'codeg:home') return
-    panes.find((pane) => pane.key === key)?.onClosed?.()
     setPanes((current) => {
       const next = current.filter((item) => item.key !== key)
       setActivePane((active) => active === key ? ((next[next.length - 1] || {}).key || '') : active)
@@ -50041,11 +50055,11 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     })
   }
 
-  const openTerminal = (agent, cwd, terminalId, onClosed, antigravityBrowserLogin) => {
+  const openTerminal = (agent, cwd, terminalId) => {
     const project = (cwd || '').replace(/\\/g, '/').replace(/\/+$/, '')
     addPane({ key: terminalId ? 'node-pty:' + device + ':' + terminalId : 'term:' + device + ':' + agent.id + ':' + project,
       kind: 'terminal', agentId: terminalId ? '' : agent.id, targetId: device, cwd, terminalId,
-      title: agent.name, icon: agent.icon, color: agent.color, dark: true, onClosed, antigravityBrowserLogin })
+      title: agent.name, icon: agent.icon, color: agent.color, dark: true })
   }
 
   const openHerdr = () => {
@@ -50199,11 +50213,18 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     let navigationRevision = 0
     let verified
     let capabilitiesRequest
+    // Login terminals belong to this guest document, never to the project index.
+    const logins = new Map()
+    const closeLogins = () => {
+      for (const session of logins.values()) void session.stop()
+      logins.clear()
+    }
 
     const onNavigation = (event) => {
       if (iframe || (event.isMainFrame && !event.isInPlace)) {
         navigationRevision += 1
-        setBrowserSurface((current) => current?.paneKey === codegPane.key ? null : current)
+        closeLogins()
+        browserTabs.current?.(null)
       }
     }
     const guestHasOrigin = () => {
@@ -50424,9 +50445,35 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
           }
           if (!current()) return
           if (login) {
-            openTerminal({ ...agent, name: 'Antigravity 登录' }, '', terminalId, () => void stop(), session.browser_mode)
-          } else openTerminal(agent, cwd, terminalId)
-          data = { terminalId }
+            logins.set(terminalId, { stop, pinnedBase, link: '', readLink: antigravityLoginLinkReader() })
+            data = { terminalId, browserMode: session.browser_mode }
+          } else {
+            openTerminal(agent, cwd, terminalId)
+            data = { terminalId }
+          }
+        } else if (nodeCli && command.startsWith('antigravity_login_')) {
+          const { terminalId, ...params } = safeArgs
+          const login = logins.get(terminalId)
+          if (!login || login.pinnedBase !== pinnedBase) throw new Error('登录已结束，请重新打开登录标签。')
+          const action = command.slice('antigravity_login_'.length)
+          if (action === 'stop') {
+            logins.delete(terminalId)
+            await login.stop()
+            data = { stopped: true }
+          } else if (action === 'browser') {
+            if (!login.link) throw new Error('验证链接尚未就绪。')
+            if (window.tetherApp?.openExternal) await window.tetherApp.openExternal(login.link)
+            else window.open(login.link, '_blank', 'noopener,noreferrer')
+            data = { opened: true }
+          } else {
+            const frame = await postToTarget(fsPath + action, { session_id: terminalId, ...params }, pinnedBase)
+            if (action === 'poll') {
+              const link = login.readLink(Uint8Array.from(atob(frame.data || ''), c => c.charCodeAt(0)), frame.reset)
+              if (link || frame.reset) login.link = link
+              if (frame.closed) login.link = ''
+              data = { ...frame, browserReady: !!login.link }
+            } else data = frame
+          }
         } else if (nodeCli) {
           const { terminalId, folderId } = safeArgs
           if (typeof terminalId !== 'string' || !/^[0-9a-f]{24}$/.test(terminalId)
@@ -50447,7 +50494,8 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         const status = error?.status || 0
         reply = { ok: false, error: {
           code: error?.code || (status && status < 500 ? 'request_failed' : 'network_error'),
-          message: String(error?.message || error || (nodeCli ? 'Target CLI request failed' : 'Native DeepSeek request failed')),
+          message: command.startsWith('antigravity_login_') ? '登录终端连接失败，请重新打开登录。'
+            : String(error?.message || error || (nodeCli ? 'Target CLI request failed' : 'Native DeepSeek request failed')),
           status
         } }
       }
@@ -50486,13 +50534,13 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       try { await element.send('tether:gemini-account-save-reply', { id, status }) }
       catch (_) { /* the guest may have detached */ }
     }
-    const showBrowserSurface = ({ id, url, rect } = {}) => {
+    const showBrowserSurface = ({ id, url, rect, closed, revision } = {}) => {
       const scope = codegScopeRef.current
       if (typeof id !== 'string' || !/^[\w:-]{1,160}$/.test(id) || !scope.isCurrentTarget ||
           scope.pane?.targetId !== device || !matchesCodegGuest({ pane: codegPane, element }) ||
           !guestHasOrigin()) return
       if (url === undefined) {
-        setBrowserSurface((current) => current?.id === id && current.paneKey === codegPane.key ? null : current)
+        browserTabs.current?.({ id, hidden: true, closed: closed === true })
         return
       }
       if (typeof url !== 'string' || url.length > 8192 || !rect) return
@@ -50504,8 +50552,8 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       const left = Math.max(0, x), top = Math.max(0, y)
       const right = Math.min(vw, x + width), bottom = Math.min(vh, y + height)
       if (left >= right || top >= bottom) return
-      setBrowserSurface({
-        paneKey: codegPane.key, id, url: parsed.href,
+      browserTabs.current?.({
+        id, url: parsed.href, hidden: false, revision: Number.isSafeInteger(revision) ? revision : 0,
         left: left / vw * 100 + '%', top: top / vh * 100 + '%',
         width: (right - left) / vw * 100 + '%', height: (bottom - top) / vh * 100 + '%'
       })
@@ -50527,6 +50575,16 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
         void dispatchNativeBridge(event.args?.[0], null, true)
       } else if (event.channel === 'tether:gemini-account-save' && event.args?.[0]) {
         void dispatchGeminiKey(event.args[0])
+      } else if (event.channel === 'tether:browser-open-external') {
+        const raw = event.args?.[0]
+        if (!guestHasOrigin() || !matchesCodegGuest({ pane: codegPane, element }) ||
+            !codegScopeRef.current.isCurrentTarget || typeof raw !== 'string' || raw.length > 8192) return
+        try {
+          const target = new URL(raw)
+          if (['https:', 'http:'].includes(target.protocol) && !target.username && !target.password) {
+            void window.tetherApp?.openExternal?.(target.href).catch(() => {})
+          }
+        } catch (_) { /* malformed URL */ }
       } else if (event.channel === 'tether:browser-surface') {
         showBrowserSurface(event.args?.[0])
       }
@@ -50538,7 +50596,8 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
     sender.addEventListener(messageEvent, onMessage)
     return () => {
       active = false
-      setBrowserSurface((current) => current?.paneKey === codegPane.key ? null : current)
+      closeLogins()
+      browserTabs.current?.(null)
       element.removeEventListener(navigationEvent, onNavigation)
       sender.removeEventListener(messageEvent, onMessage)
     }
@@ -51396,14 +51455,10 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
           ref: pane.service.serviceId === 'codeg' ? codegWebviewRef : desktopWebviewRef,
           title: pane.title, src: pane.service.endpoint, partition: pane.service.partition,
           style: { flex: '1 1 auto', width: '100%', minHeight: 0, border: 0, background: '#fff' } }),
-        pane.key === browserSurface?.paneKey && pane.service.serviceId === 'codeg' && workspaceOpen && activePane === pane.key
-          ? h('webview', {
-            key: 'browser:' + browserSurface.id, title: '浏览器',
-            partition: 'persist:tether-browser', src: browserSurface.url,
-            style: { position: 'absolute', left: browserSurface.left, top: browserSurface.top,
-              width: browserSurface.width, height: browserSurface.height, border: 0, background: '#fff' }
-          })
-          : null,
+        pane.service.serviceId === 'codeg' ? h(CodegBrowserTabs, {
+          key: pane.key + ':' + pane.service.endpoint + ':' + (pane.service.openRevision || 0) + ':browsers',
+          React, controller: browserTabs, visible: isActive && isCurrentTarget && workspaceOpen && activePane === pane.key
+        }) : null,
         pane.service.serviceId === serviceView?.serviceId && serviceFrameState === 'loading' ? h('div', { role: 'status', style: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
           background: 'rgba(255,255,255,.94)', color: C.sub, fontSize: 13, pointerEvents: 'none' } }, '正在连接目标 ' + pane.title + '…') : null,
         pane.service.serviceId === serviceView?.serviceId && serviceFrameState === 'error' ? h('div', { role: 'alert', style: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
@@ -51414,8 +51469,6 @@ function AgentTargetPage({ React, Glyph, post, api, C, host, isActive = true, is
       key: pane.key, React, Glyph, post, C, device: pane.targetId || device, cwd: pane.cwd || '',
       initialAgent: pane.agentId || '', initialShell: pane.shell || '', initialHerdrProject: pane.herdrProject || false,
       initialSessionId: pane.terminalId || '',
-      antigravityBrowserLogin: pane.antigravityBrowserLogin,
-      active: isActive && isCurrentTarget && workspaceOpen && activePane === pane.key,
       initialHerdrAgentType: pane.herdrAgentType || '',
       initialRuntimeAgentType: pane.runtimeAgentType || '',
       initialCommand: pane.initialCommand || '', initialArgv: pane.initialArgv || null, label: pane.title,
@@ -57582,7 +57635,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           return {
             theme, locale, themeColor, zoomLevel, fontScale, herdrTheme,
             chatAnimations, chatContentWidth, closeBehavior,
-            desktopNotifications: readCodegPreferenceOverrides().desktopNotifications
+            ...readCodegPreferenceOverrides()
           }
         }
         const pushSettingsToFrames = (detail) => {

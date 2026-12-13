@@ -25,7 +25,7 @@ import {
   type LinkSource,
   type LinkTarget,
 } from "@/lib/browser/browser-prefs"
-import { displayHostPort } from "@/lib/browser/browser-url"
+import { displayHostPort, isLoopbackOrPrivateHost } from "@/lib/browser/browser-url"
 import { remoteServerHost } from "@/lib/browser/remote-host"
 import { openInSystemBrowser, openWithOsHandler } from "@/lib/link-open"
 import { classifyLinkTarget } from "@/lib/link-classify"
@@ -85,8 +85,15 @@ export function useLinkDecision() {
       // still missing here (the call failed and its retries ran out), ask
       // again for the next click rather than staying blind for the session.
       if (!isDesktop() && bridgeStatusSnapshot() === null) void bridgeStatus()
+      // The Tether host supplies a public webview even in CodeG web mode.
+      // Leave loopback addresses on the target bridge and OAuth with the OS.
+      const parsed = window.__tetherBrowserSurface && URL.canParse(url) ? new URL(url) : null
+      const publicPage = parsed && /^https?:$/.test(parsed.protocol) && !parsed.username && !parsed.password &&
+        parsed.hostname.includes(".") && !isLoopbackOrPrivateHost(parsed.hostname) &&
+        parsed.hostname !== "accounts.google.com" &&
+        !(parsed.searchParams.has("client_id") && parsed.searchParams.has("redirect_uri"))
       const surface: LinkSurface = {
-        builtinAvailable: (capabilities?.available ?? false) && somewhereToOpen,
+        builtinAvailable: (capabilities?.available === true || !!publicPage) && somewhereToOpen,
         fileColumnVisible,
         viewerHostAvailable: viewerHost !== null,
         remoteDesktop: isRemoteDesktopMode(),

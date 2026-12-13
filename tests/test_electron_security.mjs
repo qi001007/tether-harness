@@ -89,7 +89,8 @@ test('the CodeG preload exposes fixed channels in the main frame and strips IPC 
     vm.runInNewContext(source, { process: { isMainFrame }, require })
     assert.equal(exposed.size, 0)
   }
-  vm.runInNewContext(source, { process: { isMainFrame: true }, require })
+  const navigator = { userActivation: { isActive: false } }
+  vm.runInNewContext(source, { process: { isMainFrame: true }, navigator, require })
   const bridges = [
     ['__tetherGeminiAccountBridge', 'tether:gemini-account-save', { id: 'request-test' }],
     ['__tetherNodeCliBridge', 'tether:node-cli-catalog', { command: 'list' }],
@@ -100,6 +101,11 @@ test('the CodeG preload exposes fixed channels in the main frame and strips IPC 
     [...bridges.map(([name]) => name), '__tetherAntigravityBrowser', '__tetherBrowserSurface'].sort())
   const surface = exposed.get('__tetherBrowserSurface')
   const bounds = { id: 'browser-1', url: 'https://example.test/', rect: { width: 500, height: 400 } }
+  surface.openExternal(bounds.url)
+  assert.equal(sent.length, 0)
+  navigator.userActivation.isActive = true
+  surface.openExternal(bounds.url)
+  assert.deepEqual(sent.pop(), ['tether:browser-open-external', bounds.url])
   surface.show(bounds)
   assert.deepEqual(sent.pop(), ['tether:browser-surface', bounds])
   surface.hide(bounds.id)

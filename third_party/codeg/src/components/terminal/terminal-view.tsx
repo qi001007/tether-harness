@@ -49,7 +49,14 @@ import {
 } from "@/components/terminal/terminal-link-menu"
 import { getBrowserPrefs } from "@/lib/browser/browser-prefs"
 import { tetherPickMode } from "@/lib/tether-folder-pick"
-import { supplementalNodeCliAgents, useNodeCliCatalog } from "@/lib/tether-node-cli"
+import {
+  pollNodeAntigravityLogin,
+  resizeNodeAntigravityLogin,
+  stopNodeAntigravityLogin,
+  supplementalNodeCliAgents,
+  useNodeCliCatalog,
+  writeNodeAntigravityLogin,
+} from "@/lib/tether-node-cli"
 import { useZoomLevel, useTerminalFont } from "@/hooks/use-appearance"
 import {
   isPrimaryModifier,
@@ -101,6 +108,7 @@ interface TerminalViewProps {
   terminalId: string
   workingDir: string
   herdr?: boolean
+  antigravityLogin?: boolean
   shell?: string
   initialCommand?: string
   isActive: boolean
@@ -131,6 +139,7 @@ interface TerminalViewProps {
   onSpawned?: (terminalId: string) => void
   onProcessRestored?: (terminalId: string) => void
   onHerdrStatus?: (terminalId: string, status: HerdrTerminalStatus) => void
+  onLoginBrowserReady?: (ready: boolean) => void
   /**
    * 让字号无视应用缩放（`useZoomLevel`）。画布用自己的一套缩放，卡片内容一律
    * 以「board units」绘制，再乘一次应用缩放就会和它所在的盒子对不上。
@@ -278,6 +287,7 @@ export function TerminalView({
   terminalId,
   workingDir,
   herdr = false,
+  antigravityLogin = false,
   shell,
   initialCommand,
   isActive,
@@ -290,6 +300,7 @@ export function TerminalView({
   onSpawned,
   onProcessRestored,
   onHerdrStatus,
+  onLoginBrowserReady,
   ignoreAppZoom = false,
   onProcessExited,
 }: TerminalViewProps) {
@@ -324,6 +335,7 @@ export function TerminalView({
   const onSpawnedRef = useRef(onSpawned)
   const onProcessRestoredRef = useRef(onProcessRestored)
   const onHerdrStatusRef = useRef(onHerdrStatus)
+  const onLoginBrowserReadyRef = useRef(onLoginBrowserReady)
   // Policy for the NEXT attach, read when one starts, not part of what the
   // mount is attached to. The panel turns `spawnOnMissing` off the moment its
   // spawn succeeds; re-running the effect on that would dispose the emulator
@@ -353,6 +365,8 @@ export function TerminalView({
   // Locale changes affect future status text, not ownership of the live PTY.
   const tRef = useRef(t)
   tRef.current = t
+  const zhRef = useRef(zh)
+  zhRef.current = zh
 
   // ---- 移动端虚拟键栏（CTRL/ALT 闩锁 + 软键盘跟随）----
   // modsRef 是编码真值（xterm.onData 闭包里读它不会过期）；modsUi 只驱动按钮
@@ -448,7 +462,8 @@ export function TerminalView({
     onSpawnedRef.current = onSpawned
     onProcessRestoredRef.current = onProcessRestored
     onHerdrStatusRef.current = onHerdrStatus
-  }, [onProcessExited, onSpawned, onProcessRestored, onHerdrStatus])
+    onLoginBrowserReadyRef.current = onLoginBrowserReady
+  }, [onProcessExited, onSpawned, onProcessRestored, onHerdrStatus, onLoginBrowserReady])
 
   useEffect(() => {
     spawnOnMissingRef.current = spawnOnMissingProp
@@ -482,7 +497,9 @@ export function TerminalView({
       })
 
       const term = new Terminal({
-        ...(herdr ? { cols: 100, rows: 30 } : {}),
+        ...(herdr || antigravityLogin ? { cols: 100, rows: 30 } : {}),
+        // Route OAuth links through the host's dedicated sign-in action.
+        ...(antigravityLogin ? { linkHandler: { activate: () => {} } } : {}),
         cursorBlink: true,
         fontSize: computeTerminalFontSize(
           terminalSizeRef.current,
@@ -498,7 +515,7 @@ export function TerminalView({
       })
 
       term.loadAddon(fitAddon)
-      term.loadAddon(webLinksAddon)
+      if (!antigravityLogin) term.loadAddon(webLinksAddon)
       term.open(containerRef.current)
 
       fitAddonRef.current = fitAddon
@@ -527,7 +544,19 @@ export function TerminalView({
       const herdrInput = herdr
         ? createHerdrWriteQueue(terminalId, reportHerdrError)
         : null
-      let writeQueue = herdrInput ?? createWriteQueue((d) => terminalWrite(terminalId, d))
+      let writeQueue = herdrInput ?? createWriteQueue(async (d) => {
+        if (!antigravityLogin) return terminalWrite(terminalId, d)
+        try {
+          await writeNodeAntigravityLogin(terminalId, d)
+        } catch (error) {
+          if (!cancelled) {
+            toast.error(zhRef.current ? "无法确认输入是否送达登录终端。" : "Couldn't confirm delivery to the sign-in terminal.", {
+              id: `antigravity-login-input-${terminalId}`,
+            })
+          }
+          throw error
+        }
+      })
       // 暴露给键栏按键——必须走这条队列，否则与软键盘输入抢着发会乱序。
       writeQueueRef.current = writeQueue
 
@@ -546,6 +575,13 @@ export function TerminalView({
         if (e.isComposing) return true
 
         const { code, altKey, metaKey, ctrlKey, shiftKey } = e
+
+        if (antigravityLogin && !altKey && (isMac ? metaKey && !ctrlKey : ctrlKey && !metaKey)
+            && (code === "KeyV" || e.key.toLowerCase() === "v")) {
+          // Keep the browser's native paste event. Letting xterm handle this
+          // keydown would send Ctrl+V as a control byte instead.
+          return false
+        }
 
         const writeSeq = (seq: string) => {
           writeQueue.enqueue(seq)
@@ -635,6 +671,8 @@ export function TerminalView({
           resizeTimer = setTimeout(() => {
             if (herdr) {
               if (!exitShown) void sendHerdrSize(cols, rows)
+            } else if (antigravityLogin) {
+              if (!exitShown) void resizeNodeAntigravityLogin(terminalId, cols, rows).catch(() => {})
             } else {
               terminalResize(terminalId, cols, rows).catch(() => {})
             }
@@ -700,6 +738,51 @@ export function TerminalView({
         ligaturesAddonRef.current = null
         lastResizeRef.current = null
         if (replayGateRef.current === replays) replayGateRef.current = null
+      }
+
+      if (antigravityLogin) {
+        let offset = 0
+        let failures = 0
+        let pollTimer: ReturnType<typeof setTimeout> | undefined
+        const stopObserving = observeFit(containerRef.current)
+        const poll = async () => {
+          try {
+            const frame = await pollNodeAntigravityLogin(terminalId, offset)
+            if (cancelled) return
+            failures = 0
+            offset = frame.next
+            if (frame.reset) term.reset()
+            if (frame.data) term.write(Uint8Array.from(atob(frame.data), (char) => char.charCodeAt(0)))
+            onLoginBrowserReadyRef.current?.(!frame.closed && frame.browserReady === true)
+            setLoading(false)
+            if (frame.closed && offset >= frame.total) {
+              showExit(frame.exit_code)
+              void stopNodeAntigravityLogin(terminalId).catch(() => {})
+              return
+            }
+            pollTimer = setTimeout(poll, offset < frame.total ? 0 : isVisibleRef.current ? 200 : 750)
+          } catch {
+            if (cancelled) return
+            onLoginBrowserReadyRef.current?.(false)
+            if (++failures < 3) {
+              pollTimer = setTimeout(poll, 750)
+              return
+            }
+            setLoading(false)
+            term.write(`\r\n[${tRef.current("unavailable")}]\r\n`)
+            showExit()
+            void stopNodeAntigravityLogin(terminalId).catch(() => {})
+          }
+        }
+        cleanup = () => {
+          clearTimeout(pollTimer)
+          stopObserving()
+          disposeEmulator()
+        }
+        fitIfReady()
+        if (isActiveRef.current && isVisibleRef.current && autoFocusRef.current) term.focus()
+        void poll()
+        return
       }
 
       if (herdrInput) {
@@ -1139,7 +1222,7 @@ export function TerminalView({
       // menu must not outlive it and open the old terminal's link.
       setLinkClick(null)
     }
-  }, [terminalId, workingDir, shell, initialCommand, attach, herdr])
+  }, [terminalId, workingDir, shell, initialCommand, attach, herdr, antigravityLogin])
 
   // Refit when becoming visible/active, and focus only when autoFocus allows
   useEffect(() => {

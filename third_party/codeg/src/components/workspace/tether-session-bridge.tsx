@@ -12,6 +12,7 @@ import { NotificationSoundSettingsSection } from "@/components/settings/notifica
 import { WorkspaceContextSettings } from "@/components/settings/workspace-context-settings"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { getBrowserPrefs, setAllDefaultLinkTargets } from "@/lib/browser/browser-prefs"
 import { useAppearance } from "@/hooks/use-appearance"
 import {
   getSystemCloseBehaviorSettings,
@@ -332,6 +333,11 @@ export function TetherSessionBridge() {
       }
       if ("desktopNotifications" in payload) {
         syncDesktopNotifications(payload.desktopNotifications)
+      }
+      const linkTarget = payload.linkTarget
+      if ((linkTarget === "builtin" || linkTarget === "system") &&
+          Object.values(getBrowserPrefs().defaultTarget).some((value) => value !== linkTarget)) {
+        setAllDefaultLinkTargets(linkTarget)
       }
       void syncTerminalSettings(payload)
       if ("closeBehavior" in payload) {
