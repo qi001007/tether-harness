@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "components": {
-    "app": "1.0.8",
-    "plugin": "1.0.8",
-    "node": "1.0.8"
+    "app": "1.0.9",
+    "plugin": "1.0.9",
+    "node": "1.0.9"
   }
 }

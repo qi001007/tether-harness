@@ -36359,7 +36359,7 @@ monaco-editor/esm/vs/languages/definitions/swift/swift.js:
 
     const EditorRuntime = TetherMonacoRuntime
     const PANEL_ID = 'tether'
-    const PLUGIN_VERSION = "1.0.8"
+    const PLUGIN_VERSION = "1.0.9"
 const TAB_MOTION_EASE = /** @type {const} */ ([0.22, 1, 0.36, 1])
 const TAB_MOTION_MS = 150
 const TAB_MOTION_EASING = 'cubic-bezier(' + TAB_MOTION_EASE.join(', ') + ')'
