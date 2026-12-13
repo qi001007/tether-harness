@@ -185864,7 +185864,7 @@ function AgentTargetPage({ React: React6, Glyph, post, api: api2, C: C2, host, i
         const postToTarget = codegScopeRef.current.post;
         let data;
         if (nodeCli && command === "list") {
-          const catalog2 = await postToTarget(base + "agents_catalog", { fresh: safeArgs.fresh === true }, pinnedBase);
+          const catalog2 = await postToTarget(base + "agents_catalog", { fresh: safeArgs.fresh === true, sync_runtime: true }, pinnedBase);
           if (!current2()) return;
           cliProjection = /* @__PURE__ */ new Map();
           const platform3 = ["win32", "darwin", "linux"].includes(catalog2?.platform) ? catalog2.platform : void 0;

@@ -222,6 +222,36 @@ def test_codex_structured_uses_target_cli_and_preserves_explicit_override(tmp_pa
     assert probes == [installed, desktop]
 
 
+def test_codex_cli_refresh_only_replaces_the_managed_path(tmp_path, monkeypatch):
+    runtime = AgentsRuntime(tmp_path, tmp_path)
+    runtime.port = 4200
+    runtime.token = "stub"
+    monkeypatch.setattr(runtime, "_adopt", lambda: None)
+    monkeypatch.setattr(runtime, "_is_running", lambda: True)
+    record = {"enabled": True, "available": True, "env": {"CUSTOM": "preserved"}, "model_provider_id": 7}
+    monkeypatch.setattr(runtime, "_catalog_agent_record", lambda kind: record)
+    calls = []
+
+    def post(name, args, *rest):
+        assert name == "acp_update_agent_env"
+        calls.append(args)
+        record["env"] = args["env"]
+
+    monkeypatch.setattr(runtime, "_api_post", post)
+    runtime._codex_at_start = "initial"
+    assert not runtime.sync_codex_cli("initial")
+    assert runtime.sync_codex_cli("updated")
+    assert calls[0] == {"agentType": "codex", "enabled": True, "modelProviderId": 7,
+                        "env": {"CUSTOM": "preserved", "CODEX_PATH": "updated"}}
+    assert not runtime.sync_codex_cli("updated")
+    runtime._codex_at_start = "updated"
+    assert not runtime.sync_codex_cli("updated")
+    assert runtime.sync_codex_cli("updated-again")
+    record["env"]["CODEX_PATH"] = "chosen-by-user"
+    assert not runtime.sync_codex_cli("other")
+    assert len(calls) == 2
+
+
 def test_qoder_cli_override_applies_to_codeg_child_only(tmp_path, monkeypatch) -> None:
     runtime = AgentsRuntime(tmp_path, tmp_path)
     cli_dir = tmp_path / "installed agents"

@@ -361,7 +361,7 @@ test('the embedded guest sees sanitized target CLI entries and only opens a proj
   send('list-cli', 'list', { targetId: 'other-target', fresh: true })
   await flushHerdr()
   assert.deepEqual(seen.at(-1), {
-    url: '/api/devices/target-a/fs/agents_catalog', body: { fresh: true }, base: 'https://controller.example.test',
+    url: '/api/devices/target-a/fs/agents_catalog', body: { fresh: true, sync_runtime: true }, base: 'https://controller.example.test',
   })
   assert.deepEqual(guest.sent.at(-1), ['tether:node-cli-catalog-reply', {
     id: 'list-cli', ok: true, data: [

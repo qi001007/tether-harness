@@ -2067,6 +2067,23 @@ class FsService:
 
     def _op_agents_catalog(self, args: dict[str, Any]) -> Any:
         payload = self.agents.catalog(force=args.get("fresh") is True)
+        if args.get("sync_runtime") is True:
+            self.require_unlocked("agents_cli_path")
+            record = next((row for row in payload["agents"] if row["id"] == "codex"), None)
+            if record and record.get("enabled"):
+                try:
+                    command, = resolve_codex_command(codex_command_override(record))
+                    installation = {**record.get("installation", {}), "cli_path": command}
+                    if command != record.get("command"):
+                        installation["on_path"] = False
+                    selected = {**record, "command": command, "installation": installation, "available": True}
+                    payload = {**payload, "agents": [selected if row is record else row for row in payload["agents"]]}
+                    if self.agents_runtime.sync_codex_cli(command):
+                        self.audit.add(op="agents_cli_path", path="codex", mode=self.policy.data.get("mode"),
+                                       phase="result", result="ok")
+                except (CodexCliMissing, OSError, ValueError):
+                    # Absence of the optional Codex integration must not hide other agents.
+                    pass
         for item in payload.get("agents") or []:
             item["accounts"] = self.accounts.supports(str(item.get("id") or ""))
         dsh = next((item for item in payload.get("agents") or [] if item.get("id") == "dsh"), None)

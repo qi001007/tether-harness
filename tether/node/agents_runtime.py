@@ -195,6 +195,7 @@ class AgentsRuntime:
         self.root = _runtime_dir()
         self.process: subprocess.Popen[bytes] | None = None
         self.external_pid = 0
+        self._codex_at_start = ""
         self.port = 0
         self.token = ""
         self.lock = threading.RLock()
@@ -639,7 +640,7 @@ class AgentsRuntime:
         try:
             self._atomic_write_text(self._state_path(), json.dumps({
                 "pid": self.process.pid if self.process else self.external_pid,
-                "port": self.port, "token": self.token,
+                "port": self.port, "token": self.token, "codex_cli": self._codex_at_start,
             }) + "\n")
         except OSError:
             pass
@@ -696,6 +697,7 @@ class AgentsRuntime:
         # Keep process ownership separate from authenticated route readiness.
         if pid and port and token and self._pid_matches(pid):
             self.external_pid, self.port, self.token = pid, port, token
+            self._codex_at_start = str(state.get("codex_cli") or "")
             return
         self.external_pid = 0
         if pid or port:
@@ -1257,6 +1259,37 @@ class AgentsRuntime:
         env["CODEX_PATH"] = command
         env.update(cli_launch_environment(command, env, {}))
 
+    def sync_codex_cli(self, command: str) -> bool:
+        """Refresh future ACP launches without disconnecting open conversations."""
+        with self.lock:
+            self._adopt()
+            if not command or not self._is_running():
+                return False
+            marker = self.data_dir / "managed-codex-path.txt"
+            try:
+                managed = marker.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                managed = ""
+            if command == self._codex_at_start and not managed:
+                return False
+            record = self._catalog_agent_record("codex")
+            env = dict(record["env"])
+            override = env.get("CODEX_PATH")
+            if override == command or (override and override != managed):
+                return False  # Already current or explicitly set in CodeG.
+            if command == self._codex_at_start:
+                env.pop("CODEX_PATH", None)
+            else:
+                env["CODEX_PATH"] = command
+            if env == record["env"]:
+                return False
+            self._api_post("acp_update_agent_env", {
+                "agentType": "codex", "enabled": record["enabled"], "env": env,
+                "modelProviderId": record.get("model_provider_id"),
+            }, self.port, self.token, 5.0)
+            self._atomic_write_text(marker, env.get("CODEX_PATH", ""))
+            return True
+
     def _configure_qoder_cli(self, env: dict[str, str]) -> None:
         selection = env.get("TETHER_CODEG_QODER_CLI", "").strip()
         if not selection:
@@ -1389,6 +1422,7 @@ class AgentsRuntime:
                 discovered = [str(path) for path in install_bin_dirs() if path.is_dir()]
                 env["PATH"] = os.pathsep.join(dict.fromkeys(filter(None, inherited + discovered)))
             self._configure_codex_cli(env)
+            self._codex_at_start = env.get("CODEX_PATH", "")
             self._configure_qoder_cli(env)
             _refresh_codeg_https_proxy(env)
             kwargs: dict[str, Any] = {
