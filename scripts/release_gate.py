@@ -19,6 +19,7 @@ def commands(version: str, runtime: str | None) -> dict[str, list[str]]:
              "tests/test_candidate_build.mjs"])
     return {
         "ART-2": pnpm,
+        "ART-3": [*PYTEST, "tests/test_node_runtime_assets.py", "tests/test_release_workflow_validation.py"],
         "ENT-1": [sys.executable, "scripts/release_gate_entry_uniqueness.py", "--scan-source"],
         "VER-1": [sys.executable, "scripts/release_pipeline.py", "status", "--expect", version],
         "UPD-8": [*PYTEST, "tests/test_update_rollback_script.py",

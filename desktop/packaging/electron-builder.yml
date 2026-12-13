@@ -53,6 +53,8 @@ extraResources:
     to: tether-source/tether
     filter:
       - '**/*.py'
+      - 'node/console.html'
+      - 'node/tether_dsh_directory_flow.js'
       - 'node/_tomli/LICENSE'
       - '!**/__pycache__/**'
       - '!**/*.pyc'

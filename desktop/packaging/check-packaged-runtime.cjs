@@ -104,6 +104,9 @@ module.exports = async function checkPackagedRuntime(context) {
   const windows = platform === 'win32'
   const suffix = windows ? '.exe' : ''
   requireFile(path.join(runtime, `tether-python${suffix}`), 'Python')
+  const nodeSource = path.join(resources, 'tether-source', 'tether', 'node')
+  requireFile(path.join(nodeSource, 'console.html'), 'Node console')
+  requireFile(path.join(nodeSource, 'tether_dsh_directory_flow.js'), 'DSH directory flow')
   requireFile(path.join(runtime, 'components', 'nodejs', windows ? 'node.exe' : 'bin', ...(windows ? [] : ['node'])), 'Node.js')
   requireFile(path.join(runtime, 'components', 'meshcentral', 'meshcentral.js'), 'MeshCentral entry point')
 

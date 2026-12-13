@@ -23,6 +23,19 @@ def test_legacy_release_workflow_checks_versions_only() -> None:
     ]
 
 
+def test_all_frozen_node_runtimes_include_the_dsh_directory_bridge() -> None:
+    for name in ("tether-desktop-candidate.yml", "release-matrix.yml"):
+        workflow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["package"]["steps"]
+        runtime = next(s["run"] for s in steps if "python -m PyInstaller " in s.get("run", ""))
+        assert "for asset in console.html tether_dsh_directory_flow.js" in runtime
+        assert 'test -s "tether/node/$asset"' in runtime
+        assert '"${DATA_ARGS[@]}"' in runtime
+        assert runtime.index('python scripts/check_frozen_node_assets.py "$frozen_node"') > runtime.index(
+            "desktop/packaging/python_dispatch.py"
+        )
+
+
 def test_desktop_preview_workflow_uploads_ci_artifacts_without_writing_a_release() -> None:
     raw = (ROOT / ".github" / "workflows" / "tether-desktop-candidate.yml").read_text(encoding="utf-8")
     workflow = yaml.safe_load(raw)
@@ -101,6 +114,9 @@ def test_release_matrix_workflow_is_manual_draft_only_and_tests_every_platform()
     assert "TETHER_RELEASE_PRIVATE_KEY" in raw
     assert "scripts/assemble_release_manifest.py matrix" in raw
     build = next(step for step in assemble["steps"] if "scripts/build_release.py" in step.get("run", ""))
+    ui = next(step for step in assemble["steps"] if "npm run build:web" in step.get("run", ""))
+    assert assemble["steps"].index(ui) < assemble["steps"].index(build)
+    assert "node packages/tether-ui/scripts/build.mjs --check" in ui["run"]
     assert 'scripts/build_release.py --channel "$CHANNEL" --release-tag "$TAG"' in build["run"]
     assert '--node-deb "$x64_deb" --codeg-web .release-codeg-web' in build["run"]
     assert "for component in app node plugin; do" in build["run"]

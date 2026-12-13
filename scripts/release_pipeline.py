@@ -185,7 +185,7 @@ def _bump_plan(root: Path, version: str) -> list[tuple[Path, str, str]]:
 
     client = root / PLUGIN_CLIENT
     text = client.read_bytes().decode("utf-8")
-    updated = _replace_once(text, PLUGIN_VERSION_PATTERN, rf"\g<1>'{version}'", client)
+    updated = _replace_once(text, PLUGIN_VERSION_PATTERN, rf"\g<1>{json.dumps(version)}", client)
     plan.append((client, text, updated))
 
     lock = root / "apps" / "tether-app" / "package-lock.json"

@@ -27,4 +27,5 @@ dependencies = [
 include = ["tether", "tether.node*"]
 
 [tool.setuptools.package-data]
+"tether.node" = ["console.html", "tether_dsh_directory_flow.js"]
 "tether.node._tomli" = ["LICENSE"]

@@ -64,6 +64,9 @@ def add_tether_runtime(archive: zipfile.ZipFile, prefix: str, *, target_platform
                 "tether/release.py", "tether/ed25519.py", "tether/mcp_server.py"):
         add_file(archive, rel, prefix)
     node = ROOT / "tether" / "node"
+    directory_flow = node / "tether_dsh_directory_flow.js"
+    if not directory_flow.is_file() or directory_flow.is_symlink():
+        raise ValueError("Tether Node tether_dsh_directory_flow.js asset is missing")
     windows_excluded_runtime_files = {
         "bin/herdr-linux-x86_64",
         "bin/herdr-macos-x86_64",
@@ -75,7 +78,7 @@ def add_tether_runtime(archive: zipfile.ZipFile, prefix: str, *, target_platform
     for path in node.rglob("*"):
         if path.is_file() and not path.is_symlink() and (
                 path.suffix in {".py", ".html"} or "bin" in path.relative_to(node).parts
-                or path == node / "_tomli" / "LICENSE"):
+                or path == directory_flow or path == node / "_tomli" / "LICENSE"):
             if codeg_web and path.is_relative_to(node / "bin/agents-runtime/web"):
                 continue
             if target_platform == "windows" and path.relative_to(node).as_posix() in windows_excluded_runtime_files:

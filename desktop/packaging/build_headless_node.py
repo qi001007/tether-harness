@@ -67,12 +67,11 @@ def main() -> int:
         if packaged_bin.exists():
             shutil.rmtree(packaged_bin)
         copy_prepared_tree(runtime_bin, packaged_bin)
-        console_html = ROOT / "tether" / "node" / "console.html"
-        if not console_html.is_file():
-            raise ValueError("Tether Node console.html asset is missing")
-        console_target = package / "tether-source" / "tether" / "node" / "console.html"
-        console_target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(console_html, console_target)
+        for name in ("console.html", "tether_dsh_directory_flow.js"):
+            source = source_root / "node" / name
+            if not source.is_file():
+                raise ValueError(f"Tether Node {name} asset is missing")
+            shutil.copy2(source, packaged_bin.parent / name)
         tomli_license = Path("tether/node/_tomli/LICENSE")
         shutil.copy2(ROOT / tomli_license, package / "tether-source" / tomli_license)
         shutil.copy2(ROOT / "version.json", package / "tether-source" / "version.json")

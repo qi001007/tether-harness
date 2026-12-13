@@ -54,7 +54,7 @@ def test_bump_write_updates_all_release_versions(tmp_path: Path) -> None:
     versions = json.loads((tmp_path / "version.json").read_text(encoding="utf-8"))["components"]
     assert versions == {"app": "1.0.0", "plugin": "1.0.0", "node": "1.0.0"}
     assert release_pipeline.validate_versions(tmp_path) == versions
-    assert "const PLUGIN_VERSION = '1.0.0'" in (tmp_path / release_pipeline.PLUGIN_CLIENT).read_text(encoding="utf-8")
+    assert 'const PLUGIN_VERSION = "1.0.0"' in (tmp_path / release_pipeline.PLUGIN_CLIENT).read_text(encoding="utf-8")
     assert json.loads((tmp_path / "apps" / "tether-app" / "package.json").read_text(encoding="utf-8"))["version"] == "1.0.0"
     lock = json.loads((tmp_path / "apps" / "tether-app" / "package-lock.json").read_text(encoding="utf-8"))
     assert lock["version"] == "1.0.0"

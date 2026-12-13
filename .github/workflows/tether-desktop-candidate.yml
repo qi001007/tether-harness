@@ -152,16 +152,19 @@ jobs:
           fi
           COLLECT_ARGS=(--collect-all psutil)
           DATA_ARGS=()
-          CONSOLE_PAGE="$(python -c "from pathlib import Path; print(Path('tether/node/console.html').resolve().as_posix())")"
+          data_separator=':'
           if [ "$RUNNER_OS" = "Windows" ]; then
             # PyInstaller resolves Conda's SQLite and OpenSSL DLLs through PATH.
             CONDA_DLLS="$(cygpath -u "$(python -c 'import sys; from pathlib import Path; print(Path(sys.base_prefix) / "Library" / "bin")')")"
             if [ -d "$CONDA_DLLS" ]; then export PATH="$CONDA_DLLS:$PATH"; fi
             COLLECT_ARGS+=(--collect-all winpty --noconsole)
-            DATA_ARGS+=(--add-data "$CONSOLE_PAGE;tether/node")
-          else
-            DATA_ARGS+=(--add-data "$CONSOLE_PAGE:tether/node")
+            data_separator=';'
           fi
+          for asset in console.html tether_dsh_directory_flow.js; do
+            test -s "tether/node/$asset"
+            asset_path="$(python -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_posix())' "tether/node/$asset")"
+            DATA_ARGS+=(--add-data "$asset_path${data_separator}tether/node")
+          done
           python -m PyInstaller --noconfirm --clean --onefile \
             --name tether-python \
             --distpath .runtime/desktop-candidate \
@@ -186,6 +189,9 @@ jobs:
             "${DATA_ARGS[@]}" \
             "${COLLECT_ARGS[@]}" \
             desktop/packaging/python_dispatch.py
+          frozen_node=.runtime/desktop-candidate/tether-python
+          if [ "$RUNNER_OS" = "Windows" ]; then frozen_node="$frozen_node.exe"; fi
+          python scripts/check_frozen_node_assets.py "$frozen_node"
       - name: Download the pinned Codeg web runtime artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:

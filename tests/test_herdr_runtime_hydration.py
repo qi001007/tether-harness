@@ -108,6 +108,7 @@ def test_hydrated_files_remain_in_the_standalone_node_runtime_archive(tmp_path: 
     _, assets, files, downloader = _fixture()
     destination = tmp_path / "tether" / "node" / "bin"
     hydrator.hydrate(destination, downloader=downloader, assets=assets, files=files)
+    (destination.parent / "tether_dsh_directory_flow.js").write_bytes(b"// fixture")
     build_spec = importlib.util.spec_from_file_location(
         "build_release_hydration_test", Path(__file__).parents[1] / "scripts" / "build_release.py"
     )
@@ -120,4 +121,7 @@ def test_hydrated_files_remain_in_the_standalone_node_runtime_archive(tmp_path: 
         builder.add_tether_runtime(archive, "node-root")
     with zipfile.ZipFile(io.BytesIO(archive_bytes.getvalue())) as archive:
         names = set(archive.namelist())
-    assert names == {"node-root/tether/node/bin/" + relative for relative in files}
+    assert names == {
+        "node-root/tether/node/tether_dsh_directory_flow.js",
+        *("node-root/tether/node/bin/" + relative for relative in files),
+    }

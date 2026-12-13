@@ -96,6 +96,7 @@ def _extract_runtime(temporary: Path, archive_path: Path) -> Path:
         "laptop/tether-node-pair",
         "tether-source/tether/node/agent.py", "tether-source/tether/node/pair_cli.py",
         "tether-source/tether/node/console.html",
+        "tether-source/tether/node/tether_dsh_directory_flow.js",
         "tether-source/tether/node/_tomli/LICENSE",
         "tether-source/tether/node/bin/agents-runtime/codeg-server",
     ]

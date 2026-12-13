@@ -426,7 +426,7 @@ function writeFakeAsar(file, modules) {
   writeFileSync(file, Buffer.concat([header, padding, ...bodies]))
 }
 
-test('packaged runtime guard rejects a runtime without pnpm and an asar without a listed module', async () => {
+test('packaged runtime guard requires the Node directory flow, pnpm and listed asar modules', async () => {
   const workspace = mkdtempSync(path.join(tempRoot, 'tether-packaged-runtime-'))
   try {
     const resources = path.join(workspace, 'resources')
@@ -434,7 +434,6 @@ test('packaged runtime guard rejects a runtime without pnpm and an asar without 
     const required = [
       'tether-python.exe',
       'components/nodejs/node.exe',
-      'components/nodejs/pnpm.cmd',
       'components/dsh/node_modules/pnpm/bin/pnpm.mjs',
       'components/meshcentral/meshcentral.js',
       'components/meshagent/windows-x64/MeshService64.exe',
@@ -457,6 +456,10 @@ test('packaged runtime guard rejects a runtime without pnpm and an asar without 
     writeFileSync(path.join(runtime, 'components/dsh/node_modules/pnpm/package.json'),
       JSON.stringify({ name: 'pnpm', version: '11.28.5', bin: { pnpm: 'bin/pnpm.mjs' } }))
 
+    const nodeSource = path.join(resources, 'tether-source', 'tether', 'node')
+    mkdirSync(nodeSource, { recursive: true })
+    writeFileSync(path.join(nodeSource, 'console.html'), 'fixture\n')
+    const directoryFlow = path.join(nodeSource, 'tether_dsh_directory_flow.js')
     const archive = path.join(resources, 'app.asar')
     const packaged = [...listedPackagedFiles()]
     writeFakeAsar(archive, packaged)
@@ -464,17 +467,16 @@ test('packaged runtime guard rejects a runtime without pnpm and an asar without 
       appOutDir: resources, electronPlatformName: 'win32', arch: 1,
       packager: { getResourcesDir: appOutDir => appOutDir }
     }
+    await assert.rejects(checkPackagedRuntime(context), /missing DSH directory flow/)
+    writeFileSync(directoryFlow, 'fixture\n')
+    await assert.rejects(checkPackagedRuntime(context), /missing pnpm launcher/)
+    writeFileSync(path.join(runtime, 'components/nodejs/pnpm.cmd'), 'fixture\n')
     await assert.doesNotReject(checkPackagedRuntime(context))
 
     writeFakeAsar(archive, packaged.filter(name => name !== 'data-maintenance.js'))
     await assert.rejects(checkPackagedRuntime(context), /missing main-process module data-maintenance\.js/)
     writeFakeAsar(archive, packaged)
 
-    const launcher = path.join(runtime, 'components/nodejs/pnpm.cmd')
-    rmSync(launcher)
-    await assert.rejects(checkPackagedRuntime(context), /missing pnpm launcher/)
-
-    writeFileSync(launcher, 'fixture\n')
     writeFileSync(path.join(runtime, 'components/nodejs/pnpm.json'), JSON.stringify({
       component: 'pnpm', version: '11.28.5', license: 'MIT', shim: 'pnpm.cmd',
       entry: 'D:/DeepSeek Harness/pnpm.mjs'
