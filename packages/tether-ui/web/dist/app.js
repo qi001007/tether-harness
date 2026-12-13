@@ -205245,6 +205245,13 @@ function hasInstalledApp(capabilities = {}) {
 function remoteAppReachable(caps = {}) {
   return caps.app_update_owner !== "electron_updater" || caps.app_update_bridge_available === true;
 }
+function verifiedRemoteAppVersion(device) {
+  const caps = device?.capabilities;
+  return device?.online && caps?.app_update_bridge_available === true && parseClientVersion(caps.app_version) ? caps.app_version : "";
+}
+function settingsRemoteAppVersion(device, info) {
+  return verifiedRemoteAppVersion(device) || displayedUpdateVersion(info, device?.capabilities?.app_version);
+}
 function deviceUpdateOrigin(capabilities = {}) {
   if (hasInstalledApp(capabilities)) return "app";
   const installerOwnedNode = ["app_installer", "bundle_installer"].includes(capabilities.node_update_owner);
@@ -205258,9 +205265,12 @@ function deviceUpdateOriginFor(updateInfo, deviceId, capabilities = {}) {
   const installerOwnedNode = ["app_installer", "bundle_installer"].includes(capabilities.node_update_owner);
   return capabilities.node_self_update_enabled === true && !installerOwnedNode ? "node" : "";
 }
-function freshDeviceUpdateAvailable(info) {
+function freshDeviceUpdateAvailable(info, runningVersion) {
   const available = info?.device_update_available ?? info?.update_available;
-  return available === true && !isUpdateInfoStale(info) && (info.restart_required === true || !info.current_version || !info.device_latest_version || compareClientVersions(info.device_latest_version, info.current_version) > 0);
+  if (available !== true || isUpdateInfoStale(info)) return false;
+  const latest = info.device_latest_version ?? info.latest_version;
+  if (runningVersion && parseClientVersion(latest)) return compareClientVersions(latest, runningVersion) > 0;
+  return info.restart_required === true || !info.current_version || !info.device_latest_version || compareClientVersions(info.device_latest_version, info.current_version) > 0;
 }
 function remotePluginUpdateAvailable(device, owner, info) {
   const installed = device?.capabilities?.plugin_version;
@@ -205275,8 +205285,9 @@ function settingsRemoteDeviceUpdate(device, owner, infos, appCheckFailed = false
   const plugin = remotePluginUpdateAvailable(device, owner, infos.plugin);
   const legacyNode = node && caps.node_self_update_enabled === void 0 && (app || plugin);
   const pending2 = [];
-  if (app && freshDeviceUpdateAvailable(infos.app)) pending2.push("app");
-  if ((nodeDirect || legacyNode) && freshDeviceUpdateAvailable(infos.node)) pending2.push("node");
+  if (app && freshDeviceUpdateAvailable(infos.app, verifiedRemoteAppVersion(device))) pending2.push("app");
+  const runningNode = infos.node?.restart_required === true ? "" : caps.node_version;
+  if ((nodeDirect || legacyNode) && freshDeviceUpdateAvailable(infos.node, runningNode)) pending2.push("node");
   if (plugin) pending2.push("plugin");
   const origin = pending2[0] === "node" && !nodeDirect ? app ? "app" : "plugin" : pending2[0] || (app ? "app" : nodeDirect ? "node" : "");
   return { origin, pending: pending2 };
@@ -205691,6 +205702,10 @@ function MinimalUpdateButton({
               return;
             }
             setJob(null);
+            if (typeof current2.onRemoteDone === "function") {
+              void Promise.resolve().then(current2.onRemoteDone).catch(() => {
+              });
+            }
             void (async () => {
               try {
                 const status2 = await apiRef.current(devicePath + "/update?origin_product=" + originProduct, { method: "GET" }, hubUrl);
@@ -205699,13 +205714,6 @@ function MinimalUpdateButton({
               } catch (_2) {
                 if (!isCurrentScope()) return;
                 setSummary(null);
-              }
-              const callback = scopeRef.current.onRemoteDone;
-              if (isCurrentScope() && typeof callback === "function") {
-                try {
-                  await callback();
-                } catch (_2) {
-                }
               }
             })();
           }, 800);
@@ -212252,7 +212260,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         notifyDshAction(key.slice(7), "plugin", job);
       }
       if (["error", "failed", "cancelled"].includes(job.status)) {
-        setUpdateRun(key, { state: "error", message: job.error && (job.error.detail || job.error.code) || "\u66F4\u65B0\u5931\u8D25" });
+        setUpdateRun(key, { state: "error", job, message: job.error && (job.error.detail || job.error.code) || "\u66F4\u65B0\u5931\u8D25" });
         return;
       }
       setUpdateRun(key, { state: job.status === "done" ? "done" : "running", job });
@@ -213118,12 +213126,12 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
     React6.useEffect(() => {
       const poll = () => {
         if (host && host.kind === "app" && !EXPLICIT_AUTHORITY && hubAuthRequiredRef.current) return;
-        void loadState();
+        void loadState(showAppSettings && settingsSection === "update" && anyUpdateRunning);
       };
       poll();
       const t = setInterval(poll, 2500);
       return () => clearInterval(t);
-    }, [host, loadState]);
+    }, [host, loadState, showAppSettings, settingsSection, anyUpdateRunning]);
     React6.useEffect(() => {
       if (!showAppSettings && !dshBusy) return void 0;
       const id4 = appLocalDevice || deviceId;
@@ -216463,7 +216471,7 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
         const infos = components.map((component) => scopedInfo(item.device_id, component));
         const products = components.map((component, index) => ({
           label: component === "app" ? "APP" : component === "plugin" ? "\u63D2\u4EF6" : "Node",
-          current: displayedUpdateVersion(infos[index], fallbackVersion(caps, component)),
+          current: !local && component === "app" ? settingsRemoteAppVersion(item, infos[index]) : !local && component === "node" && item.online && caps.node_version || displayedUpdateVersion(infos[index], fallbackVersion(caps, component)),
           latest: (local ? infos[index].latest_version : infos[index].device_latest_version ?? infos[index].latest_version) || ""
         }));
         const key = local ? "product:" + product2 : "device:" + item.device_id;
@@ -216487,13 +216495,12 @@ function createTetherPanel({ React: React6, Native, host, EditorRuntime }) {
           { app: appInfo, node: nodeInfo, plugin: hasPlugin ? pluginInfo : void 0 },
           appCheckFailed
         );
-        const runningOrigin = !local && run?.state === "running" && ["app", "node", "plugin"].includes(run.job?.origin_product) ? run.job.origin_product : "";
-        const remoteOrigin = localPluginAction ? "plugin" : runningOrigin || origin;
+        const jobOrigin = !local && (run?.state === "running" || run?.state === "error") && ["app", "node", "plugin"].includes(run.job?.origin_product) ? run.job.origin_product : "";
+        const remoteOrigin = localPluginAction ? "plugin" : jobOrigin || origin;
         const pluginOnly = remoteOrigin === "plugin";
         const deviceProgress = updateProgressFor(pluginOnly ? [pluginInfo] : infos);
         const jobProgress = deviceUpdateJobProgress(run?.job, deviceProgress).label;
-        const completed = run?.state === "done" && run.job?.progress?.step !== "\u5DF2\u662F\u6700\u65B0" ? run.job?.components : [];
-        const pendingProducts = run?.state === "running" ? "" : deviceUpdateProductLabels(pending2.filter((component) => !completed?.includes(component)));
+        const pendingProducts = run?.state === "running" ? "" : deviceUpdateProductLabels(pending2);
         const updateAction2 = remoteOrigin ? h3(MinimalUpdateButton, {
           key: remoteOrigin,
           React: React6,

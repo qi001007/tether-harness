@@ -237,9 +237,12 @@ test('remote settings selects the next eligible component without rechecking a c
   const fleetOnly = { ...node, device_latest_version: '1.0.2', device_update_available: false }
   assert.deepEqual(settingsRemoteDeviceUpdate(target, 'owner', { app: fleetOnly, node: current, plugin }).pending, ['plugin'])
   const nowCurrent = { ...current, device_latest_version: '1.0.3', device_update_available: true }
-  assert.deepEqual(settingsRemoteDeviceUpdate(target, 'owner', { app: current, node: nowCurrent, plugin }).pending, ['plugin'])
+  const updatedNode = { ...target, capabilities: { ...capabilities, node_version: '1.0.3' } }
+  assert.deepEqual(settingsRemoteDeviceUpdate(updatedNode, 'owner', { app: current, node: nowCurrent, plugin }).pending, ['plugin'])
+  assert.deepEqual(settingsRemoteDeviceUpdate(target, 'owner', { app: current, node: nowCurrent, plugin }).pending, ['node', 'plugin'])
   assert.equal(settingsRemoteDeviceUpdate(target, 'owner', { app: { ...node, stale: true }, node, plugin }).origin, 'node')
-  assert.equal(settingsRemoteDeviceUpdate(target, 'owner', { app: node, node, plugin }).origin, 'app')
+  const oldApp = { ...target, capabilities: { ...capabilities, app_version: '1.0.2' } }
+  assert.equal(settingsRemoteDeviceUpdate(oldApp, 'owner', { app: node, node, plugin }).origin, 'app')
   const noBridge = { ...target, capabilities: { ...capabilities, app_update_bridge_available: false } }
   assert.equal(settingsRemoteDeviceUpdate(noBridge, 'owner', { app: node, node, plugin }).origin, 'node')
   const installerNode = { ...target, capabilities: { ...capabilities, node_update_owner: 'app_installer' } }
@@ -254,6 +257,30 @@ test('remote settings selects the next eligible component without rechecking a c
   assert.deepEqual(settingsRemoteDeviceUpdate(target, 'owner', { app: current, node: current, plugin: current }).pending, [])
   assert.deepEqual(settingsRemoteDeviceUpdate(target, 'shared-user', { app: node, node, plugin }), { origin: '', pending: [] })
   assert.deepEqual(settingsRemoteDeviceUpdate({ ...target, online: false }, 'owner', { app: node, node, plugin }), { origin: '', pending: [] })
+})
+
+test('a live APP report updates settings independently of stale check results and Node acceptance', async () => {
+  const { settingsRemoteAppVersion, settingsRemoteDeviceUpdate } = await import('../packages/tether-ui/src/app.js')
+  const target = { owner_id: 'owner', online: true, capabilities: {
+    app_version: '1.0.8', app_update_owner: 'electron_updater', app_update_bridge_available: true,
+    node_version: '1.0.2', node_self_update_enabled: true, node_update_owner: 'node', plugin_version: '1.0.2'
+  } }
+  const checked = { current_version: '1.0.6', latest_version: '1.0.8', device_latest_version: '1.0.8',
+    update_available: true, device_update_available: true, restart_required: true }
+  const infos = { app: checked, node: { ...checked, current_version: '1.0.2' },
+    plugin: { ...checked, current_version: '1.0.2', restart_required: false } }
+  assert.equal(settingsRemoteAppVersion(target, checked), '1.0.8')
+  assert.deepEqual(settingsRemoteDeviceUpdate(target, 'owner', infos), { origin: 'node', pending: ['node', 'plugin'] })
+  const later = { ...checked, device_latest_version: '1.0.9' }
+  assert.deepEqual(settingsRemoteDeviceUpdate(target, 'owner', { ...infos, app: later }).pending, ['app', 'node', 'plugin'])
+
+  const rolledBack = { ...target, capabilities: { ...target.capabilities, app_version: '1.0.6' } }
+  const previousStatus = { ...checked, current_version: '1.0.8' }
+  assert.equal(settingsRemoteAppVersion(rolledBack, previousStatus), '1.0.6')
+  assert.deepEqual(settingsRemoteDeviceUpdate(rolledBack, 'owner', { ...infos, app: previousStatus }).pending,
+    ['app', 'node', 'plugin'])
+  const unverified = { ...target, capabilities: { ...target.capabilities, app_update_bridge_available: false } }
+  assert.equal(settingsRemoteAppVersion(unverified, checked), '1.0.6')
 })
 
 test('desktop plugin update submits the Hub plugin origin only after checking that Node is excluded', async () => {

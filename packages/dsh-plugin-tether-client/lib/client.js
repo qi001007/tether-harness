@@ -52564,6 +52564,16 @@ function remoteAppReachable(caps = {}) {
   return caps.app_update_owner !== 'electron_updater' || caps.app_update_bridge_available === true
 }
 
+function verifiedRemoteAppVersion(device) {
+  const caps = device?.capabilities
+  return device?.online && caps?.app_update_bridge_available === true && parseClientVersion(caps.app_version)
+    ? caps.app_version : ''
+}
+
+function settingsRemoteAppVersion(device, info) {
+  return verifiedRemoteAppVersion(device) || displayedUpdateVersion(info, device?.capabilities?.app_version)
+}
+
 function deviceUpdateOrigin(capabilities = {}) {
   if (hasInstalledApp(capabilities)) return 'app'
   const installerOwnedNode = ['app_installer', 'bundle_installer'].includes(capabilities.node_update_owner)
@@ -52581,11 +52591,13 @@ function deviceUpdateOriginFor(updateInfo, deviceId, capabilities = {}) {
   return capabilities.node_self_update_enabled === true && !installerOwnedNode ? 'node' : ''
 }
 
-function freshDeviceUpdateAvailable(info) {
+function freshDeviceUpdateAvailable(info, runningVersion) {
   const available = info?.device_update_available ?? info?.update_available
-  return available === true && !isUpdateInfoStale(info)
-    && (info.restart_required === true || !info.current_version || !info.device_latest_version
-      || compareClientVersions(info.device_latest_version, info.current_version) > 0)
+  if (available !== true || isUpdateInfoStale(info)) return false
+  const latest = info.device_latest_version ?? info.latest_version
+  if (runningVersion && parseClientVersion(latest)) return compareClientVersions(latest, runningVersion) > 0
+  return info.restart_required === true || !info.current_version || !info.device_latest_version
+    || compareClientVersions(info.device_latest_version, info.current_version) > 0
 }
 
 function remotePluginUpdateAvailable(device, owner, info) {
@@ -52607,8 +52619,9 @@ function settingsRemoteDeviceUpdate(device, owner, infos, appCheckFailed = false
   // The Hub allows older Nodes without this capability only in an APP or plugin plan.
   const legacyNode = node && caps.node_self_update_enabled === undefined && (app || plugin)
   const pending = []
-  if (app && freshDeviceUpdateAvailable(infos.app)) pending.push('app')
-  if ((nodeDirect || legacyNode) && freshDeviceUpdateAvailable(infos.node)) pending.push('node')
+  if (app && freshDeviceUpdateAvailable(infos.app, verifiedRemoteAppVersion(device))) pending.push('app')
+  const runningNode = infos.node?.restart_required === true ? '' : caps.node_version
+  if ((nodeDirect || legacyNode) && freshDeviceUpdateAvailable(infos.node, runningNode)) pending.push('node')
   if (plugin) pending.push('plugin')
   const origin = pending[0] === 'node' && !nodeDirect ? (app ? 'app' : 'plugin')
     : pending[0] || (app ? 'app' : nodeDirect ? 'node' : '')
@@ -53018,6 +53031,9 @@ function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onR
               return
             }
             setJob(null)
+            if (typeof current.onRemoteDone === 'function') {
+              void Promise.resolve().then(current.onRemoteDone).catch(() => {})
+            }
             void (async () => {
               try {
                 const status = await apiRef.current(devicePath + '/update?origin_product=' + originProduct, { method: 'GET' }, hubUrl)
@@ -53026,10 +53042,6 @@ function MinimalUpdateButton({ React, h, api, post, deviceId, localDeviceId, onR
               } catch (_) {
                 if (!isCurrentScope()) return
                 setSummary(null)
-              }
-              const callback = scopeRef.current.onRemoteDone
-              if (isCurrentScope() && typeof callback === 'function') {
-                try { await callback() } catch (_) { /* keep the completed update result visible */ }
               }
             })()
           }, 800)
@@ -58569,7 +58581,7 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           notifyDshAction(key.slice(7), 'plugin', job)
         }
         if (['error', 'failed', 'cancelled'].includes(job.status)) {
-          setUpdateRun(key, { state: 'error', message: (job.error && (job.error.detail || job.error.code)) || '更新失败' })
+          setUpdateRun(key, { state: 'error', job, message: (job.error && (job.error.detail || job.error.code)) || '更新失败' })
           return
         }
         setUpdateRun(key, { state: job.status === 'done' ? 'done' : 'running', job })
@@ -59356,12 +59368,12 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
       React.useEffect(() => {
         const poll = () => {
           if (host && host.kind === 'app' && !EXPLICIT_AUTHORITY && hubAuthRequiredRef.current) return
-          void loadState()
+          void loadState(showAppSettings && settingsSection === 'update' && anyUpdateRunning)
         }
         poll()
         const t = setInterval(poll, 2500)
         return () => clearInterval(t)
-      }, [host, loadState])
+      }, [host, loadState, showAppSettings, settingsSection, anyUpdateRunning])
 
       React.useEffect(() => {
         if (!showAppSettings && !dshBusy) return undefined
@@ -62023,7 +62035,9 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const infos = components.map((component) => scopedInfo(item.device_id, component))
           const products = components.map((component, index) => ({
             label: component === 'app' ? 'APP' : component === 'plugin' ? '插件' : 'Node',
-            current: displayedUpdateVersion(infos[index], fallbackVersion(caps, component)),
+            current: !local && component === 'app' ? settingsRemoteAppVersion(item, infos[index])
+              : (!local && component === 'node' && item.online && caps.node_version)
+                || displayedUpdateVersion(infos[index], fallbackVersion(caps, component)),
             latest: (local ? infos[index].latest_version : infos[index].device_latest_version ?? infos[index].latest_version) || ''
           }))
           const key = local ? 'product:' + product : 'device:' + item.device_id
@@ -62044,15 +62058,13 @@ function createTetherPanel({ React, Native, host, EditorRuntime }) {
           const appCheckFailed = !!(appInfo.check_error || updateErrors.devices[item.device_id]?.app)
           const { origin, pending } = local ? { origin: '', pending: [] } : settingsRemoteDeviceUpdate(item, owner,
             { app: appInfo, node: nodeInfo, plugin: hasPlugin ? pluginInfo : undefined }, appCheckFailed)
-          const runningOrigin = !local && run?.state === 'running'
+          const jobOrigin = !local && (run?.state === 'running' || run?.state === 'error')
             && ['app', 'node', 'plugin'].includes(run.job?.origin_product) ? run.job.origin_product : ''
-          const remoteOrigin = localPluginAction ? 'plugin' : runningOrigin || origin
+          const remoteOrigin = localPluginAction ? 'plugin' : jobOrigin || origin
           const pluginOnly = remoteOrigin === 'plugin'
           const deviceProgress = updateProgressFor(pluginOnly ? [pluginInfo] : infos)
           const jobProgress = deviceUpdateJobProgress(run?.job, deviceProgress).label
-          const completed = run?.state === 'done' && run.job?.progress?.step !== '已是最新' ? run.job?.components : []
-          const pendingProducts = run?.state === 'running' ? '' : deviceUpdateProductLabels(pending
-            .filter((component) => !completed?.includes(component)))
+          const pendingProducts = run?.state === 'running' ? '' : deviceUpdateProductLabels(pending)
           const updateAction = remoteOrigin
             ? h(MinimalUpdateButton, {
               key: remoteOrigin,

@@ -98,9 +98,12 @@ function Read-Json([string]$Path) {
 
 function Write-Atomic([string]$Path,[byte[]]$Bytes) {
     $temp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
-    [IO.File]::WriteAllBytes($temp,$Bytes)
-    if (Test-Path -LiteralPath $Path -PathType Leaf) { [IO.File]::Replace($temp,$Path,$null) }
-    else { [IO.File]::Move($temp,$Path) }
+    try {
+        [IO.File]::WriteAllBytes($temp,$Bytes)
+        # Windows PowerShell marshals $null as an empty backup path.
+        if (Test-Path -LiteralPath $Path -PathType Leaf) { [IO.File]::Replace($temp,$Path,[NullString]::Value) }
+        else { [IO.File]::Move($temp,$Path) }
+    } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
 }
 
 function Write-Json([string]$Path,$Value) {
@@ -223,6 +226,40 @@ function Legacy-Plan($Config,[string]$RootOverride) {
     if ($localToken) { $managed['localApiToken'] = $localToken }
     [pscustomobject]@{root=$root; executable=$exe; launcher=$launcher; launcherProcess=$launcherProcess;
         process=$node.process; tasks=$tasks; snapshot=$node.snapshot; managed=$managed; token=$token}
+}
+
+function Startup-TasksWritable($Tasks) {
+    # A legacy admin-installed task may be readable but not writable by the APP.
+    # Skip the handoff before exiting the APP. The standalone updater stays available.
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    $scheduler = New-Object -ComObject Schedule.Service
+    $scheduler.Connect()
+    foreach ($task in $Tasks | Where-Object enabled) {
+        $entry = $scheduler.GetFolder($task.path).GetTask($task.name)
+        $acl = [Security.AccessControl.RawSecurityDescriptor]::new($entry.GetSecurityDescriptor(4))
+        $allowed = $false
+        foreach ($ace in $acl.DiscretionaryAcl) {
+            if (!($ace.AccessMask -band 2) -or ($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly)) { continue }
+            if ($ace.SecurityIdentifier.Value -ne $ownerSid -and !$principal.IsInRole($ace.SecurityIdentifier)) { continue }
+            $allowed = $ace.AceType -eq 'AccessAllowed'
+            break
+        }
+        if (!$allowed) { return $false }
+    }
+    return $true
+}
+
+function Restored-ExternalNode($Journal,$Config,$Plan) {
+    if ($Journal.phase -ne 'switching' -or $Config.nodeMode -ne 'external' -or $Config.managedNode -or
+        $Config.device -cne $Journal.device -or $Plan.managed.consolePort -ne $Journal.port -or
+        $Plan.managed.database -ne $Journal.database -or $Plan.managed.workspace -ne $Journal.workspace -or
+        @($Journal.tasks).Count -ne @($Plan.tasks).Count) { return $false }
+    foreach ($task in $Journal.tasks) {
+        if (!($Plan.tasks | Where-Object {
+            $_.name -eq $task.name -and $_.path -eq $task.path -and $_.enabled -eq $task.enabled
+        })) { return $false }
+    }
+    return $true
 }
 
 function Stop-PlannedProcess($Expected) {
@@ -410,7 +447,6 @@ try {
         Result @{status=$journal.phase; device=$journal.device; hub_verification=$online; legacy_files_retained=$true}
         return
     }
-    if ($journal -and $journal.phase -ne 'rolled_back') { Fail 'PREVIOUS_SWITCH_REQUIRES_ROLLBACK' }
     if (!$AppExe) {
         $paths = @(User-Processes "Name='Tether.exe'" | Where-Object {
             $_.CommandLine -notmatch '(?:^|\s)--type[=\s]'
@@ -426,6 +462,14 @@ try {
     $ready = $versionMatch.Success -and [version]$versionMatch.Value -ge [version]'0.5.12' -and
         (Test-Path -LiteralPath $packagedNode -PathType Leaf)
     $plan = Legacy-Plan $config $LegacyRoot
+    if ($journal -and $journal.phase -ne 'rolled_back') {
+        if (!(Restored-ExternalNode $journal $config $plan)) { Fail 'PREVIOUS_SWITCH_REQUIRES_ROLLBACK' }
+        # Only reconcile after the Switch mutex, fresh pairing and live process checks.
+        if ($Action -eq 'Switch' -and $OwnerActivityVerified -and !$WhatIfPreference) {
+            $journal.phase = 'rolled_back'
+            Write-Json $journalPath $journal
+        }
+    }
     $busy = [bool]($plan.snapshot.runs | Where-Object { $_.state -in @('queued','dispatching','running','cancelling') })
     if ($Action -eq 'Plan') {
         Result ([ordered]@{status='plan'; device=$config.device; app=$AppExe; app_version=$appVersion;
@@ -437,6 +481,7 @@ try {
     if (!$ready) { Fail 'PACKAGED_APP_0512_REQUIRED' }
     if ($busy -or !$OwnerActivityVerified) { Fail 'OWNER_IDLE_EVIDENCE_REQUIRED' }
     if (!$PSCmdlet.ShouldProcess($config.device,'Replace legacy startup with the installed App-managed Node')) { return }
+    if (!(Startup-TasksWritable $plan.tasks)) { Fail 'LEGACY_TASK_READ_ONLY' }
     $expectedConfigHash = (Get-FileHash -LiteralPath $configPath).Hash
     Wait-AppShutdown $AppExe $WaitForAppExit -Notify
     try {

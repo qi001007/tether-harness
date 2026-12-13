@@ -57,6 +57,22 @@ function Expect($Actual,$Expected) {
     if ($Actual -cne $Expected) { throw "Expected '$Expected', got '$Actual'" }
 }
 
+$utf8 = [Text.UTF8Encoding]::new($false)
+$target = Join-Path $env:TEMP ("tether-journal-" + [guid]::NewGuid() + ".json")
+try {
+    Write-Json $target @{phase='switching'}
+    Write-Json $target @{phase='rolled_back'}
+    Expect (Read-Json $target).phase 'rolled_back'
+} finally { [IO.File]::Delete($target) }
+$legacy = @{nodeMode='external';device='fixture'}
+$previous = @{phase='switching';device='fixture';port=42;database='store';workspace='ws';tasks=@(@{name='node';path='\';enabled=$true})}
+$active = @{managed=@{consolePort=42;database='store';workspace='ws'};tasks=@(@{name='node';path='\';enabled=$true})}
+Expect (Restored-ExternalNode $previous $legacy $active) $true
+$active.tasks[0].enabled = $false
+Expect (Restored-ExternalNode $previous $legacy $active) $false
+$active.tasks[0].enabled = $true
+$active.managed.database = 'another'
+Expect (Restored-ExternalNode $previous $legacy $active) $false
 $script:calls = @()
 $script:portOwner = $null
 function User-Processes($Filter) {
