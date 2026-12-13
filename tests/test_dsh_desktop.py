@@ -90,7 +90,9 @@ def test_status_observes_surface_after_the_start_snapshot_cache_expires(tmp_path
     monkeypatch.setattr(dsh_desktop.psutil, "process_iter", lambda *_: [])
     monkeypatch.setattr(dsh_desktop.psutil, "pid_exists", lambda pid: pid == 4242)
     clock = [10.0]
-    monkeypatch.setattr(dsh_desktop.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(dsh_desktop, "time", SimpleNamespace(
+        time=dsh_desktop.time.time, monotonic=lambda: clock[0],
+    ))
     monkeypatch.setattr(dsh_desktop.subprocess, "Popen", lambda *_args, **_kwargs: SimpleNamespace(poll=lambda: None))
     desktop = DshDesktop(tmp_path / "data", dsh_home=tmp_path / "home")
 
@@ -339,8 +341,12 @@ def test_cross_channel_upgrade_injects_plugin_before_reopen(tmp_path, monkeypatc
     monkeypatch.setattr(dsh_plugin, "LOCAL_PACKAGES", tmp_path / "source")
     monkeypatch.setattr(dsh_plugin, "install", fake_install_plugin)
     monkeypatch.setattr(desktop, "_spawn", spawn)
-    monkeypatch.setattr(dsh_desktop.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(dsh_desktop.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    # Keep the accelerated upgrade clock local. Background service workers
+    # also sleep and must never advance this test's descriptor deadline.
+    monkeypatch.setattr(dsh_desktop, "time", SimpleNamespace(
+        time=dsh_desktop.time.time, monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+    ))
 
     desktop._apply_upgrade(feed, installer, installation, original, check_target)
 
