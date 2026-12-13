@@ -219,6 +219,22 @@ describe("FileWorkspaceTabBar — the add-tab '+'", () => {
     expect(mocks.openFilePreview).not.toHaveBeenCalled()
   })
 
+  it("opens a second tab in Tether without querying native services", async () => {
+    desktop = browserAvailable = false
+    sessionStorage.setItem("tether_embedded_host", "1")
+    try {
+      renderStrip()
+      await openAddMenu()
+      await act(async () => {
+        screen.getByRole("menuitem", { name: "Browser tab" }).click()
+      })
+      expect(mocks.openBrowserTab).toHaveBeenCalledWith("about:blank")
+      expect(mocks.browserListServices).not.toHaveBeenCalled()
+    } finally {
+      sessionStorage.removeItem("tether_embedded_host")
+    }
+  })
+
   it("drops the browser row when there is no built-in browser", async () => {
     browserAvailable = false
     renderStrip()

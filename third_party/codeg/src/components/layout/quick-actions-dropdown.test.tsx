@@ -149,6 +149,19 @@ describe("QuickActionsDropdown", () => {
     expect(mocks.openBrowserTab).toHaveBeenCalledWith("about:blank")
   })
 
+  it("offers the embedded browser without desktop-only commands in Tether", async () => {
+    desktop = browserAvailable = false
+    sessionStorage.setItem("tether_embedded_host", "1")
+    try {
+      await mountAndOpen()
+      await clickItem("Open browser tab")
+      expect(mocks.openBrowserTab).toHaveBeenCalledWith("about:blank")
+      expect(screen.queryByRole("menuitem", { name: "Show pet" })).toBeNull()
+    } finally {
+      sessionStorage.removeItem("tether_embedded_host")
+    }
+  })
+
   it("drops the browser row when there is no built-in browser", async () => {
     browserAvailable = false
     await mountAndOpen()

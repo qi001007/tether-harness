@@ -107,6 +107,8 @@ export function QuickActionsDropdown() {
   // Only a remote workspace window has a local workspace to go back to; in the
   // local one the row would just focus the window it was picked from.
   const remoteWindow = isRemoteDesktopWindow()
+  const canOpenBrowser =
+    openBrowserTab && (desktop ? browserCapabilities?.available : !!tetherPickMode())
 
   const handleOpenFolder = useCallback(async () => {
     // Not embedded (plain browser / Tauri desktop): the in-app dialog owns the
@@ -282,23 +284,22 @@ export function QuickActionsDropdown() {
             )}
           </DropdownMenuItem>
 
-          {desktop && (
+          {(desktop || canOpenBrowser) && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuLabel>{t("groups.more")}</DropdownMenuLabel>
-              {/* Opens the same empty tab the file strip's "+" does. Gated on
-                  the backend's own answer rather than on the platform: where
-                  there is no built-in browser there is nothing to open. */}
-              {(browserCapabilities?.available ?? false) && openBrowserTab && (
+              {canOpenBrowser && (
                 <DropdownMenuItem onSelect={handleOpenBrowser}>
                   <Globe />
                   {t("browserTab")}
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem onSelect={handleShowPet}>
-                <PawPrint />
-                {t("showPet")}
-              </DropdownMenuItem>
+              {desktop && (
+                <DropdownMenuItem onSelect={handleShowPet}>
+                  <PawPrint />
+                  {t("showPet")}
+                </DropdownMenuItem>
+              )}
             </>
           )}
         </DropdownMenuContent>

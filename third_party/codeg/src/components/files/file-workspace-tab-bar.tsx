@@ -200,9 +200,7 @@ export function FileWorkspaceTabBar() {
  * everyone who left the notification off, and the way back to a page that was
  * offered and dismissed.
  *
- * Renders nothing when no row is possible rather than an empty menu — off the
- * desktop there is no built-in browser, and a native picker is no use to a
- * window driving a remote backend.
+ * Hide an empty menu when neither the desktop nor the host offers a row.
  */
 function FileTabAddMenu() {
   const t = useTranslations("Folder.fileWorkspace")
@@ -218,9 +216,8 @@ function FileTabAddMenu() {
   const tetherPicker = useMemo(() => Boolean(tetherPickMode()), [])
   const canOpenFile =
     tetherPicker || (isDesktop() && !isRemoteDesktopMode())
-  // Web mode answers "unavailable" without a round trip, so this is false
-  // there from the first render rather than after a flash.
-  const canOpenBrowser = capabilities?.available ?? false
+  // Tether renders BrowserBridgeView even without Codeg's native browser.
+  const canOpenBrowser = tetherPicker || capabilities?.available
 
   const handleOpenFile = useCallback(async () => {
     if (tetherPicker) {
@@ -247,12 +244,12 @@ function FileTabAddMenu() {
       // The servers this computer's terminals started. A window bound to a
       // remote codeg-server runs its terminals there, so none of these is
       // one of its own — and `localhost` in its list would be ambiguous.
-      if (!open || !canOpenBrowser || isRemoteDesktopMode()) return
+      if (!open || !capabilities?.available || isRemoteDesktopMode()) return
       void browserListServices()
         .then(setServices)
         .catch(() => setServices([]))
     },
-    [canOpenBrowser]
+    [capabilities?.available]
   )
 
   if (!canOpenFile && !canOpenBrowser) return null
